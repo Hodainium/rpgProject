@@ -244,6 +244,10 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
 - 2026-11-28: SignalR dropped (user): clients and the slice 7 dashboard poll; the Redis backplane is gone from the Redis plan.
   Kafka's consumers placed in 4b (projections, counters, leaderboards, the dashboard's recent events, schema registry, lag,
   a decision record); the inbox (4e) stays plain Postgres.
+- 2026-11-29: Kafka dropped (user; spec `drop-kafka` written, slice placement still open; why: `specs/design/kafka-decision.md`):
+  Redpanda and the 18 domain events go, the tables are the record, the outbox carries only verification jobs. 7b gains the
+  rule that no history is purged before 4b's aggregates or an archive cover it. The 4b, Redis-plan, 6, 7 and 4e texts that
+  still name Redpanda are updated by the drop-kafka PR.
 
 
 ## Design tuning: any time, not just in breaks
@@ -826,10 +830,12 @@ state (Postgres, Redis), never a socket it holds.
 Added 2026-11-08, before load testing so slice 8 measures table growth. Nothing is ever purged today: published `outbox`
 rows, `run_steps`, the voided archives (`run_actions_voided`, `battle_sessions_voided`), settled `battle_sessions` and
 `run_actions` of finished runs, and the ledger all grow without bound. For each table a decision (spec first): the outbox
-is purged once published and past Redpanda's own retention; the voided archives are evidence (the `AntiCheatAlert` trail)
-and are kept N days, then moved to cold storage or dropped; `run_steps` and the claimed logs of verified, finished runs
+(verification jobs only since drop-kafka) is purged once published; the voided archives and `run_rollbacks` are evidence
+(the rollback trail) and are kept N days, then moved to cold storage or dropped; `run_steps` and the claimed logs of verified, finished runs
 can be dropped after the analytics projection (4b) has read them; the wallet ledger and completion marks are never purged
-(they are the account's record). A retention job (a BackgroundService with a lease, batches, metrics) and a test per
+(they are the account's record). **Rule (user, 2026-11-29): no history is purged before 4b's aggregates or an
+archive cover it.** The tables are the only record of what happened (drop-kafka removed the event copies), so the
+retention job deletes a row only once analytics has read it or an archive holds it. A retention job (a BackgroundService with a lease, batches, metrics) and a test per
 table, including that a purge never touches a row a verifier or the relay can still read.
 
 ### 8. `load-and-chaos`
