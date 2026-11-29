@@ -55,7 +55,7 @@ Do not describe or code against components listed as empty as though they exist.
   and the analytics projections.
 - **Redis**: a cache in front of Postgres battle sessions (30-min TTL) plus `lock:battle:{id}` / `lock:player:{id}`
   to suppress duplicate work; also live presence, per-player rate limiting, the floor read model, verdict cache, live
-  analytics counters, leaderboards, the pack catalog cache and the SignalR backplane (slice placement: "Redis plan" in
+  analytics counters, leaderboards and the pack catalog cache (slice placement: "Redis plan" in
   `specs/roadmap.md`). **Never the source of correctness:** every entry can be rebuilt from Postgres or the event log.
 - **Run authority (2026-10-20):** the client gets one floor at a time (HMAC floor seed at the stairs) and plays it
   offline; every in-floor action is async and verified in parallel by headless Godot; the client stays within one
@@ -65,7 +65,7 @@ Do not describe or code against components listed as empty as though they exist.
   battles, packs opened, cards dusted and crafted, anti-cheat alerts), fed only by the outbox relay. Analytics consumers project it into
   Postgres tables for the dashboard.
 - **Prometheus/Grafana + OpenTelemetry .NET**: operational metrics and traces (latency, queue age, rejections).
-  **`web-dashboard`**: React/TS, with SignalR as the browser push gateway: live monitoring (players online, players
+  **`web-dashboard`**: React/TS, polling the API (no push channel; SignalR dropped, user 2026-11-28): live monitoring (players online, players
   in a battle, service health) **and** player analytics (most played characters and parties, most used moves, items
   picked up, event decisions, packs opened, dust flows). **`load-test`**: Locust.
 
@@ -80,7 +80,7 @@ Do not describe or code against components listed as empty as though they exist.
   in the run's action log (conditions + action log) and stored as a battle session in Postgres, cached in Redis.
   If Redis misses, the server reads Postgres.
 - **Verify is asynchronous:** an uploaded battle becomes a job on RabbitMQ; the upload is acknowledged at once. The
-  verdict is read from `GET /runs/{id}/battles/{seq}` and is also pushed over SignalR.
+  verdict is read from `GET /runs/{id}/battles/{seq}`; clients poll (no push: SignalR dropped, user 2026-11-28).
 - **Exactly-once effects:** the worker commits the settlement and the outbox row in one Postgres transaction, then acks
   RabbitMQ. A unique constraint on the battle/idempotency key turns redelivery into a no-op.
 - **Outbox:** events reach Redpanda only through an outbox relay. Never publish directly from request or worker code.

@@ -265,8 +265,8 @@ Decided with the user on 2026-11-16:
    together.
 5. **No session expiry** (decided 2026-11-17): a session lasts until a newer login replaces it; authentication lifetime stays the bearer token's
    (`Auth:TokenLifetime`, 12 h). The session holds no resource (one number per player), is not a credential, and correctness
-   comes from the account lock and the session order, not from time. **Revisit with the SignalR slice**, when a session holds an
-   open connection and expiring sessions whose socket is gone becomes the standard choice.
+   comes from the account lock and the session order, not from time. (The SignalR slice this once waited for was dropped, user
+   2026-11-28: sessions hold no connection, so nothing to revisit.)
 6. **One name for the account version** (2026-11-17): `account_version` everywhere (section 1).
 7. **Refunds carry no account version** (2026-11-17): the page reloads the collection after them (2.3).
 

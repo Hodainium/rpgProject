@@ -19,8 +19,8 @@ it uploads the run at once ("Uploading your run…") and waits for its verificat
 
 - The inbox **informs**; it never decides money. A reward's gems are in the wallet when the worker releases them; a gift's gems are
   in the wallet when it is sent (Q2). A message that is never shown changes nothing.
-- One general pipeline for later senders: compensation, event gifts, the pack refund notice, the web dashboard (slice 7), a push
-  hint over SignalR ("you have mail", slice 7).
+- One general pipeline for later senders: compensation, event gifts, the pack refund notice, the web dashboard (slice 7). No push
+  hint: the game reads the inbox when it shows the main menu (SignalR dropped, user 2026-11-28).
 
 Backend components used:
 - **PostgreSQL**: a new table `player_inbox` (the source of truth for messages and their read state), written in the transactions

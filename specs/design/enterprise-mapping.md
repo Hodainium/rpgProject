@@ -14,5 +14,4 @@ infrastructure it is modelled on.
 | Cache / coordination | Redis | Cache and duplicate-work suppression (not the source of correctness) | Strong |
 | Observability | Prometheus + Grafana + OpenTelemetry | GUTS metrics, Grafana, distributed tracing | Strong |
 | Admin UI | React/TS (`web-dashboard`) | BBUI-style web frontend | Strong |
-| Browser push | SignalR / WebSockets | Push gateway to the browser | Delivery layer only |
 | Load testing | Locust (`load-test`) | Load, capacity and failure testing | Strong |

@@ -278,7 +278,7 @@ keeps the release exactly once. `wallets.gems = SUM(delta) WHERE status = 'relea
   needs no verification to end, but its steps are still verified (a death gets an ordinary `segment` step, never an `end` step) (an honest death earns nothing; a rejected one rolls
   back the unsettled tail like any other). The client polls `GET /runs/{id}` every 2 s as today.
 - **Ack carries progress.** `RunActionAck(LastSeq, Epoch, VerifiedSeq)`; the client shows nothing for it now, but the
-  console's `server check` and the e2e scenarios read it. SignalR replaces polling in slice 7.
+  console's `server check` and the e2e scenarios read it. Clients keep polling (SignalR dropped, user 2026-11-28).
 
 ### 2.7 Floor read model
 

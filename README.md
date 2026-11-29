@@ -48,7 +48,7 @@ The game is both the frontend and the traffic generator for the backend.
 | Observability | OpenTelemetry .NET, Prometheus, Grafana |
 | Testing | Microsoft.Testing.Platform, Testcontainers, an in-house GDScript test runner, end-to-end scripts driving the real game headless |
 | Infrastructure | Docker Compose |
-| Planned | React + TypeScript dashboard, SignalR, Locust |
+| Planned | React + TypeScript dashboard, Locust |
 
 ## Architecture
 
@@ -78,7 +78,7 @@ Measured against the goals above, not against internal slices. Percentages are r
 | 3. Correct under failure | 5 of the 7 acceptance scenarios pass automated end-to-end tests (duplicate request, worker killed mid-job, Redpanda down, Redis flushed, tampered log). Still to do: ruleset change during an open battle, load spike with recovery; data retention. | ~70% |
 | 4. Account economy | Server side done: gem ledger with pending/released/voided rewards, versioned reward rules, weekly challenges, card catalog, packs with pity, dust and craft, the run's item pool as a verified input. Still to do: the card screens and the economy numbers. | ~70% |
 | 5. Player analytics | Domain events already flow through the outbox to Redpanda. The analytics consumers, tables and read API are not built yet. | ~10% |
-| 6. Observability and dashboard | Prometheus metrics on every service, OpenTelemetry traces through the outbox, provisioned Grafana dashboards for verification and settlement. Still to do: the full trace and dashboard pass, the React dashboard and SignalR push. | ~30% |
+| 6. Observability and dashboard | Prometheus metrics on every service, OpenTelemetry traces through the outbox, provisioned Grafana dashboards for verification and settlement. Still to do: the full trace and dashboard pass, the React dashboard. | ~30% |
 | 7. Load and chaos | Not started. | 0% |
 
 **Overall: roughly 60% of the way to the project's goals.** The hardest part, correct verified runs and rewards, is
