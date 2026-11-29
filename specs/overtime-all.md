@@ -63,6 +63,10 @@ Offline and server mode are identical: the clock is a battle rule, so the client
    Auto's cleanse check (`AutoPolicy._afflicted`) does not count an unremovable debuff, and the dev invariant
    `dead_with_statuses` ignores unremovable effects. Any effect that grants the tag behaves the same way, so a cleansable
    Exhausted on a move would be its own effect file.
+   **On a dead unit (the user's preview, 2026-11-29):** both effects carry a GodotGAS `ongoing_suppression_query` on
+   `State.Dead`, so a dead unit keeps the clock suspended: no aura (its persistent cue paused), no tick, no tags, and
+   `BattleUnit.statuses()` skips suppressed effects, so no HUD chip either. A revive clears `State.Dead` and the clock is
+   back with its stacks. The validator warns `overtime_on_dead` for a clock effect without that query.
 5. The battle ends by the normal win or loss check. Its action log, end hash and upload are unchanged in form; the verifier
    (`StepConsumer` → `GodotStepRunner` → `ReplayRunner`) re-simulates the same clock from the same content.
 
