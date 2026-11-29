@@ -1450,6 +1450,47 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Equal(1L, await CountAsync(factory, $"SELECT count(*) FROM outbox WHERE key = 'rule:pack:{BloodMoonPack}'"));
     }
 
+    [Fact]
+    public async Task Seeder_FourNewDescentCards_AddsTheRowsOnce_AndTheDescentPackStaysOpenable()
+    {
+        // Spec descent-lifebinder 6: a deploy adds a Mythic character and a Common, an Epic and a Legendary item to the
+        // Descent set. The seeder adds the four rows as a new catalog version, a second seeding changes nothing, the pack type
+        // is unchanged and still opens, and a new version of it still passes the openability rule.
+        await using var factory = await FactoryAsync();
+        var store = factory.Services.GetRequiredService<CardStore>();
+        CatalogFileCard[] added =
+        [
+            new("hero.healer", CardKinds.Character, CardRarities.Mythic, Descent, false, []),
+            new("item.healer.c", CardKinds.Item, CardRarities.Common, Descent, false, ["Pool.Treasure", "Pool.Shop", "Pool.Chest"]),
+            new("item.healer.e", CardKinds.Item, CardRarities.Epic, Descent, false, ["Pool.Treasure"]),
+            new("item.healer.l", CardKinds.Item, CardRarities.Legendary, Descent, false, ["Pool.Boss"]),
+        ];
+        var grown = new CardCatalogFile("fixture-healer", [.. Catalog().Cards, .. added]);
+        var before = await CountAsync(factory, $"SELECT count(*) FROM cards WHERE set_id = '{Descent}' AND NOT retired");
+
+        var first = await store.SeedCatalogAsync(grown, DateTimeOffset.UtcNow, Ct);
+        var again = await store.SeedCatalogAsync(grown, DateTimeOffset.UtcNow, Ct);
+
+        Assert.True(first.Changed);
+        Assert.Equal((first.Version, false), again);
+        Assert.Equal(before + 4, await CountAsync(factory, $"SELECT count(*) FROM cards WHERE set_id = '{Descent}' AND NOT retired"));
+        Assert.Equal(4L, await CountAsync(factory,
+            $"SELECT count(*) FROM cards WHERE card_id IN ('hero.healer', 'item.healer.c', 'item.healer.e', 'item.healer.l') AND set_id = '{Descent}' AND NOT retired"));
+        Assert.Equal(2L, await CountAsync(factory, "SELECT count(*) FROM catalog_versions"));
+        Assert.Equal(1L, await CountAsync(factory, $"SELECT count(*) FROM pack_types WHERE pack_id = '{StarterPack}'"));
+
+        await factory.Services.GetRequiredService<Rpg.GameServerApi.Cards.CatalogCache>()
+            .InvalidateAsync(Rpg.GameServerApi.Cards.CatalogCache.CardsKey, Rpg.GameServerApi.Cards.CatalogCache.PacksKey);
+        var (client, player) = await PlayerAsync(factory, Name());
+        await GrantAsync(factory, player, gems: 1000);
+        var opened = await BuyAndOpenAsync(client);
+        Assert.Equal(5, opened.Cards.Count);
+        Assert.Contains((await client.GetCardCatalogAsync(Ct)).Cards, c => c.Id == "hero.healer" && c.Rarity == CardRarities.Mythic);
+
+        await AddPackAsync(factory, CardFixtures.Economy().Packs.Single(p => p.PackId == StarterPack) with { PriceGems = 120 });   // re-checked on save
+        Assert.Equal(2L, await CountAsync(factory, $"SELECT count(*) FROM pack_types WHERE pack_id = '{StarterPack}'"));
+    }
+
     private static string PityOf(CollectionResponse collection, string pack) =>
         string.Join(",", collection.Pity.Where(p => p.PackId == pack)
             .SelectMany(p => p.MissedPacks.OrderBy(m => m.Key, StringComparer.Ordinal).Select(m => $"{m.Key}={m.Value}")));

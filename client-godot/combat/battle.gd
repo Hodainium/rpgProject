@@ -970,6 +970,10 @@ func resolve_execution(unit: BattleUnit, ability: BattleAbility, row: ExecutionR
 		return
 	var primary: BattleUnit = action["primary"]
 	var all_targets: Array[BattleUnit] = action["targets"]
+	if row.aim != ExecutionRow.Aim.ABILITY:  # spec descent-lifebinder D5: the row's own list, built now
+		var aimed := _aimed_targets(unit, row.aim)
+		primary = aimed["primary"]
+		all_targets = aimed["targets"]
 	var hit: Array[BattleUnit] = []
 	match row.targets:
 		ExecutionRow.Targets.PRIMARY:
@@ -994,7 +998,7 @@ func resolve_execution(unit: BattleUnit, ability: BattleAbility, row: ExecutionR
 	var effect := row.effect_for(event)
 	var echo_scale := int(action.get("echo_scale", 0))  # spec item-power K7
 	for target in hit:
-		if ability.targets_dead():
+		if ability.targets_dead() and row.aim == ExecutionRow.Aim.ABILITY:
 			if target.alive:
 				continue
 		elif not target.is_up() and not _dying.has(target):
@@ -1022,7 +1026,15 @@ func resolve_execution(unit: BattleUnit, ability: BattleAbility, row: ExecutionR
 			spec.inject_tag(HIT_ECHO)
 		if event is Dictionary and event.get("meter", false):
 			spec.inject_tag(HIT_METER)  # spec second-pack B3: what a meter fires never fills a meter
+		elif action.get("echo") is BattleAbility and (action["echo"] as BattleAbility).is_meter():
+			spec.inject_tag(HIT_METER)  # spec descent-lifebinder review: nor does an echo of it (Twin Blades repeating Bloom)
 		hit_ids.append(target.unit_id)
+		if row.aim != ExecutionRow.Aim.ABILITY and target.side != unit.side:
+			# Spec descent-lifebinder review: the enemies a row's own aim struck, so a self-cast follow-up's Event.Attack.FollowUp
+			# can name them (Alpha's Mark spares the Lash's enemy).
+			var struck: Array[BattleUnit] = action.get_or_add("struck", [] as Array[BattleUnit])
+			if not struck.has(target):
+				struck.append(target)
 		if not _status_lands(unit, target, row, effect):
 			continue
 		_extend_debuff(unit, spec)
@@ -1362,8 +1374,8 @@ func _activate(actor: BattleUnit, ability: BattleAbility, target: BattleUnit) ->
 		"" if activated else " (refused)"])
 	if activated and not field_mode:
 		# Spec item-power: "primary" and "targets" say what the ability was aimed at (K7's echo, "every other enemy" procs).
-		var used := {"source": actor, "target": actor, "ability": tag, "primary": payload["primary"],
-			"targets": payload["targets"]}
+		var hit := _named_targets(ability, payload)
+		var used := {"source": actor, "target": actor, "ability": tag, "primary": hit["primary"], "targets": hit["targets"]}
 		actor.asc.send_gameplay_event(EVENT_ABILITY_USED, used)
 		# Spec content-pass H4: Event.Ability.Used.<X> per Ability.Type.<X> asset tag (sorted), e.g. Used.Ultimate.
 		var types: Array[String] = []
@@ -1473,6 +1485,45 @@ func _expand_targets(actor: BattleUnit, ability: BattleAbility, target: BattleUn
 			if primary != null:
 				targets.append(primary)
 	return {"primary": primary, "targets": targets}
+
+
+## Spec descent-lifebinder D5: the list a row with an aim works on, by the rules of the ability targeting of that name:
+## {"primary", "targets"}. ALL_ALLIES / ALL_ENEMIES: every living unit of that side in slot order (as target_candidates);
+## RANDOM_ENEMY: one opposing unit that is up, drawn on the battle RNG (field mode: the first, no draw); LOWEST_ALLY: the
+## living ally that is up with the lowest HP share, ties to the lowest slot; SELF: the caster.
+func _aimed_targets(actor: BattleUnit, aim: int) -> Dictionary:
+	var primary: BattleUnit = null
+	var targets: Array[BattleUnit] = []
+	if aim == ExecutionRow.Aim.SELF:
+		primary = actor
+		targets.append(actor)
+		return {"primary": primary, "targets": targets}
+	var opposing := aim in [ExecutionRow.Aim.ALL_ENEMIES, ExecutionRow.Aim.RANDOM_ENEMY]
+	var side: Array[BattleUnit] = []
+	for unit in _units:
+		if unit.alive and (unit.side != actor.side) == opposing:
+			side.append(unit)
+	side.sort_custom(func(a: BattleUnit, b: BattleUnit) -> bool: return a.slot < b.slot)  # sort-ok: slot is an int
+	match aim:
+		ExecutionRow.Aim.ALL_ALLIES, ExecutionRow.Aim.ALL_ENEMIES:
+			targets = side
+		ExecutionRow.Aim.RANDOM_ENEMY:
+			var pool := side.filter(func(unit: BattleUnit) -> bool: return unit.is_up())
+			if not pool.is_empty():
+				primary = pool[0] if field_mode else pool[rng.randi_range(0, pool.size() - 1)]
+				targets.append(primary)
+		ExecutionRow.Aim.LOWEST_ALLY:
+			for candidate in side:
+				if candidate.is_up() and (primary == null or _hp_share(candidate) < _hp_share(primary)):
+					primary = candidate
+			if primary != null:
+				targets.append(primary)
+	return {"primary": primary, "targets": targets}
+
+
+## The ally a LOWEST_ALLY row of `actor` would land on now (no draw), or null; for readers such as AutoPolicy's heal choice.
+func lowest_ally(actor: BattleUnit) -> BattleUnit:
+	return _aimed_targets(actor, ExecutionRow.Aim.LOWEST_ALLY)["primary"]
 
 
 ## HP as a share of max HP, ×100 percent (0 for a unit without max HP).
@@ -1795,16 +1846,36 @@ func _drain_queue() -> void:
 			_meters_refused.erase(meter_key)
 		trigger_activated.emit(unit.unit_id, ability.ability_tag, StringName(entry["event_tag"]))
 		if ability.is_follow_up():
-			var aimed: BattleUnit = payload["primary"] if payload["primary"] != null else unit
+			var hit := _named_targets(ability, payload)
+			var primary_hit: BattleUnit = hit["primary"]
+			var targets_hit: Array = hit["targets"]
+			var aimed: BattleUnit = primary_hit if primary_hit != null else unit
 			# Spec second-pack: what the follow-up hit, so an echo can repeat it (Twin Blades, Pack Sigil).
 			unit.asc.send_gameplay_event(EVENT_ATTACK_FOLLOW_UP, {"source": unit, "target": aimed, "ability": ability.ability_tag,
-				"primary": payload["primary"], "targets": payload["targets"]})
+				"primary": primary_hit, "targets": targets_hit})
+
+
+## What an ability's Used / FollowUp event names as its primary and targets. Spec descent-lifebinder review: an ability whose
+## every row aims on its own (Bloom, World Tree, the Lifebloom Crown) names the enemies those rows struck, not its own SELF
+## target; an echo of it re-aims its rows, so it never reads them.
+static func _named_targets(ability: BattleAbility, payload: Dictionary) -> Dictionary:
+	var struck: Array[BattleUnit] = payload.get("struck", [] as Array[BattleUnit])
+	if not struck.is_empty() and not ability.executions.any(func(row: ExecutionRow) -> bool:
+			return row != null and row.aim == ExecutionRow.Aim.ABILITY):
+		return {"primary": struck[0], "targets": struck}
+	return {"primary": payload["primary"], "targets": payload["targets"]}
 
 
 ## Spec item-power D20: a follow-up never fires at enemies that are all at 0 HP: no attack, no roll, no Event.Attack.FollowUp.
 ## (The random targetings only ever draw from units that are up.)
 func _aims_at_the_fallen(unit: BattleUnit, ability: BattleAbility, target: BattleUnit) -> bool:
-	if not ability.targets_enemies() or ability.picks_own_targets():
+	if not ability.targets_enemies():
+		# Spec descent-lifebinder review: a follow-up that only strikes, through its rows' own aims, holds too while no enemy is
+		# up, so it is not spent on nobody. One with any row for its own side (a heal, a buff) still fires for that row.
+		var rows := ability.executions.filter(func(row: ExecutionRow) -> bool: return row != null)
+		var strikes := not rows.is_empty() and rows.all(func(row: ExecutionRow) -> bool: return row.aims_enemies(ability))
+		return strikes and not _units.any(func(other: BattleUnit) -> bool: return other.side != unit.side and other.is_up())
+	if ability.picks_own_targets():
 		return false
 	var aimed: Array = _expand_targets(unit, ability, target)["targets"]
 	return not aimed.any(func(enemy: BattleUnit) -> bool: return enemy.is_up())

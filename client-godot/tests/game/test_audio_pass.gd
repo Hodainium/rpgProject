@@ -559,27 +559,70 @@ func test_every_ultimate_has_its_own_sound() -> void:
 	if skip_in_export():
 		return
 	var owner_of := {}
+	var rank_sounds := {}
+	var file_of := {}  # a level row's ability tag → its file, to walk a rank back to the ult line it ranks
+	var ranks := {}  # a level row that replaces another (spec descent-lifebinder: Evergreen ranks Bloom under its own name)
+	for file in DirAccess.get_files_at("res://content/demo/characters/"):
+		var character := load("res://content/demo/characters/" + file.trim_suffix(".remap")) as CharacterDefinition
+		if character != null:
+			for scene in character.abilities:  # review fix: a rank may replace the innate ult, which is no level row
+				var innate := scene.instantiate() as BattleAbility if scene != null else null
+				if innate != null:
+					file_of[innate.ability_tag] = scene.resource_path.get_file()
+					innate.free()
+			for row in character.level_skills:
+				if row.ability != null:
+					var learned := row.ability.instantiate() as BattleAbility
+					if learned != null:
+						file_of[learned.ability_tag] = row.ability.resource_path.get_file()
+						learned.free()
+				if row.replaces != &"" and row.ability != null:
+					ranks[row.ability.resource_path.get_file()] = row.replaces
 	for file in DirAccess.get_files_at("res://content/demo/abilities/"):
 		if not file.ends_with(".tscn"):
 			continue
 		var base := file.get_basename().trim_suffix("_2").trim_suffix("_3")
 		if base != file.get_basename() and ResourceLoader.exists("res://content/demo/abilities/" + base + ".tscn"):
-			continue  # a rank: checked through its first rank
+			continue  # a rank named after its base shares its animation: checked through its first rank
 		var ability := (load("res://content/demo/abilities/" + file) as PackedScene).instantiate() as BattleAbility
 		if ability == null:
 			continue
 		var ultimate := ability.is_ultimate() or (ability.is_meter() and ability.meter_attribute == BattleUnit.ENERGY)
 		if ultimate and ability.animation != null:
-			var sounds: Array[String] = []
-			for track in ability.animation.get_track_count():
-				if ability.animation.track_get_type(track) == Animation.TYPE_AUDIO:
-					for key in ability.animation.track_get_key_count(track):
-						var stream := ability.animation.audio_track_get_key_stream(track, key)
-						if stream != null and stream.resource_path.get_file().begins_with("ult."):
-							sounds.append(stream.resource_path.get_file())
+			var sounds := _ult_sounds(ability.animation)
 			check(not sounds.is_empty(), "%s plays a signature (ult.*) sound" % file)
-			for sound in sounds:
-				check(not owner_of.has(sound) or owner_of[sound] == file, "%s shares %s with %s" % [file, sound, owner_of.get(sound, "")])
-				owner_of[sound] = file
+			if ranks.has(file):
+				rank_sounds[file] = sounds  # its own name (Evergreen): checked against the bases below
+			else:
+				for sound in sounds:
+					check(not owner_of.has(sound) or owner_of[sound] == file, "%s shares %s with %s" % [file, sound, owner_of.get(sound, "")])
+					owner_of[sound] = file
 		ability.free()
+	for file in rank_sounds:  # a rank keeps a sound of the ult line it ranks, never another ult's
+		var base := _ranked_base(file, ranks, file_of)
+		for sound in rank_sounds[file]:
+			check(owner_of.get(sound, "") == base, "%s plays %s, owned by %s, not by the ult it ranks (%s)" % [
+				file, sound, owner_of.get(sound, "no ult"), base])
 	check(owner_of.size() >= 29, "every ultimate checked (%d sounds)" % owner_of.size())
+
+
+## The first rank of the ult line a renamed rank belongs to: follows `replaces` back (Evergreen → Bloom II → lb_bloom.tscn).
+static func _ranked_base(file: String, ranks: Dictionary, file_of: Dictionary) -> String:
+	var seen := {}
+	while ranks.has(file) and not seen.has(file) and file_of.has(ranks[file]):
+		seen[file] = true
+		file = file_of[ranks[file]]
+	var base := file.get_basename().trim_suffix("_2").trim_suffix("_3") + ".tscn"
+	return base if ResourceLoader.exists("res://content/demo/abilities/" + base) else file
+
+
+## The signature (ult.*) bank files an animation's audio tracks play.
+static func _ult_sounds(animation: Animation) -> Array[String]:
+	var sounds: Array[String] = []
+	for track in animation.get_track_count():
+		if animation.track_get_type(track) == Animation.TYPE_AUDIO:
+			for key in animation.track_get_key_count(track):
+				var stream := animation.audio_track_get_key_stream(track, key)
+				if stream != null and stream.resource_path.get_file().begins_with("ult."):
+					sounds.append(stream.resource_path.get_file())
+	return sounds

@@ -25,6 +25,7 @@ var _visited: Dictionary = {}
 var _known_events: Dictionary = {}
 var _triggers: Dictionary = {}  # PackedScene -> trigger_event_tag
 var _ults: Dictionary = {}  # PackedScene -> true when the ability is tagged Ability.Type.Ultimate
+var _tag_scenes: Dictionary = {}  # ability tag -> the first scene path seen with it (ability_tag_shared)
 
 
 func _init(content_index: ContentIndex) -> void:
@@ -442,6 +443,7 @@ func _check_skill_scene(scene: PackedScene, path: String, owner: StringName, par
 	elif SkillTags.tag_of(scene) == &"":
 		_error("bad_skill", path, "%s is not a BattleAbility scene" % scene.resource_path)
 	else:
+		_check_tag_shared(scene, path)
 		var trigger := _trigger_of(scene)
 		if BATTLE_EVENT_PREFIXES.any(func(prefix: String) -> bool: return String(trigger).begins_with(prefix)) \
 				and not _battle_events().has(trigger):
@@ -449,6 +451,21 @@ func _check_skill_scene(scene: PackedScene, path: String, owner: StringName, par
 		_check_ult(scene, path)
 		_check_rows(scene, path)
 		_check_roles(scene, path, party)
+
+
+## Spec descent-lifebinder review: an ability tag names one ability. Two scenes with one tag (the Lifebinder's first Grace beside
+## the Cleric's Ability.Passive.Grace) mix up what reads the tag: `replaces`, `ability_by_tag`, Event.Ability.Used, the play report.
+func _check_tag_shared(scene: PackedScene, path: String) -> void:
+	if scene.resource_path == "":
+		return
+	var tag := SkillTags.tag_of(scene)
+	var first: String = _tag_scenes.get(tag, "")
+	if first == "":
+		_tag_scenes[tag] = scene.resource_path
+	elif first != scene.resource_path and not _visited.has("tag_shared|" + scene.resource_path):
+		_visited["tag_shared|" + scene.resource_path] = true
+		_error("ability_tag_shared", path, "%s has the ability tag %s, which %s already has: every ability needs its own" % [
+			scene.resource_path, tag, first])
 
 
 ## Spec ff7-ui F4: Attack is the class's ability tagged Ability.Type.Basic: none hides Attack (basic_ability_missing,
@@ -516,22 +533,30 @@ func _check_roles(scene: PackedScene, path: String, party: bool) -> void:
 		_error("role_missing", path, "%s has no %s* tag: Auto can't tell what it does (game/tools/build_role_pass.tscn proposes one)"
 			% [ability.ability_tag, AutoPolicy.ROLE_PREFIX])
 	# Spec auto-support 4: Auto picks a heal by what RestoreReader says it restores; one it can't read is never picked.
-	# Once per scene used by the party (Auto never plays enemies).
+	# Once per scene used by the party (Auto never plays enemies). A move aimed at the enemies heals only through rows aimed
+	# at allies (D5), which reads_hp reads too.
 	if party and not party_checked and roles.has(AutoPolicy.ROLE_HEAL) and not ability.targets_dead() \
-			and not ability.targets_enemies() and not RestoreReader.reads_hp(ability):
+			and not RestoreReader.reads_hp(ability):
 		_warning("heal_unreadable", path, "%s has %s but no effect whose HP restore RestoreReader can read (an ExecCalc with "
 			% [ability.ability_tag, AutoPolicy.ROLE_HEAL] + "restore_of, or a positive hp modifier): Auto never picks it to heal")
 	if checked or roles.is_empty():
 		ability.free()
 		return
 	var problems := PackedStringArray()
+	# Spec descent-lifebinder D5: a role fits a side some row works on (its own aim, else the ability's targeting). A row on
+	# the ability's own allied targets counts as helping, as before; a row aimed at allies must heal, buff or cleanse.
+	var rows := ability.executions.filter(func(row) -> bool: return row != null)
+	var hits_enemies := ability.targets_enemies() if rows.is_empty() \
+		else rows.any(func(row) -> bool: return row.aims_enemies(ability))
+	var helps_allies := not ability.targets_enemies() if rows.is_empty() else rows.any(func(row) -> bool:
+		return not row.aims_enemies(ability) and (row.aim == ExecutionRow.Aim.ABILITY or _row_helps(row)))
 	for role in roles:
 		if not AutoPolicy.ROLES.has(role):
 			problems.append("%s is not a role (%s)" % [role, ", ".join(AutoPolicy.ROLES)])
-		elif role in [AutoPolicy.ROLE_DAMAGE, AutoPolicy.ROLE_DEBUFF, AutoPolicy.ROLE_DISPEL] and not ability.targets_enemies():
+		elif role in [AutoPolicy.ROLE_DAMAGE, AutoPolicy.ROLE_DEBUFF, AutoPolicy.ROLE_DISPEL] and not hits_enemies:
 			problems.append("%s on a move that doesn't target enemies" % role)
 		elif role in [AutoPolicy.ROLE_HEAL, AutoPolicy.ROLE_BUFF, AutoPolicy.ROLE_CLEANSE, AutoPolicy.ROLE_RESTORE_MP,
-				AutoPolicy.ROLE_GUARD] and ability.targets_enemies():
+				AutoPolicy.ROLE_GUARD] and not helps_allies:
 			problems.append("%s on a move that targets enemies" % role)
 	if ability.targets_dead() and not roles.has(AutoPolicy.ROLE_REVIVE):
 		problems.append("targets dead allies but has no %s" % AutoPolicy.ROLE_REVIVE)
@@ -599,9 +624,18 @@ func _check_procs(ability: BattleAbility, path: String) -> void:
 	for row in ability.executions:
 		if row == null:
 			continue
-		if ability.picks_own_targets() and ability.targets_enemies() and row.effect != null and (FitProposal._heals(row.effect)
-				or row.effect.granted_tags.any(func(tag) -> bool: return String(tag).begins_with("Status.Buff."))):
+		var helps := _row_helps(row)
+		if ability.picks_own_targets() and ability.targets_enemies() and row.aim == ExecutionRow.Aim.ABILITY and helps:
 			_error("random_target_on_ally", path, "%s's row %s helps its target, but it aims at enemies" % [ability.ability_tag, row.id])
+		# Spec descent-lifebinder D5: a row with its own aim. A one-unit aim (SELF, LOWEST_ALLY, RANDOM_ENEMY) has nobody
+		# besides its primary, so ADJACENT never lands; a heal or buff aimed at the enemies helps them.
+		if row.aim in [ExecutionRow.Aim.SELF, ExecutionRow.Aim.LOWEST_ALLY, ExecutionRow.Aim.RANDOM_ENEMY] \
+				and row.targets == ExecutionRow.Targets.ADJACENT:
+			_error("row_aim_never_lands", path, "%s's row %s aims at one unit and keeps only the others (ADJACENT)" % [
+				ability.ability_tag, row.id])
+		if row.aim in [ExecutionRow.Aim.ALL_ENEMIES, ExecutionRow.Aim.RANDOM_ENEMY] and helps:
+			_error("row_aim_helps_enemy", path, "%s's row %s heals, buffs or cleanses, but it aims at enemies" % [
+				ability.ability_tag, row.id])
 		# Spec second-pack: HP costs (B1) and heals (B2) carry the amount paid or restored too.
 		if row.damage_mode == ExecutionRow.DamageMode.EVENT_AMOUNT and not (trigger.begins_with(String(Battle.EVENT_DAMAGE_DEALT))
 				or trigger.begins_with(String(Battle.EVENT_DAMAGE_TAKEN)) or trigger == String(Battle.EVENT_ALLY_DAMAGE_TAKEN)
@@ -612,6 +646,24 @@ func _check_procs(ability: BattleAbility, path: String) -> void:
 		if row.event_effect and not trigger.ends_with(".Dot"):
 			_warning("event_effect_outside_tick", path, "%s's row %s applies the event's effect, which only a DoT tick has" % [
 				ability.ability_tag, row.id])
+
+
+## A row that helps whoever it lands on: a heal, a buff, a cleanse of debuffs (any Status.Debuff or Status.Debuff.* purge)
+## or an SP restore, as the role pass reads Heal, Buff, Cleanse and RestoreMP (review fix: the same breadth).
+static func _row_helps(row: ExecutionRow) -> bool:
+	var effect := row.effect
+	if effect == null:
+		return false
+	var restores_mp := effect.modifiers.any(func(modifier) -> bool:
+			return modifier != null and modifier.attribute_name == BattleUnit.MP and modifier.get("value_x100") != null \
+				and int(modifier.get("value_x100")) > 0) \
+		or effect.executions.any(func(calc) -> bool:
+			return calc != null and calc.get("attribute") == BattleUnit.MP and calc.get("percent_x100") != null \
+				and int(calc.get("percent_x100")) > 0)
+	return FitProposal._heals(effect) or restores_mp \
+		or effect.granted_tags.any(func(tag) -> bool: return String(tag).begins_with("Status.Buff.")) \
+		or effect.remove_effects_with_tags.any(func(tag) -> bool:
+			return String(tag) == Battle.DEBUFF_TAG or String(tag).begins_with(Battle.DEBUFF_TAG + "."))
 
 
 ## Spec playable-demo 3.9 (D22): a debuff effect refuses units immune to it, as GAS data: its application_query ignores

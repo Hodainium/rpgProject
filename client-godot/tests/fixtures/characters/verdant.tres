@@ -1,0 +1,38 @@
+[gd_resource type="Resource" script_class="CharacterDefinition" format=3]
+
+[ext_resource type="PackedScene" path="res://tests/fixtures/abilities/vd_mend.tscn" id="1_0sgld"]
+[ext_resource type="PackedScene" path="res://tests/fixtures/abilities/vd_grace.tscn" id="2_vnrjx"]
+[ext_resource type="PackedScene" path="res://tests/fixtures/abilities/vd_grace_ally.tscn" id="3_7q3ns"]
+[ext_resource type="PackedScene" path="res://tests/fixtures/abilities/vd_bloom.tscn" id="4_r8m11"]
+[ext_resource type="Script" path="res://tests/fixtures/attributes/fixture_blood_attribute_set.gd" id="5_dyhum"]
+[ext_resource type="Script" path="res://game/defs/growth_band.gd" id="6_4ik7i"]
+[ext_resource type="Script" path="res://combat/level_skill.gd" id="7_auyeg"]
+[ext_resource type="Script" path="res://game/defs/character_definition.gd" id="8_kyiri"]
+
+[resource]
+script = ExtResource("8_kyiri")
+selectable = false
+id = &"fixture.character.verdant"
+attribute_set = ExtResource("5_dyhum")
+abilities = Array[PackedScene]([ExtResource("1_0sgld"), ExtResource("2_vnrjx"), ExtResource("3_7q3ns"), ExtResource("4_r8m11")])
+display_name = "Verdant"
+display_color = Color(0.18039216, 0.54509807, 0.34117648, 1)
+tags = Array[StringName]([&"Fixture.Character.Verdant"])
+stats_x100 = Dictionary[String, int]({
+"atk": 30000,
+"broken_dmg": 0,
+"crit_dmg": 5000,
+"crit_rate": 0,
+"def": 25000,
+"energy": 0,
+"hp": 100000,
+"max_hp": 100000,
+"max_mp": 6000,
+"max_toughness": 0,
+"mp": 6000,
+"sp_basic": 0,
+"spd": 12500,
+"toughness": 0,
+"toughness_dmg": 0,
+"weakness_dmg": 15000
+})

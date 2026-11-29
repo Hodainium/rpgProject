@@ -196,6 +196,11 @@ static func _trigger_payload(battle: Battle, unit: BattleUnit, event: StringName
 		elif kind != "":
 			tags.append(StringName("Damage.Type." + kind))
 		return {"source": unit, "target": enemy, "amount": 1000, "row": &"hit", "tags": tags, "hit_tags": hit_tags}
+	if event == Battle.EVENT_HEAL_GIVEN:  # spec second-pack B2: the healer hears it, about the unit it healed
+		return {"source": unit, "target": ally, "amount": 1000, "hit_tags": [] as Array[StringName]}
+	if text.begins_with("Event.Heal") or text.begins_with("Event.Ally.Heal"):  # Received: the HP restored, from the healer
+		var healed := ally if text.begins_with("Event.Ally.") else unit
+		return {"source": ally, "target": healed, "amount": 1000, "hit_tags": [] as Array[StringName]}
 	if event in [Battle.EVENT_BATTLE_START, Battle.EVENT_TURN_START]:
 		return {"source": unit, "target": unit}
 	if event == Battle.EVENT_ATTACK_FOLLOW_UP:  # spec second-pack: the follow-up that fired and what it hit (an echo repeats it)
