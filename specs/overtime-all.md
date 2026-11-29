@@ -113,8 +113,10 @@ granting `Effect.Unremovable`; their values live in the builder and the files. `
 - **Battle that cannot end** (the purpose): from the clock's turn, every enemy's ATK and the party's exhaustion grow every
   turn, so a stalemate ends in a loss well before 500. `TURN_LIMIT` stays as the last guard and the `turn_limit`
   invariant stays a violation.
-- **A clock that never ends a battle:** a party immune to `Immune.Exhausted` / `Immune.Debuff` facing an enemy that cannot
-  hurt it could still reach the cap. Accepted (no such case in the demo set today); the gate's `turnLimits` shows it.
+- **A clock that never ends a battle (known consequence, the user 2026-11-29):** `exhaustion.tres` keeps its immunity
+  query, so a party unit with `Immune.Exhausted` or `Immune.Debuff` gets no party clock, and such a party facing an enemy
+  that cannot hurt it could still reach the cap. Nothing in the demo grants either tag and no new content is planned, so it
+  stays as is; content that adds such an immunity should know it also blocks the clock. The gate's `turnLimits` shows it.
 - **Boss difficulty moves:** see the last paragraph of 2. Measured, not hidden: the gate reports per boss encounter before
   and after; a boss that becomes much easier or harder is tuned in 5c, not here.
 - **Determinism:** the clock reads only `turn`, the actor's side and content; no RNG, no dictionary or StringName ordering.
@@ -203,7 +205,7 @@ Tools and gate:
 - **D7. A clock death has no killer and names its cause** (the user: "mark the killer as exhaustion, it doesn't need to be
   the boss or enemy"): 2, step 4.
 
-**Still open:** an immunity (4) still keeps the party effect off.
+**Known consequence (not open):** an immunity to Exhausted or to every debuff also keeps the party clock off (4).
 
 **Stays out:** a per-encounter override, retuning bosses (5c), Auto playing around the clock (beyond not cleansing for it), a HUD clock or turn counter, field
 battles.
