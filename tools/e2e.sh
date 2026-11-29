@@ -10,11 +10,10 @@
 # then dev_run.tscn --server --player e2e-<scenario> --control <folder>, then the scenario's .sql (every line returns t),
 # .metrics (every line is a regex the final server /metrics scrape matches) and .worker-metrics (the same for the verifier
 # worker's /metrics). Fault steps (`e2e <action>` in a script) reach the control loop here: server-stop, server-start,
-# redis-flush, worker-start, worker-stop (a kill), tamper-battle (spec battle-verify 6), tamper-genesis (spec run-verify 4 F23), tamper-conditions (spec run-verify 4 F15), tamper-wave (spec floor-rooms 5), tamper-snapshot-ids (spec hash-id-lists H11), redpanda-stop and
-# redpanda-start (spec settlement-outbox 6: the shared Redpanda container is stopped, and started again once the outbox of
-# the scenario has drained; run such a scenario alone, other scenarios share the broker), redpanda-check (every outbox row
-# of the scenario marked published is on the topics: the topics are read from the start for 6 s each and the event ids
-# looked up). A "#! worker" line starts the
+# redis-flush, worker-start, worker-stop (a kill), tamper-battle (spec battle-verify 6), tamper-genesis (spec run-verify 4 F23), tamper-conditions (spec run-verify 4 F15), tamper-wave (spec floor-rooms 5), tamper-snapshot-ids (spec hash-id-lists H11), rabbit-stop and
+# rabbit-start (spec drop-kafka 4, acceptance scenario 3: the shared RabbitMQ container is stopped, and started again;
+# start returns once the scenario's outbox has drained into it; run such a scenario alone, other scenarios share the
+# broker). A "#! worker" line starts the
 # verifier worker (the real headless Godot per job, on the fixtures content) with the server; without it a scenario
 # starts the worker itself with `e2e worker-start`. A "#! content real" line runs the game and the worker on the real
 # res://content/ instead of the fixtures (the worker may load the content folders at any time).
@@ -68,9 +67,9 @@ validate() {  # <scenario>
 }
 for name in "${picked[@]}"; do validate "$name"; done
 if (( ! check )) && (( ${#picked[@]} > 1 )); then
-	for name in "${picked[@]}"; do  # a scenario that stops the shared Redpanda (`e2e redpanda-stop`) runs alone
-		grep -qE '^e2e redpanda-stop' "$scenarios_dir/$name.txt" 2>/dev/null \
-			&& { echo "e2e.sh: $name stops the shared Redpanda: run it alone"; problems=$((problems + 1)); }
+	for name in "${picked[@]}"; do  # a scenario that stops the shared RabbitMQ (`e2e rabbit-stop`) runs alone
+		grep -qE '^e2e rabbit-stop' "$scenarios_dir/$name.txt" 2>/dev/null \
+			&& { echo "e2e.sh: $name stops the shared RabbitMQ: run it alone"; problems=$((problems + 1)); }
 	done
 fi
 for tool in "$godot" dotnet docker curl; do
@@ -254,36 +253,25 @@ run_scenario() {  # <name> <index 1-15>
 							tries=$((tries + 1)); sleep 0.25
 						done
 						if (( ${unacked:-0} >= 1 )); then stop_worker; else answer="no job was in flight to interrupt"; fi ;;
-					redpanda-stop) : > "$dir/redpanda-stopped"; "${compose[@]}" stop redpanda > /dev/null 2>&1 || answer="redpanda did not stop" ;;
-					redpanda-start)  # up again, then wait until this scenario's outbox has drained into it
+					rabbit-stop)  # the container itself: compose stop would also stop its dependents (the workers profile's verifier)
+						: > "$dir/rabbit-stopped"; docker stop "$("${compose[@]}" ps -q rabbitmq)" > /dev/null 2>&1 || answer="rabbitmq did not stop" ;;
+					rabbit-start)  # up again, then wait until this scenario's outbox (its step jobs) has drained into it
 						# the moment before the broker returns, kept in the scenario's database for its .sql to compare with
-						psql -d "$db" -c "CREATE TABLE IF NOT EXISTS e2e_marks (name text PRIMARY KEY, at timestamptz NOT NULL); INSERT INTO e2e_marks VALUES ('redpanda-start', clock_timestamp()) ON CONFLICT (name) DO UPDATE SET at = excluded.at" > /dev/null 2>&1 || answer="could not record the restart time"
-						"${compose[@]}" start redpanda > /dev/null 2>&1 || answer="redpanda did not start"
+						# on the host's clock, like the relay's published_at (the database container's clock may drift from it)
+						local mark; mark=$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)
+						psql -d "$db" -c "CREATE TABLE IF NOT EXISTS e2e_marks (name text PRIMARY KEY, at timestamptz NOT NULL); INSERT INTO e2e_marks VALUES ('rabbit-start', '$mark') ON CONFLICT (name) DO UPDATE SET at = excluded.at" > /dev/null 2>&1 || answer="could not record the restart time"
+						docker start "$("${compose[@]}" ps -aq rabbitmq)" > /dev/null 2>&1 || answer="rabbitmq did not start"
 						if [[ $answer == ok ]]; then
-							local drained=0 tries=0 left
-							while (( tries < 240 )); do
-								left=$(psql -d "$db" -c "SELECT count(*) FROM outbox WHERE destination = 'redpanda' AND published_at IS NULL" 2>/dev/null | tr -d '')
+							local drained=0 until=$((SECONDS + 200)) left  # under the script's `e2e rabbit-start 240`
+							while (( SECONDS < until )); do  # the broker's boot, then the relay's backoff (capped at Outbox:BackoffCap)
+								left=$(psql -d "$db" -c "SELECT count(*) FROM outbox WHERE published_at IS NULL AND dead_lettered_at IS NULL" 2>/dev/null | tr -d '\r')
 								[[ $left == 0 ]] && { drained=1; break; }
-								tries=$((tries + 1)); sleep 0.5
+								sleep 0.5
 							done
-							(( drained )) || answer="the outbox did not drain (${left:-?} redpanda rows left)"
-						fi ;;
-					redpanda-check)  # read the topics back: every published event of this scenario's outbox must be on them
-						local want=0 tries=0 left ids dump missing=0 id
-						while (( tries < 60 )); do  # the relay may still be sending the last rows
-							left=$(psql -d "$db" -c "SELECT count(*) FROM outbox WHERE destination = 'redpanda' AND published_at IS NULL" 2>/dev/null | tr -d '')
-							[[ $left == 0 ]] && break
-							tries=$((tries + 1)); sleep 0.5
-						done
-						ids=$(psql -d "$db" -c "SELECT id FROM outbox WHERE destination = 'redpanda' AND published_at IS NOT NULL" 2>/dev/null | tr -d '')
-						dump=$(for topic in rpg.battle.events rpg.economy.events rpg.run.events rpg.security.events; do
-							"${compose[@]}" exec -T redpanda timeout 6 rpk topic consume "$topic" -o start -f '%v
-' < /dev/null 2>/dev/null
-						done)
-						for id in $ids; do want=$((want + 1)); grep -q "$id" <<< "$dump" || missing=$((missing + 1)); done
-						if [[ $left != 0 ]]; then answer="${left:-?} redpanda rows were still unpublished"
-						elif (( want == 0 )); then answer="no published events to read back"
-						elif (( missing > 0 )); then answer="$missing of $want published events are not on the topics"
+							(( drained )) || answer="the outbox did not drain (${left:-?} rows left)"
+							local dead; dead=$(psql -d "$db" -c "SELECT count(*) FROM outbox WHERE dead_lettered_at IS NOT NULL" 2>/dev/null | tr -d '\r')
+							if [[ $answer == ok && ! $dead =~ ^[0-9]+$ ]]; then answer="could not count the dead-lettered rows"
+							elif [[ $answer == ok && $dead != 0 ]]; then answer="$dead outbox rows were dead-lettered"; fi
 						fi ;;
 					tamper-battle)  # the first battle's claimed final hash is replaced, as a cheating client would
 						[[ $(psql -d "$db" -c "UPDATE battle_sessions SET action_log = jsonb_set(action_log, '{claimedFinalHash}', to_jsonb(repeat('0', 64))) WHERE run_seq = (SELECT min(run_seq) FROM battle_sessions) RETURNING 1" 2>&1 | head -1 | tr -d '\r') == 1 ]] \
@@ -362,7 +350,13 @@ run_scenario() {  # <name> <index 1-15>
 		[[ -n $loop_pid ]] && kill "$loop_pid" 2>/dev/null
 		stop_worker
 		stop_server
-		[[ -f $dir/redpanda-stopped ]] && "${compose[@]}" start redpanda > /dev/null 2>&1  # never leave the shared broker down
+		if [[ -f $dir/rabbit-stopped ]]; then  # never leave the shared broker down; up before its vhost is deleted below
+			docker start "$("${compose[@]}" ps -aq rabbitmq)" > /dev/null 2>&1
+			local ping=0
+			until (( ping >= 60 )) || "${compose[@]}" exec -T rabbitmq rabbitmq-diagnostics -q ping > /dev/null 2>&1 < /dev/null; do
+				ping=$((ping + 1)); sleep 1
+			done
+		fi
 		if (( ! keep )); then psql -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1; fi
 		redis -n "$index" FLUSHDB > /dev/null 2>&1
 		rabbit delete_vhost "$vhost" > /dev/null 2>&1

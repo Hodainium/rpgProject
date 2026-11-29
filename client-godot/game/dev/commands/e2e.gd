@@ -3,14 +3,14 @@
 extends DevCommand
 
 const ACTIONS: Array[String] = ["server-stop", "server-start", "redis-flush", "worker-start", "worker-stop", "tamper-battle", "tamper-genesis", "tamper-conditions", "tamper-wave", "tamper-snapshot-ids", "tamper-pool",
-	"redpanda-stop", "redpanda-start", "redpanda-check"]
+	"rabbit-stop", "rabbit-start"]
 const DEFAULT_SECONDS: float = 60.0
 
 
 func _init() -> void:
 	name = "e2e"
-	usage = "e2e server-stop | server-start | redis-flush | worker-start | worker-stop | tamper-battle | tamper-genesis | tamper-conditions | tamper-wave | tamper-snapshot-ids | tamper-pool | redpanda-stop | redpanda-start | redpanda-check [seconds]"
-	help = "End-to-end harness only (dev_run --control): asks the harness for a fault and waits until it is done. worker-start / worker-stop: the verifier worker (stop kills it mid-job); tamper-conditions: the stored conditions of the run's first battle are altered (a fabricated fight), so the step is rejected as ConditionsMismatch; tamper-wave (spec floor-rooms): the same for the run's first challenge wave 2; tamper-snapshot-ids (spec hash-id-lists): two seen item ids merged into one in a stored checkpoint (a forged claim the run must never continue from); tamper-battle: the stored log of the run's first battle is altered, so the verifier must reject it. tamper-pool: the run's stored card pool is narrowed (spec card-collection), so the server's rebuilt start disagrees with the client's; tamper-genesis: the claimed hash of the run's start (seq 1) is replaced (spec run-verify), so the server's own rebuilt start disagrees and the run is rejected. redpanda-stop / redpanda-start (spec settlement-outbox): the event broker goes down and comes back; start returns once the outbox has drained; check reads the topics back and fails unless every published outbox event is on them."
+	usage = "e2e server-stop | server-start | redis-flush | worker-start | worker-stop | tamper-battle | tamper-genesis | tamper-conditions | tamper-wave | tamper-snapshot-ids | tamper-pool | rabbit-stop | rabbit-start [seconds]"
+	help = "End-to-end harness only (dev_run --control): asks the harness for a fault and waits until it is done. worker-start / worker-stop: the verifier worker (stop kills it mid-job); tamper-conditions: the stored conditions of the run's first battle are altered (a fabricated fight), so the step is rejected as ConditionsMismatch; tamper-wave (spec floor-rooms): the same for the run's first challenge wave 2; tamper-snapshot-ids (spec hash-id-lists): two seen item ids merged into one in a stored checkpoint (a forged claim the run must never continue from); tamper-battle: the stored log of the run's first battle is altered, so the verifier must reject it. tamper-pool: the run's stored card pool is narrowed (spec card-collection), so the server's rebuilt start disagrees with the client's; tamper-genesis: the claimed hash of the run's start (seq 1) is replaced (spec run-verify), so the server's own rebuilt start disagrees and the run is rejected. rabbit-stop / rabbit-start (spec drop-kafka, acceptance scenario 3): the shared RabbitMQ goes down and comes back; start returns once the scenario's outbox (its verification jobs) has drained into it."
 	cheat = false
 	arg_kinds.assign(["text", "int"])
 

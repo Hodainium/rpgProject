@@ -1,6 +1,5 @@
 using Npgsql;
 using Rpg.Contracts.Cards;
-using Rpg.Contracts.Events;
 using static Rpg.Economy.Cards.CardSql;
 
 namespace Rpg.Economy.Cards;
@@ -433,9 +432,4 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource)
         ExecAsync(connection, transaction,
             "INSERT INTO card_ledger (player_id, card_id, delta, reason, ref_id, idempotency_key, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
             ct, playerId, cardId, delta, reason, refId, key, now.ToUniversalTime());
-
-    private static Task EventAsync<TPayload>(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId, string type,
-        DateTimeOffset now, TPayload payload, CancellationToken ct) =>
-        EconomyEvents.WriteAsync(connection, transaction, playerId, null, "economy", type, EventTopics.Economy,
-            playerId.ToString("D"), now, payload, ct);
 }

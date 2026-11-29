@@ -43,4 +43,3 @@ wait ended 60
 wait verdict all 240
 wait gems 60 120
 server wallet
-e2e redpanda-check 90

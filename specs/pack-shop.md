@@ -5,6 +5,10 @@ Hearthstone there is a separate buy menu to buy cards. Once cards are purchased 
 page". Builds on `specs/card-collection.md` (slice 5: the account transaction, request keys, pity, the pack RNG, the 14xx errors).
 The screens (Shop, Open packs) are slice 5b `card-ui`; this slice is the server half, the client calls and a console command.
 
+> **Superseded in part by `specs/drop-kafka.md` (2026-11-29):** Redpanda, `Confluent.Kafka` and the domain events this spec
+> lists are gone. The outbox carries only RabbitMQ verification jobs (`VerifyStepJob`), the tables are the record (a rollback
+> is a `run_rollbacks` row, a void sets `wallet_ledger.voided_at` / `void_reason`), and acceptance scenario 3 is "RabbitMQ down".
+
 ## 1. Purpose & enterprise mapping
 
 **Purpose.** Today `POST /packs/{packId}/open` charges the pack's price in gems at the moment of opening. Hearthstone separates the

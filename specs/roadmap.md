@@ -30,6 +30,7 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 | 4c. `economy-rewards` | ✅ Done (commit f501e4e; spec `specs/economy-rewards.md`): per-boss reward rules in a server-owned table, the economy boundary (Godot run inventory vs account economy), admin endpoint and console command, and trace continuity through the outbox | |
 | 4a. `run-verify` | ✅ Done (spec synced; steps cut at the claimed snapshots with a genesis anchor the server builds at run start, a worker pool replaying each step in headless Godot with a battle simulated once, the fan-in aggregator (verified prefix, links, floors, win, rollback with epoch, `MaxRollbacks`), the stairs gate 1107 and epoch gate 1108, pending gems claimed at release, the floor read model, run hash `run-v2` covering everything that decides play; the per-battle worker is removed; 416 .NET, 582 Godot, the e2e scenarios and the Linux golden check pass; open: routing by ruleset (9), retention (7b)) | 2026-11-08 |
 | 4e. `player-inbox` | 📝 Spec written 2026-11-21 (`specs/player-inbox.md`; a server inbox: the verifier writes a reward message in the paying transaction, support and developers send messages and gems through an admin endpoint (the web dashboard later), notices on the main menu Isaac-style; a finished run is verified before the menu, uploaded when back online; Go offline on every server wait; questions Q1-Q7 open; built just before 4b, not now (user, 2026-11-21); **next after 5j3** (user, 2026-11-28), then 4f `player-auth`) | 2026-11-21 |
+| 4g. `drop-kafka` | 🔨 Built 2026-11-29 on `feat/drop-kafka`, awaiting review (`specs/drop-kafka.md`; Redpanda, `Confluent.Kafka` and the 18 domain events removed, the outbox carries only verification jobs, `run_rollbacks` and the void columns hold what only the events held, migration 0014 backfills them; acceptance scenario 3 is now "RabbitMQ down", .NET `RabbitDown_JobsDrainInOrderWhenItReturns` and e2e `outbox_rabbit_down`) | |
 | 4b. `game-analytics` | ⬜ Not started | |
 | 5. `card-collection` | ✅ Done (spec synced; the account's cards on the server: catalog, packs with Epic / Legendary / Mythic pity and a Rare guarantee, dust and craft, the run lock, the run's item pool as a verified input, `POST /runs/{id}/abandon`; Godot: the pool in the run hash and steps, card tags on all 160 demo cards, core-set proposal, console commands, run-end gate; no Vault pool; 535 .NET, 626 Godot, 5 card e2e scenarios; not built: the Grafana row; the screens are 5b, the numbers 5c) | 2026-11-09 |
 | 5a. `vfx-framework` | ✅ Done, accepted by the user 2026-11-15 (`specs/vfx-framework.md`; data-driven FX in 2D, 3D and hybrid, the GodotGAS cue bridge, the hybrid stage, a shader library, a proof set of 12 effects, dev tools, the gallery; built on by 5a2 `vfx-content-pass` and 5a3 `vfx-stencil`) | 2026-11-15 |
@@ -311,7 +312,7 @@ later by a worker; the server's verdict is final. **Free** = client-only, never 
 | Animations, sounds, camera, Auto/Skip, menus, settings, inspecting items, the map view | Free | | |
 
 ### Redis plan
-Redis is never the source of correctness: every entry can be lost and rebuilt from Postgres or the event log.
+Redis is never the source of correctness: every entry can be lost and rebuilt from Postgres.
 
 | Use | Redis structure | Slice |
 |---|---|---|
@@ -322,8 +323,8 @@ Redis is never the source of correctness: every entry can be lost and rebuilt fr
 | **Verdict cache** for `GET …/result` polling | string, written after the settlement commit | 3 |
 | **Work-deduplication locks** (`lock:battle:{id}`, per-step locks) | `SET NX` with TTL; Postgres unique constraints still guarantee exactly-once | 3, 4a |
 | **Floor read model** (floor hash, room → encounter and offers, written when a floor's entry step is verified) | hash per run and floor | 4a |
-| **Live analytics counters** (items picked today, most played party this hour) | `HINCRBY` / sorted sets, fed from Redpanda; Postgres keeps the history | 4b |
-| **Leaderboards** (fastest clear, deepest floor per character; **verified runs only**) | sorted sets, fed from Redpanda, rebuildable from Postgres | 4b (shown in 7) |
+| **Live analytics counters** (items picked today, most played party this hour) | `HINCRBY` / sorted sets, fed by the writers or a poll of the tables; Postgres keeps the history | 4b |
+| **Leaderboards** (fastest clear, deepest floor per character; **verified runs only**) | sorted sets, rebuildable from Postgres | 4b (shown in 7) |
 | **Pack catalog cache** (pack types, odds, card lists) | string/hash, invalidated when a pack changes | 5 |
 
 ## Slices
@@ -512,7 +513,8 @@ Redis: **verdict cache** for result polling (written after the commit) and **wor
 ### 4. `settlement-outbox`
 Reward settlement + outbox row in one Postgres transaction, then ack; unique constraint makes redelivery a no-op.
 **Also in this slice (decided 2026-11-01): remove the `lock:battle:{id}` dedup lock that slice 3 added, or cut its TTL heavily.** A killed worker's lock outlives it for up to `LockTtl` (120 s), so its job waits about 2 minutes for a replacement worker (`specs/battle-verify.md` 8, item 2); correctness never depends on the lock, so it can go.
-Outbox relay → Redpanda. **Scenario 2** (killed before ack), **scenario 3** (Redpanda down).
+Outbox relay → Redpanda. **Scenario 2** (killed before ack), **scenario 3** (Redpanda down). (Since spec `drop-kafka` the
+outbox carries only RabbitMQ verification jobs and scenario 3 is "RabbitMQ down".)
 
 ### 4c. `economy-rewards`
 **Purpose:** per-boss gem rewards from a server-owned, versioned `reward_rules` table, an admin endpoint and a console
@@ -561,17 +563,18 @@ login screen before the main menu. Spec to write (`/spec player-auth`); built af
 
 ### 4b. `game-analytics`
 **Purpose:** understand how the game is played (`specs/design/game-design.md` section 10): general player
-behaviour, not per-player pricing. Run and battle events (run started and ended, room entered, item picked up, event
-decision, field use, battle started and its moves and result) published through the slice 4 outbox to Redpanda; a
-consumer projects them into Postgres analytics tables (idempotent by event id, rebuildable from the topic); a read API
+behaviour, not per-player pricing. The facts are already in Postgres (runs and their actions: room entered, item picked
+up, event decision, field use; battle sessions with their moves and result; the ledgers): views and aggregates over those
+tables (spec `drop-kafka`: no event log), filterable to verified runs; a read API
 for aggregates: most played characters and parties, most used moves, most picked-up items and who holds them, event
 decisions, how far runs get, encounter wins and losses, each filterable to verified runs. Pack and dust
 figures join in slice 5. No item, character or move ids as Prometheus labels.
-Redis: **live analytics counters** (`HINCRBY` / sorted sets fed from Redpanda, for the live tiles; Postgres keeps the
-history) and **leaderboards** (sorted sets, fastest clear and deepest floor per character, **verified runs only**,
-rebuildable from Postgres). A Redpanda consumer for **anomaly flags** (too-perfect play, abandon rate, inhuman action
-speed) feeds a delayed review queue, not instant bans.
-**Kafka's role here (user and Claude, 2026-11-28):** Redpanda earns its place only with several independent readers of the same
+Redis: **live analytics counters** (`HINCRBY` / sorted sets, for the live tiles; Postgres keeps the history) and
+**leaderboards** (sorted sets, fastest clear and deepest floor per character, **verified runs only**, rebuildable from
+Postgres). **Anomaly flags** (too-perfect play, abandon rate, inhuman action speed) computed over the tables feed a delayed
+review queue, not instant bans.
+**Kafka's role here: dropped (user, 2026-11-29, spec `drop-kafka`; why and when it would come back:
+`specs/design/kafka-decision.md`).** The plan of 2026-11-28, kept for the record: Redpanda earns its place only with several independent readers of the same
 facts, so this slice gives it real consumers: the analytics projections (Postgres tables, idempotent by event id, rebuildable
 by resetting the consumer to offset 0), the Redis live counters and leaderboards, and the recent-events table slice 7's
 dashboard polls. With them: events partitioned by player id (per-player order), an idempotent consumer table
@@ -812,14 +815,14 @@ where the shipped RTP pack comes from: RPG Maker's RTP is licensed for games mad
 audio packs (CC0), OpenGameArt filtered to CC0, the Sonniss GDC bundles (royalty-free; check redistribution in a public repo).
 
 ### 6. `observability`
-End-to-end traces HTTP → RabbitMQ → worker → outbox → Redpanda. Metrics: verify latency, queue age,
+End-to-end traces HTTP → outbox → RabbitMQ → worker → Postgres (no Redpanda since spec `drop-kafka`). Metrics: verify latency, queue age,
 `error_code="2002"` rejections, outbox lag, battles started and verified per minute. Grafana dashboards provisioned
 as code, including **battles per minute against server load** (CPU, memory, latency, queue age) on one panel.
 
 ### 7. `live-dashboard`
 React/TS `web-dashboard` that **polls** the API (no push channel: SignalR dropped, user 2026-11-28; the game already polls
-its verdicts): a live feed of battles, packs opened and anti-cheat alerts, read from a recent-events table a Redpanda consumer
-fills.
+its verdicts): a live feed of battles, packs opened and rollbacks, read from the tables (`battle_sessions`, `pack_openings`,
+`run_rollbacks`; spec `drop-kafka`).
 **Live monitoring** (players online, players in a battle, runs in progress, service health) and **player analytics
 pages** over the `game-analytics` read API: characters and parties, moves, items picked up, event decisions, runs,
 encounters, packs and dust flows, leaderboards.

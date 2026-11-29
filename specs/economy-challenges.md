@@ -4,6 +4,10 @@ Status: **implemented 2026-11-06, synced to the code the same day.** Builds on `
 `f501e4e`). The first draft modelled a reward as a *ladder of tiers*; during implementation the user decided against tiers
 (see "Decisions"), and this document describes what was built.
 
+> **Superseded in part by `specs/drop-kafka.md` (2026-11-29):** Redpanda, `Confluent.Kafka` and the domain events this spec
+> lists are gone. The outbox carries only RabbitMQ verification jobs (`VerifyStepJob`), the tables are the record (a rollback
+> is a `run_rollbacks` row, a void sets `wallet_ledger.voided_at` / `void_reason`), and acceptance scenario 3 is "RabbitMQ down".
+
 Decided with the user on 2026-11-04 and 2026-11-06: (1) **the unit is the challenge id**: a reward belongs to a challenge, and
 a fact says "challenge X was completed"; **a boss is never keyed by its own id**: its challenge id is derived from it by one
 deterministic rule (1.1); (2) **there are no tiers**: a challenge pays one amount, once per cycle, and a score band is several

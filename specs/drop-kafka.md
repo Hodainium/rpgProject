@@ -53,7 +53,8 @@ harness's fault list).
 1. A rejected step makes the aggregator roll the run back: epoch + 1, the tail archived in the `*_voided` tables, pending
    gems voided (now with `voided_at = now`, `void_reason = 'rollback'`) and their marks freed, or the run ended.
 2. It inserts `run_rollbacks (run_id, epoch, rollback_to_seq, rejected_step_no, reason, voided_actions, voided_battles,
-   terminal, rolled_back_at)`, the fields `RunRolledBack` carried. `rpg_run_rollbacks_total` and
+   terminal, mismatch_seq, rolled_back_at)`, the fields `RunRolledBack` carried plus `AntiCheatAlert`'s seq (the action the
+   mismatch was found at; user, 2026-11-29). `rpg_run_rollbacks_total` and
    `rpg_anticheat_events_total` count it as today.
 
 ## 3. Data contracts
@@ -75,7 +76,7 @@ Checked field by field against the tables (2026-11-29); the implementation re-ch
 | FloorVerified | `run_floors.verified_at`, `end_seq` | none |
 | RunVerified | `runs` status, `run_steps`, `run_floors` | none |
 | RunRolledBack | `runs.epoch`, `rollbacks` (a count) and `rollback_reason` (the last only), the `*_voided` archives | **one row per rollback**: new `run_rollbacks` |
-| AntiCheatAlert | the same rollback (its kind is the reason's category) | `run_rollbacks.reason`; the kind is derived from it, as the worker does today |
+| AntiCheatAlert | the same rollback (its kind is the reason's category) and the mismatch seq | `run_rollbacks.reason` (the kind is derived from it, as the worker does today) and `run_rollbacks.mismatch_seq` |
 
 ### 3.2 Contracts
 
@@ -103,17 +104,21 @@ CREATE TABLE run_rollbacks (
   voided_actions int NOT NULL,
   voided_battles int NOT NULL,
   terminal boolean NOT NULL,             -- the run was ended instead of rolled back
+  mismatch_seq int,                      -- the action the mismatch was found at (AntiCheatAlert's seq); null only for a
+                                         -- migrated rollback whose alert is missing or malformed
   rolled_back_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (run_id, epoch));
 
 ALTER TABLE wallet_ledger
   ADD COLUMN voided_at timestamptz,
   ADD COLUMN void_reason text CHECK (void_reason IN ('rollback', 'already_marked')),
-  ADD CONSTRAINT wallet_ledger_void_set CHECK ((status = 'voided') = (voided_at IS NOT NULL));
+  ADD CONSTRAINT wallet_ledger_void_set CHECK ((status = 'voided') = (voided_at IS NOT NULL AND void_reason IS NOT NULL));
+  -- both: a void always says when and why (user, 2026-11-29)
 
 -- Backfill from the events already stored, then drop them. A voided row with no event (none should exist) gets its
 -- created_at and 'rollback', so the new check holds.
 INSERT INTO run_rollbacks (...) SELECT ... FROM outbox WHERE destination = 'redpanda' AND type = 'RunRolledBack'
+  -- mismatch_seq: the run's n-th AntiCheatAlert (written in the same transaction as its n-th RunRolledBack)
   ON CONFLICT DO NOTHING;
 UPDATE wallet_ledger l SET voided_at = e.created_at, void_reason = ... FROM outbox e
   WHERE e.destination = 'redpanda' AND e.type = 'RewardVoided' AND <the event's battle, character, challenge, cycle = the row's>;
@@ -177,7 +182,8 @@ redrive).
 - **Gone:** every `destination="redpanda"` series.
 - **Unchanged:** `rpg_run_rollbacks_total`, `rpg_anticheat_events_total`, `rpg_settlements_total`,
   `rpg_ledger_transitions_total` and the card and rule metrics: they count the changes themselves, not events.
-- **Added:** none.
+- **Added:** the API counts the rollbacks it decides at upload (a forged start) in `rpg_anticheat_events_total{kind}` too,
+  like the worker (user, 2026-11-29); before, only their `AntiCheatAlert` event recorded them.
 - **Traces:** the step job's `traceparent` and the relay's `outbox.publish` span stay.
 
 ## 6. Test plan

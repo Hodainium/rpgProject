@@ -7,5 +7,5 @@ select (select status from runs) in ('Won', 'Lost') and (select epoch from runs)
 select (select gems from wallets) = 10 * (select count(*) from completion_marks) and (select count(*) from completion_marks) >= 2
 select count(*) = count(distinct idempotency_key) from wallet_ledger
 select bool_and(status = 'released') from wallet_ledger
-select count(*) = (select count(*) from completion_marks) from outbox where type = 'RewardGranted'
-select count(*) = 0 from outbox where type in ('RunRolledBack', 'AntiCheatAlert')
+select count(*) = (select count(*) from completion_marks) from wallet_ledger where status = 'released'
+select count(*) = 0 from run_rollbacks

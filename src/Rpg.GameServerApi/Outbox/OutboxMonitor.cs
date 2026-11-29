@@ -27,7 +27,7 @@ public sealed class OutboxMonitor(OutboxStore store, RpgMetrics metrics, IOption
         try
         {
             var stats = await store.StatsAsync(clock.GetUtcNow(), ct);
-            foreach (var destination in new[] { OutboxDestination.Rabbit, OutboxDestination.Redpanda })
+            foreach (var destination in new[] { OutboxDestination.Rabbit })
             {
                 var s = stats.FirstOrDefault(x => x.Destination == destination);
                 metrics.SetOutbox(destination, s?.Pending ?? 0, s?.OldestAge ?? 0, s?.DeadLettered ?? 0);

@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using Npgsql;
-using Rpg.Contracts.Events;
 using static Rpg.Economy.Cards.CardSql;
 
 namespace Rpg.Economy.Cards;
@@ -216,8 +215,6 @@ public sealed partial class CardStore
             await RaiseVersionAsync(connection, transaction, playerId, now, ct);   // free packs taken back still change the account
         }
 
-        await EventAsync(connection, transaction, playerId, EventTypes.PackRefunded, now,
-            new PackRefundedPayload(playerId.ToString("D"), packId, pack.Version, refunded, (int)amount), ct);
         await transaction.CommitAsync(ct);
         return (new PackRefund(playerId, packId, pack.Version, refunded, (int)amount), held, null);
     }

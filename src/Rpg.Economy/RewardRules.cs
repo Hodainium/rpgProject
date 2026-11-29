@@ -2,7 +2,6 @@ using System.Text.Json;
 using Npgsql;
 using NpgsqlTypes;
 using Rpg.Contracts.Economy;
-using Rpg.Contracts.Events;
 using Rpg.Contracts.Serialization;
 using Rpg.Verification;
 
@@ -143,7 +142,7 @@ public static class RewardRules
     }
 
     /// <summary>
-    /// A new version of the rule plus its <c>RewardRuleChanged</c> event, in one transaction. The advisory lock on the
+    /// A new version of the rule, in one transaction (the append-only table is the record, spec drop-kafka). The advisory lock on the
     /// challenge id serialises two admins, so versions are consecutive.
     /// </summary>
     public static async Task<RewardRule> PutAsync(NpgsqlDataSource dataSource, RewardRuleRequest request, Guid adminId,
@@ -156,23 +155,21 @@ public static class RewardRules
         return rule;
     }
 
-    /// <summary>The same inside a transaction the caller owns (lets a test prove the lock and the event write).</summary>
+    /// <summary>The same inside a transaction the caller owns (lets a test prove the lock and the rollback).</summary>
     public static async Task<RewardRule> InsertVersionAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         RewardRuleRequest request, Guid adminId, string adminName, DateTimeOffset now, CancellationToken ct)
     {
         await LockAsync(connection, transaction, $"reward_rule|{request.ChallengeId}", ct);
 
-        int? previousAmount = null;
         var version = 1;
         await using (var latest = new NpgsqlCommand(
-            "SELECT amount, version FROM reward_rules WHERE challenge_id = $1 ORDER BY version DESC LIMIT 1", connection, transaction))
+            "SELECT version FROM reward_rules WHERE challenge_id = $1 ORDER BY version DESC LIMIT 1", connection, transaction))
         {
             latest.Parameters.Add(new NpgsqlParameter { Value = request.ChallengeId });
             await using var reader = await latest.ExecuteReaderAsync(ct);
             if (await reader.ReadAsync(ct))
             {
-                previousAmount = reader.GetInt32(0);
-                version = reader.GetInt32(1) + 1;
+                version = reader.GetInt32(0) + 1;
             }
         }
 
@@ -196,17 +193,13 @@ public static class RewardRules
             effectiveFrom = new DateTimeOffset(DateTime.SpecifyKind((DateTime)(await insert.ExecuteScalarAsync(ct))!, DateTimeKind.Utc));
         }
 
-        await EconomyEvents.WriteAsync(connection, transaction, adminId, null, "economy", EventTypes.RewardRuleChanged,
-            EventTopics.Economy, $"rule:{request.ChallengeId}", now,
-            new RewardRuleChangedPayload(request.ChallengeId, request.Currency, request.Amount, request.Cycle, request.EndsAt,
-                version, previousAmount, adminName), ct);
         return new RewardRule(request.ChallengeId, request.Currency, request.Amount, request.Cycle, request.EndsAt, version,
             effectiveFrom, adminName);
     }
 
     /// <summary>
     /// Fills challenges that have NO rule yet: a restart never overwrites an admin's version. Returns how many rules it
-    /// created. Each is a normal version 1 with its event.
+    /// created. Each is a normal version 1.
     /// </summary>
     public static async Task<int> SeedAsync(NpgsqlDataSource dataSource, IEnumerable<RewardRuleRequest> seeds,
         int maxAmount, DateTimeOffset now, CancellationToken ct)
@@ -293,9 +286,6 @@ public static class RewardRules
             resetAt = new DateTimeOffset(DateTime.SpecifyKind((DateTime)(await insert.ExecuteScalarAsync(ct))!, DateTimeKind.Utc));
         }
 
-        await EconomyEvents.WriteAsync(connection, transaction, adminId, null, "economy", EventTypes.RewardCycleReset,
-            EventTopics.Economy, $"rule:{request.ChallengeId}", now,
-            new RewardCycleResetPayload(request.ChallengeId, request.PlayerId, generation, adminName, request.Reason), ct);
         await transaction.CommitAsync(ct);
         return new RewardCycleResetResponse(request.ChallengeId, request.PlayerId, generation, resetAt, adminName);
     }
@@ -312,17 +302,3 @@ public static class RewardRules
         reader.GetFieldValue<DateTimeOffset>(6), reader.GetString(7));
 }
 
-/// <summary>Writes economy events into the outbox inside the caller's transaction (spec settlement-outbox 2.2).</summary>
-internal static class EconomyEvents
-{
-    public static Task WriteAsync<TPayload>(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
-        Guid? runId, string ruleset, string type, string topic, string key, DateTimeOffset now, TPayload payload,
-        CancellationToken ct)
-    {
-        var id = Guid.NewGuid();
-        var envelope = new DomainEvent<TPayload>(id, type, 1, playerId, runId, now, ruleset, payload);
-        return OutboxWriter.InsertAsync(connection, transaction,
-            new OutboxMessage(id, OutboxDestination.Redpanda, topic, key, type, JsonSerializer.Serialize(envelope, RpgJson.Options)),
-            ct);
-    }
-}

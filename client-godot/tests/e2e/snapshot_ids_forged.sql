@@ -5,5 +5,5 @@ select count(*) > 2 from run_actions where verified_snapshot is not null
 select count(*) = 0 from run_steps where status = 'Rejected'
 select count(*) = 0 from run_steps where verdict ? 'endSnapshot' and kind <> 'genesis'
 select (select verified_seq from runs) = (select end_seq from runs)
-select count(*) = 1 from outbox where type = 'RunVerified'
-select count(*) = 0 from outbox where type = 'AntiCheatAlert'
+select count(*) = 0 from run_rollbacks
+select count(*) = 0 from outbox where destination <> 'rabbit' or type <> 'VerifyStepJob'

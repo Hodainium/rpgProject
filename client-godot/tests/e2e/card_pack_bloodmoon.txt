@@ -29,4 +29,3 @@ wait run
 autorun policy=smart
 wait ended 180
 wait verdict all 300
-e2e redpanda-check 90

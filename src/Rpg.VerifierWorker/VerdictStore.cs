@@ -2,7 +2,6 @@ using System.Text.Json;
 using Npgsql;
 using NpgsqlTypes;
 using Rpg.Contracts.Battle;
-using Rpg.Contracts.Events;
 using Rpg.Contracts.Serialization;
 using Rpg.Economy;
 using Rpg.Verification;
@@ -27,7 +26,8 @@ public sealed record CommitResult(bool Committed, SettlementResult Result, IRead
 /// </summary>
 public sealed class VerdictStore(NpgsqlDataSource dataSource)
 {
-    public const string RequiredMigration = "0007_run_verify.sql";
+    // The newest schema the worker writes: run_rollbacks and the void columns (spec drop-kafka).
+    public const string RequiredMigration = "0014_drop_events.sql";
 
     /// <summary>Blocks until the API has applied the verdict migration (the worker never migrates).</summary>
     public async Task WaitForSchemaAsync(TimeSpan interval, CancellationToken ct)
@@ -83,19 +83,6 @@ public sealed class VerdictStore(NpgsqlDataSource dataSource)
         }
 
         var result = verdict.Status == ReplayVerdict.Verified ? SettlementResult.NoReward : SettlementResult.Rejected;
-        if (verdict.Status == ReplayVerdict.Verified)
-        {
-            await WriteEventAsync(connection, transaction, row, EventTypes.BattleVerified, EventTopics.Battle, now,
-                new BattleVerifiedPayload(row.BattleId, row.RunSeq, verdict.Outcome, verdict.Turns, verdict.FinalStateHash,
-                    verdict.Facts?.EncounterId), ct);
-        }
-        else
-        {
-            await WriteEventAsync(connection, transaction, row, EventTypes.BattleRejected, EventTopics.Battle, now,
-                new BattleRejectedPayload(row.BattleId, row.RunSeq, verdict.ErrorCode ?? ReplayErrors.ReplayMismatchCode,
-                    verdict.Mismatch?.Reason), ct);
-        }
-
         IReadOnlyList<Grant> grants = [];
         SettlementSummary? summary = null;
         if (settlement.Enabled && verdict.Status == ReplayVerdict.Verified
@@ -116,15 +103,5 @@ public sealed class VerdictStore(NpgsqlDataSource dataSource)
         }
 
         return new CommitResult(true, result, grants, summary);
-    }
-
-    private static Task WriteEventAsync<TPayload>(NpgsqlConnection connection, NpgsqlTransaction transaction, BattleRow row,
-        string type, string topic, DateTimeOffset now, TPayload payload, CancellationToken ct)
-    {
-        var id = Guid.NewGuid();
-        var envelope = new DomainEvent<TPayload>(id, type, 1, row.PlayerId, row.RunId, now, row.Ruleset, payload);
-        return OutboxWriter.InsertAsync(connection, transaction,
-            new OutboxMessage(id, OutboxDestination.Redpanda, topic, row.PlayerId.ToString("D"), type,
-                JsonSerializer.Serialize(envelope, RpgJson.Options)), ct);
     }
 }

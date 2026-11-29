@@ -7,7 +7,7 @@ namespace Rpg.GameServerApi.Outbox;
 
 /// <summary>
 /// The outbox relay (spec settlement-outbox 2.1): leases rows, publishes each to its destination with a confirm, marks
-/// it published. At-least-once: a crash between the confirm and the mark publishes the row again, with the same event id.
+/// it published. At-least-once: a crash between the confirm and the mark publishes the row again, with the same message id.
 /// A permanent failure dead-letters the row at once; a transient one backs off and blocks only that row's key.
 /// </summary>
 public sealed class OutboxRelay(OutboxStore store, IEnumerable<IOutboxSink> sinks, IOptions<OutboxOptions> options,
@@ -57,7 +57,7 @@ public sealed class OutboxRelay(OutboxStore store, IEnumerable<IOutboxSink> sink
     {
         var settings = options.Value;
         var rows = await store.LeaseAsync(settings.BatchSize, settings.Lease, clock.GetUtcNow(), ct);
-        // Destinations run side by side, so a Redpanda outage never delays a verify job. Within one destination rows go in
+        // Destinations run side by side (only RabbitMQ since spec drop-kafka). Within one destination rows go in
         // order; a transient failure backs off only its own key, and a run of failures (the destination is down) ends the
         // pass so the rest of the batch is not made to wait out a timeout each.
         await Task.WhenAll(rows.GroupBy(r => r.Destination).Select(group => PublishGroupAsync(group.ToList(), ct)));
@@ -126,20 +126,12 @@ public sealed class OutboxRelay(OutboxStore store, IEnumerable<IOutboxSink> sink
             catch (Exception ex)
             {
                 metrics.OutboxPublished(row.Destination, row.Type, "failed");
-                var max = options.Value.MaxAttempts;
-                if (row.Destination == OutboxDestination.Redpanda && max > 0 && row.Attempts >= max)
-                {
-                    logger.LogError("Outbox row {Id} ({Type}) dead-lettered after {Attempts} attempts: {Message}", row.Id,
-                        row.Type, row.Attempts, ex.Message);
-                    await store.DeadLetterAsync(row, "attempts", clock.GetUtcNow(), CancellationToken.None);
-                }
-                else
-                {
-                    logger.LogWarning("Outbox row {Id} ({Type}) not published (attempt {Attempts}): {Message}", row.Id,
-                        row.Type, row.Attempts, ex.Message);
-                    await store.ScheduleRetryAsync(row, clock.GetUtcNow() + options.Value.Backoff(row.Attempts),
-                        CancellationToken.None);
-                }
+                // A transient failure is never a dead letter: a verify job must not be lost to a long broker outage
+                // (acceptance scenario 3). It backs off and blocks only its own key.
+                logger.LogWarning("Outbox row {Id} ({Type}) not published (attempt {Attempts}): {Message}", row.Id,
+                    row.Type, row.Attempts, ex.Message);
+                await store.ScheduleRetryAsync(row, clock.GetUtcNow() + options.Value.Backoff(row.Attempts),
+                    CancellationToken.None);
 
                 if (++failures >= FailureBreaker)
                 {

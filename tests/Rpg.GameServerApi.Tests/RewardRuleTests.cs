@@ -7,7 +7,6 @@ using Npgsql;
 using Rpg.Client;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Economy;
-using Rpg.Contracts.Events;
 using Rpg.Contracts.Serialization;
 using Rpg.Economy;
 using Rpg.GameServerApi.Auth;
@@ -20,7 +19,7 @@ namespace Rpg.GameServerApi.Tests;
 
 /// <summary>
 /// Spec economy-rewards (slice 4c): the reward-rule table and its admin path (F4–F6, F8, F9), the lookup the worker
-/// uses, and trace continuity through the outbox (3.8, F11).
+/// uses, and the outbox writer's trace parent (3.8, F11).
 /// </summary>
 [Collection(StackCollection.Name)]
 public class RewardRuleTests(StackFixture stack)
@@ -70,7 +69,7 @@ public class RewardRuleTests(StackFixture stack)
     }
 
     [Fact]
-    public async Task APut_WritesRewardRuleChanged_WithThePreviousAmount_InTheSameTransaction()
+    public async Task APut_AppendsAVersion_WhoChangedItAndTheAmountBeforeItAreInTheTable()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
         var admin = await ClientAsync(factory, "designer");
@@ -78,14 +77,10 @@ public class RewardRuleTests(StackFixture stack)
         await admin.PutRewardRuleAsync(Lich(10), Ct);
         await admin.PutRewardRuleAsync(Lich(25), Ct);
 
-        var payloads = await TextsAsync(factory, "SELECT payload::text FROM outbox WHERE type = 'RewardRuleChanged' ORDER BY seq");
-        var events = payloads.Select(p => System.Text.Json.JsonSerializer
-            .Deserialize<DomainEvent<RewardRuleChangedPayload>>(p, RpgJson.Options)!).ToList();
-        Assert.Equal([(1, (int?)null, 10), (2, 10, 25)], events.Select(e => (e.Payload.Version, e.Payload.PreviousAmount, e.Payload.Amount)));
-        Assert.All(events, e => Assert.Equal("designer", e.Payload.ChangedBy));
-        Assert.Equal(["rule:boss/enemy.lich"], await TextsAsync(factory, "SELECT DISTINCT key FROM outbox"));
-        Assert.Equal([EventTopics.Economy], await TextsAsync(factory, "SELECT DISTINCT topic FROM outbox"));
-        Assert.Equal(["redpanda"], await TextsAsync(factory, "SELECT DISTINCT destination FROM outbox"));
+        // Spec drop-kafka 3.1: the table is the record of a change (RewardRuleChanged repeated it).
+        Assert.Equal(["1|10|designer", "2|25|designer"], await TextsAsync(factory,
+            "SELECT version || '|' || amount || '|' || created_by FROM reward_rules WHERE challenge_id = 'boss/enemy.lich' ORDER BY version"));
+        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));   // no event written
     }
 
     [Fact]
@@ -218,13 +213,13 @@ public class RewardRuleTests(StackFixture stack)
         Assert.Equal(Enumerable.Range(1, 12), responses.Select(r => r.Version).Order());
         Assert.Equal(12L, await ScalarAsync(factory, "SELECT count(DISTINCT version) FROM reward_rules"));
         Assert.Equal(12L, await ScalarAsync(factory, "SELECT max(version) FROM reward_rules"));
-        // Each version's event names the amount before it.
+        // Each version but the first has the one before it, so the amount before it reads from the table.
         Assert.Equal(11L, await ScalarAsync(factory,
-            "SELECT count(*) FROM outbox WHERE (payload->'payload'->>'previousAmount') IS NOT NULL"));
+            "SELECT count(*) FROM reward_rules r WHERE EXISTS (SELECT 1 FROM reward_rules b WHERE b.challenge_id = r.challenge_id AND b.version = r.version - 1)"));
     }
 
     [Fact]
-    public async Task RuleChange_AndItsEvent_AreOneTransaction()
+    public async Task ARuleChange_IsTheCallersTransaction()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
         var admin = await ClientAsync(factory, "designer");
@@ -239,12 +234,8 @@ public class RewardRuleTests(StackFixture stack)
             await transaction.RollbackAsync(Ct);
         }
 
-        // The event write fails: the rule goes with it.
-        await ExecuteAsync(factory, "ALTER TABLE outbox ADD CONSTRAINT no_rule_events CHECK (type <> 'RewardRuleChanged')");
-        await Assert.ThrowsAnyAsync<Exception>(() => admin.PutRewardRuleAsync(Lich(10), Ct));
-
         Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM reward_rules"));
-        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));
+        Assert.Equal(1, (await admin.PutRewardRuleAsync(Lich(10), Ct)).Version);   // the rolled-back version took no number
     }
 
     [Fact]
@@ -313,7 +304,7 @@ public class RewardRuleTests(StackFixture stack)
     }
 
     [Fact]
-    public async Task AResetForEveryone_RaisesTheGlobalGeneration_ShowsInTheList_AndWritesItsEvent()
+    public async Task AResetForEveryone_RaisesTheGlobalGeneration_ShowsInTheList_AndRecordsItsReason()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
         var admin = await ClientAsync(factory, "designer");
@@ -326,12 +317,9 @@ public class RewardRuleTests(StackFixture stack)
         Assert.Equal((1, (Guid?)null, "designer"), (first.Generation, first.PlayerId, first.ResetBy));
         Assert.Equal(2, second.Generation);
         Assert.Equal(2, list.Rules.Single().Generation);
-        var events = (await TextsAsync(factory, "SELECT payload::text FROM outbox WHERE type = 'RewardCycleReset' ORDER BY seq"))
-            .Select(p => System.Text.Json.JsonSerializer.Deserialize<DomainEvent<RewardCycleResetPayload>>(p, RpgJson.Options)!).ToList();
-        Assert.Equal([1, 2], events.Select(e => e.Payload.Generation));
-        Assert.Equal("run it again", events[0].Payload.Reason);
-        Assert.Equal(["rule:boss/enemy.lich"], await TextsAsync(factory, "SELECT DISTINCT key FROM outbox WHERE type = 'RewardCycleReset'"));
-        Assert.Equal(2L, await ScalarAsync(factory, "SELECT count(*) FROM reward_cycle_resets"));
+        // Spec drop-kafka 3.1: the resets table is the record (RewardCycleReset repeated it).
+        Assert.Equal(["1|designer|run it again", "2|designer|"], await TextsAsync(factory,
+            "SELECT generation || '|' || reset_by || '|' || COALESCE(reason, '') FROM reward_cycle_resets WHERE challenge_id = 'boss/enemy.lich' ORDER BY generation"));
     }
 
     [Fact]
@@ -383,7 +371,7 @@ public class RewardRuleTests(StackFixture stack)
         Assert.Equal((HttpStatusCode.NotFound, ApiErrors.RewardTargetUnknown), (noPlayer.StatusCode, noPlayer.ErrorCode));
         Assert.Equal((HttpStatusCode.BadRequest, ApiErrors.RewardRuleInvalid), (badId.StatusCode, badId.ErrorCode));
         Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM reward_cycle_resets"));
-        Assert.Equal(1L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));  // only the rule's own event
+
     }
 
     [Fact]
@@ -397,19 +385,6 @@ public class RewardRuleTests(StackFixture stack)
         var reset = await admin.ResetRewardCycleAsync(new("boss/enemy.lich"), Ct);
 
         Assert.Equal(1, reset.Generation);
-    }
-
-    [Fact]
-    public async Task AResetAndItsEvent_AreOneTransaction()
-    {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
-        await admin.PutRewardRuleAsync(Lich(10), Ct);
-        await ExecuteAsync(factory, "ALTER TABLE outbox ADD CONSTRAINT no_reset_events CHECK (type <> 'RewardCycleReset')");
-
-        await Assert.ThrowsAnyAsync<Exception>(() => admin.ResetRewardCycleAsync(new("boss/enemy.lich"), Ct));
-
-        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM reward_cycle_resets"));
     }
 
     [Fact]
@@ -431,29 +406,6 @@ public class RewardRuleTests(StackFixture stack)
     // ---- Trace continuity (spec economy-rewards 3.8, F11) ----
 
     [Fact]
-    public async Task ARuleChange_StoresTheAdminRequestsTraceParent_OnItsOutboxRow()
-    {
-        using var listener = Listen();
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
-        var traceId = ActivityTraceId.CreateRandom();
-        var sent = $"00-{traceId}-{ActivitySpanId.CreateRandom()}-01";
-        using var request = new HttpRequestMessage(HttpMethod.Put, "api/v1/admin/reward-rules")
-        {
-            Content = System.Net.Http.Json.JsonContent.Create(Lich(10), options: RpgJson.Options),
-        };
-        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", admin.AccessToken);
-        request.Headers.Add("traceparent", sent);
-
-        using var response = await factory.CreateClient().SendAsync(request, Ct);
-
-        response.EnsureSuccessStatusCode();
-        var stored = (await TextsAsync(factory, "SELECT traceparent FROM outbox WHERE type = 'RewardRuleChanged'")).Single();
-        Assert.True(ActivityContext.TryParse(stored, null, out var context), stored);
-        Assert.Equal(traceId, context.TraceId);  // the row says which request wrote it
-    }
-
-    [Fact]
     public async Task AnExplicitTraceParent_WinsOverTheCurrentActivity_AndNoActivityStoresNull()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
@@ -464,10 +416,10 @@ public class RewardRuleTests(StackFixture stack)
         await using (var connection = await data.OpenConnectionAsync(Ct))
         await using (var transaction = await connection.BeginTransactionAsync(Ct))
         {
-            await OutboxWriter.InsertAsync(connection, transaction, new OutboxMessage(Guid.NewGuid(), "redpanda", EventTopics.Battle,
-                "k", "explicit", "{}", explicitParent), Ct);
-            await OutboxWriter.InsertAsync(connection, transaction, new OutboxMessage(Guid.NewGuid(), "redpanda", EventTopics.Battle,
-                "k", "none", "{}"), Ct);
+            await OutboxWriter.InsertAsync(connection, transaction, new OutboxMessage(Guid.NewGuid(), OutboxDestination.Rabbit,
+                Rpg.Contracts.Battle.VerifyTopology.SegmentRoutingKey, "k", "explicit", "{}", explicitParent), Ct);
+            await OutboxWriter.InsertAsync(connection, transaction, new OutboxMessage(Guid.NewGuid(), OutboxDestination.Rabbit,
+                Rpg.Contracts.Battle.VerifyTopology.SegmentRoutingKey, "k", "none", "{}"), Ct);
             await transaction.CommitAsync(Ct);
         }
 

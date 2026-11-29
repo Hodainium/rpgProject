@@ -2,7 +2,6 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Rpg.Contracts.Battle;
 using Rpg.Contracts.Economy;
-using Rpg.Contracts.Events;
 using Rpg.Contracts.Serialization;
 using Rpg.Economy;
 using Rpg.VerifierWorker.Tests.Infrastructure;
@@ -53,9 +52,18 @@ public class ChallengeSettlementTests(Stack stack)
                 new BattleFacts("enc.trial", [], party, [.. perBattle[id].Select(c => new CompletionFact(c))])));
         };
 
-    private static async Task<List<DomainEvent<RewardGrantedPayload>>> GrantsAsync(WorkerHarness worker) =>
-        [.. (await worker.OutboxPayloadsAsync("RewardGranted"))
-            .Select(json => JsonSerializer.Deserialize<DomainEvent<RewardGrantedPayload>>(json, RpgJson.Options)!)];
+    /// <summary>A paid grant as the ledger records it (spec drop-kafka 3.1: what RewardGranted repeated).</summary>
+    private sealed record Granted(string ChallengeId, int BalanceAfter, string CycleKey)
+    {
+        public string? BossId => Economy.ChallengeIds.IsBossChallenge(ChallengeId) ? ChallengeId[Economy.ChallengeIds.BossPrefix.Length..] : null;
+    }
+
+    /// <summary>The paid grants in the order they were paid; the balance after each follows from the ledger's order.</summary>
+    private static async Task<List<Granted>> GrantsAsync(WorkerHarness worker) =>
+        [.. (await worker.StringsAsync(
+                "SELECT challenge_id || '|' || sum(delta) OVER (PARTITION BY player_id ORDER BY id) || '|' || cycle_key" +
+                " FROM wallet_ledger WHERE status = 'released' AND reason = 'completion_mark' ORDER BY id"))
+            .Select(row => row.Split('|')).Select(f => new Granted(f[0], int.Parse(f[1]), f[2]))];
 
     private static Task<int> GemsAsync(WorkerHarness worker, Guid player) =>
         worker.ScalarAsync<int?>("SELECT gems::int FROM wallets WHERE player_id = $1", player).ContinueWith(t => t.Result ?? 0, Ct);
@@ -77,7 +85,7 @@ public class ChallengeSettlementTests(Stack stack)
         Assert.Equal(("duplicate", "duplicate"), (redelivered.Result, again.Result));
         Assert.Equal(20, await GemsAsync(worker, battle.PlayerId));
         Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM outbox WHERE type = 'RewardGranted'"));
+        Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
     }
 
     [Fact]
@@ -97,7 +105,7 @@ public class ChallengeSettlementTests(Stack stack)
 
         Assert.Equal(5 + 5, await GemsAsync(worker, battle.PlayerId));  // win paid now, fast was already there
         Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM outbox WHERE type = 'RewardGranted'"));
+        Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));   // only the win was paid now
     }
 
     [Fact]
@@ -125,9 +133,9 @@ public class ChallengeSettlementTests(Stack stack)
         Assert.Equal([Fast, Flawless, Win], await worker.StringsAsync("SELECT challenge_id FROM completion_marks ORDER BY challenge_id"));
         Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
         var grants = await GrantsAsync(worker);
-        Assert.Equal([Flawless, Win, Fast], grants.Select(g => g.Payload.ChallengeId));
-        Assert.Equal([10, 15, 20], grants.Select(g => g.Payload.BalanceAfter));
-        Assert.All(grants, g => Assert.Equal(("2026-W45", (string?)null), (g.Payload.CycleKey, g.Payload.BossId)));
+        Assert.Equal([Flawless, Win, Fast], grants.Select(g => g.ChallengeId));
+        Assert.Equal([10, 15, 20], grants.Select(g => g.BalanceAfter));
+        Assert.All(grants, g => Assert.Equal(("2026-W45", (string?)null), (g.CycleKey, g.BossId)));
         Assert.Equal(3, worker.Metrics.Count("rpg.completion_marks", "result=new"));
         Assert.Equal(3, worker.Metrics.Count("rpg.completion_marks", "result=existing"));  // the second battle's flawless; the third's win + flawless... counted per character
     }
@@ -395,8 +403,9 @@ public class ChallengeSettlementTests(Stack stack)
         await Task.WhenAll(worker.Processor.ProcessAsync(JobOf(a), Ct), worker.Processor.ProcessAsync(JobOf(b), Ct));
 
         Assert.Equal(15, await GemsAsync(worker, a.PlayerId));  // each challenge once, not twice
-        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE status = 'released'"));   // the other two rows were voided: AlreadyPaid
-        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM outbox WHERE type = 'RewardGranted'"));
+        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE status = 'released'"));
+        Assert.Equal(2L, await worker.ScalarAsync<long>(   // the other two rows were voided: the mark was already held
+            "SELECT count(*) FROM wallet_ledger WHERE status = 'voided' AND void_reason = 'already_marked' AND voided_at IS NOT NULL"));
         Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
     }
 
@@ -638,7 +647,7 @@ public class ChallengeSettlementTests(Stack stack)
     }
 
     [Fact]
-    public async Task ABossClear_IsBossSlashId_AndTheEventKeepsTheBossId()
+    public async Task ABossClear_IsBossSlashId_AndTheBossIdReadsFromIt()
     {
         await using var worker = await CreateAsync(stack);
         worker.Runner.Handler = (request, _) => Task.FromResult(FakeReplayRunner.Verified(FakeReplayRunner.BattleIdOf(request),
@@ -649,6 +658,6 @@ public class ChallengeSettlementTests(Stack stack)
 
         Assert.Equal(["boss/boss.lich:once"], await worker.StringsAsync("SELECT challenge_id || ':' || cycle_key FROM completion_marks"));
         var grant = Assert.Single(await GrantsAsync(worker));
-        Assert.Equal(("boss.lich", "boss/boss.lich", "once"), (grant.Payload.BossId, grant.Payload.ChallengeId, grant.Payload.CycleKey));
+        Assert.Equal(("boss.lich", "boss/boss.lich", "once"), (grant.BossId, grant.ChallengeId, grant.CycleKey));
     }
 }

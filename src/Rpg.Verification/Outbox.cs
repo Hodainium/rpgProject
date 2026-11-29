@@ -4,17 +4,17 @@ using NpgsqlTypes;
 
 namespace Rpg.Verification;
 
+/// <summary>Where an outbox row goes. Only RabbitMQ since spec drop-kafka: the outbox carries verification jobs.</summary>
 public static class OutboxDestination
 {
     public const string Rabbit = "rabbit";
-    public const string Redpanda = "redpanda";
 }
 
 /// <summary>One row to write to the outbox (spec settlement-outbox 3.2).</summary>
-/// <param name="Id">The event id.</param>
-/// <param name="Topic">RabbitMQ routing key or Redpanda topic.</param>
-/// <param name="Key">The ordering scope: battleId for jobs, playerId for events.</param>
-/// <param name="PayloadJson">The message body, as JSON text (the event envelope, or the job).</param>
+/// <param name="Id">The row id (the RabbitMQ message-id).</param>
+/// <param name="Topic">The RabbitMQ routing key.</param>
+/// <param name="Key">The ordering scope (the job's battle or step).</param>
+/// <param name="PayloadJson">The message body, as JSON text (the job).</param>
 /// <param name="TraceParent">W3C <c>traceparent</c> to store; null = the writing code's <c>Activity.Current</c> (spec economy-rewards 3.8).</param>
 public sealed record OutboxMessage(Guid Id, string Destination, string Topic, string Key, string Type, string PayloadJson,
     string? TraceParent = null);
