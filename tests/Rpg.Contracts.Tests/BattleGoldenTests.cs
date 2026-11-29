@@ -66,9 +66,10 @@ public class BattleGoldenTests
         // ability: IllegalAbility), and item-power's four kernel-hook battles (procs, dying, echo, copies), each with a tampered copy,
         // and second-pack's five (meter, bleed, hpcost, health, crit: HP costs, heal events, meters, low-HP states, Bleed,
         // lifesteal, Focus and Silvered), each with a tampered copy, and descent-lifebinder's row aims (a hit with an aimed
-        // heal, a meter follow-up striking a random enemy and healing the party) with its tampered copy.
-        Assert.Equal(38, Requests().Count);
-        Assert.Equal(38, Results().Count);
+        // heal, a meter follow-up striking a random enemy and healing the party) with its tampered copy, and overtime-all's
+        // stalemate the battle rules' clock ends (a verified Defeat) with its copy claiming the turn cap (OutcomeMismatch).
+        Assert.Equal(40, Requests().Count);
+        Assert.Equal(40, Results().Count);
     }
 
     private static TheoryData<string> Files(Func<string, bool> filter)

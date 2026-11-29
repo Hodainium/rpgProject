@@ -1,0 +1,1 @@
+{"schemaVersion":1,"battleId":"overtime-seed-59","verdict":"Rejected","errorCode":2002,"error":"ReplayMismatch","mismatch":{"reason":"OutcomeMismatch","turn":165,"detail":"claimed TurnLimit, simulated Defeat"},"outcome":"Defeat","turns":165,"finalStateHash":"d91addbdcb5a3d79ac7490b73b0a42606b5c12c77bb694d9cb0c19ccf5eb7db0","engineVersion":"4.7.2.stable.mono.official.ed1daf0bf"}

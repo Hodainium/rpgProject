@@ -190,13 +190,24 @@ func send_gameplay_event(event_tag: StringName, payload: Variant = null) -> void
 			battle.triggers.push(get_parent(), ability, event_tag, payload)
 
 
+## Spec overtime-all (user 2026-11-29): an effect that grants this tag is removed by nothing but its own end. No cleanse,
+## dispel or boss phase clear (remove_effects_with_tag) and no death (Battle._lay_down) takes it, e.g. the overtime clock.
+const UNREMOVABLE_TAG: StringName = &"Effect.Unremovable"
+
+
+static func is_unremovable(effect: GameplayEffect) -> bool:
+	return effect != null and effect.granted_tags.has(UNREMOVABLE_TAG)
+
+
 ## Spec content-pass (cleanse and dispel): removes every active effect granting `tag` or one of its children, as UE
 ## GAS does, so a Cleanse lists Status.Debuff instead of every debuff. GodotGAS alone matches the exact tag only.
-## Also used by GameplayEffect.remove_effects_with_tags.
+## Also used by GameplayEffect.remove_effects_with_tags. Spec overtime-all: an effect granting Effect.Unremovable stays.
 func remove_effects_with_tag(tag: StringName) -> void:
 	var prefix := String(tag) + "."
 	for i in range(_active_effects.size() - 1, -1, -1):
 		var active_effect: ActiveGameplayEffect = _active_effects[i]
+		if is_unremovable(active_effect.get_effect_def()):
+			continue
 		for granted in active_effect.get_effect_def().granted_tags:
 			if granted == tag or String(granted).begins_with(prefix):
 				remove_active_effect(active_effect)

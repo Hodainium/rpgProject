@@ -40,9 +40,18 @@ func _check(battle: Battle, kind: String, actor: StringName, ability: StringName
 			_violate(battle, kind, actor, ability, unit, "alive_at_zero_hp", "alive with hp %d" % hp)
 		elif not unit.alive and hp > 0:
 			_violate(battle, kind, actor, ability, unit, "dead_with_hp", "dead with hp %d" % hp)
-		if not unit.alive and not unit.statuses().is_empty():
-			_violate(battle, kind, actor, ability, unit, "dead_with_statuses", ", ".join(unit.statuses().map(
-				func(status: Dictionary) -> String: return status["tag"])))
+		if not unit.alive:
+			# Spec overtime-all D6: an unremovable effect (Effect.Unremovable, e.g. the overtime clock) outlasts a death.
+			var kept: Array[String] = []
+			for active_effect in unit.asc._active_effects:
+				if CombatASC.is_unremovable(active_effect.get_effect_def()):
+					continue
+				for tag in active_effect.get_effect_def().granted_tags:
+					if String(tag).begins_with("Status."):
+						kept.append(String(tag))
+			if not kept.is_empty():
+				kept.sort()
+				_violate(battle, kind, actor, ability, unit, "dead_with_statuses", ", ".join(kept))
 	if kind == "end" and battle.outcome == Battle.TURN_LIMIT_OUTCOME:
 		_violate(battle, kind, actor, ability, null, "turn_limit", "the battle hit the turn cap (%d)" % Battle.TURN_LIMIT)
 

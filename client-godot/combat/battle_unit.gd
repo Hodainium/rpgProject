@@ -38,6 +38,9 @@ var warnings := PackedStringArray()
 ## The unit whose effect last lowered this unit's HP (a hit or a DoT tick), for Event.Unit.Killed (spec item-pass 3.1).
 ## Not hashed: replay recomputes it, and it changes nothing the hash covers.
 var last_hit_by: BattleUnit = null
+## Spec overtime-all: the Status.* tags of the effect behind that same HP loss (e.g. Status.Debuff.Exhausted for the overtime
+## clock, which has no killer: the unit is its own instigator). Sent as the "cause" of Event.Unit.Dying / Died. Not hashed.
+var last_hit_cause: Array[StringName] = []
 ## Spec content-pass: actions a PatternBrain has chosen for this unit (its place in the pattern), and the boss phases
 ## it has entered. Hashed only when non-zero, so units without them hash as before.
 var pattern_step: int = 0
@@ -223,6 +226,10 @@ func grant_set(ability_set: AbilitySet) -> void:
 func statuses() -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	for active_effect in asc._active_effects:
+		# Spec overtime-all: a suppressed effect (GodotGAS ongoing_suppression_query, e.g. the clock on a dead unit) is
+		# suspended, its tags off the unit, so it shows no chip. Read by the HUD and dev tools only, never hashed.
+		if active_effect.is_suppressed:
+			continue
 		var effect := active_effect.get_effect_def()
 		for tag in effect.granted_tags:
 			if String(tag).begins_with("Status."):

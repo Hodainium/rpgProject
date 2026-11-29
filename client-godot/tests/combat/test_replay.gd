@@ -105,14 +105,36 @@ func test_claim_mismatch() -> void:
 
 
 func test_turn_limit() -> void:
-	var request: Dictionary = await record(snapshot("stalemate", [[1, "pacifist"]]))
+	# Spec overtime-all: the cap itself, with the fixture overtime clock off: the battle and its replay both run on a copy
+	# of the fixture rules without it (an overlay index), so the shared fixtures stay untouched.
+	var rules: BattleRules = fixtures().battle_rules_first().duplicate()
+	rules.overtime_turn = 0
+	var clockless := fixtures().overlay([rules])
+	var snap := snapshot("stalemate", [[1, "pacifist"]])
+	var battle := new_battle(snap)
+	battle.rules = rules
+	var controller := ScriptedController.new()
+	await battle.run(controller)
+	eq(battle.runner_error, "", "no runner error")
+	var request := {"snapshot": snap, "actionLog": ActionRecorder.build_log(controller.entries, battle.outcome, battle.final_hash)}
 	eq(request["actionLog"]["claimedOutcome"], "TurnLimit", "nobody can deal damage")
 	# Spec skill-points D15: the cap is 500 turns and a TurnLimit battle is a legal loss, so it verifies.
-	var result := await replay(request)
+	var result := await ReplayRunner.new().run_on(request, clockless, host)
 	eq(result.get("verdict"), "Verified", "turn limit verdict")
 	eq(result.get("outcome"), "TurnLimit", "turn limit outcome")
 	eq(result.get("mismatch"), null, "no mismatch")
 	eq(result.get("turns"), 500, "stopped at 500 turns")
+
+
+## Spec overtime-all: the same stalemate with the fixture clock (turn 100) ends in a verified Defeat long before the cap.
+func test_stalemate_ends_before_the_cap() -> void:
+	var request: Dictionary = await record(snapshot("stalemate", [[1, "pacifist"]]))
+	eq(request["actionLog"]["claimedOutcome"], "Defeat", "the clock wears the party down")
+	var result := await replay(request)
+	eq(result.get("verdict"), "Verified", "verified")
+	eq(result.get("outcome"), "Defeat", "a loss")
+	var turns := int(result.get("turns", 0))
+	check(turns > 100 and turns < Battle.TURN_LIMIT, "ended in overtime, before the cap (%d turns)" % turns)
 
 
 func test_zero_frame_rule() -> void:

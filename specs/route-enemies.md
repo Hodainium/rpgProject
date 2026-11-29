@@ -143,7 +143,8 @@ Elite drops (25%, like the light route's): the Hag Sister the Witch's Eye, the V
   the Golden Idol, the Hag Sister the Witch's Eye, the Void Devourer the Vampire Fang, at 25% (a starting value; the encounter has no `rewards`).
 - **XP:** `RunStructure.xp_per_enemy` is flat, so an elite gives what any enemy gives. Paying elites more would be a rule change
   (not in this spec).
-- **Overtime:** the boss enrage and party exhaustion (`overtime_turn`) stay boss-only; elites have none.
+- **Overtime:** the boss enrage and party exhaustion (`overtime_turn`) stay boss-only; elites have none. (Superseded by
+  spec `overtime-all`, 2026-11-29: one clock in `BattleRules` for every fight, elites included.)
 
 ## 4. Failure modes
 

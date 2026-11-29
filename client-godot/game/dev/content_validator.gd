@@ -38,6 +38,7 @@ static func validate(content_index: ContentIndex, options: Dictionary = {}) -> A
 	validator._check_index()
 	for id in _sorted(content_index.units):
 		validator._check_unit(content_index.units[id])
+	validator._check_overtime()
 	for id in _sorted(content_index.loadouts):
 		validator._check_loadout(content_index.loadouts[id], null)
 	for id in _sorted(content_index.encounters):
@@ -124,9 +125,6 @@ func _check_unit(unit: UnitDefinition) -> void:
 			if unit.variants[index] == null:
 				_error("dangling_ref", "%s::variants[%d]" % [path, index], "%s has an empty variant entry" % unit.id)
 		# Spec playable-demo 3.8 H10: the per-item effect is applied once per piece held, so it must stack.
-		# Spec skill-points: the soft enrage stacks once per turn in overtime, so it must stack too.
-		if unit.overtime_effect != null and not _stacks(unit.overtime_effect):
-			_error("overtime_not_stacking", path + "::overtime_effect", "%s's overtime effect refreshes instead of stacking; it would count once" % unit.id)
 		if unit.per_item_effect != null and not _stacks(unit.per_item_effect):
 			_error("per_item_not_stacking", path + "::per_item_effect", "%s's per-item effect refreshes instead of stacking; it would count once" % unit.id)
 	if unit.default_loadout != null and _is_inline(unit.default_loadout):
@@ -147,6 +145,37 @@ func _check_unit(unit: UnitDefinition) -> void:
 			_check_level_writes(pair[1], "%s::%s" % [path, pair[0]])
 	_check_affinities(unit)
 	_check_view(unit)
+
+
+## Spec overtime-all: the battle rules' overtime clock. Its effects are applied once per turn in overtime, so they must
+## add up (max_stacks other than 1); content with enemies but no clock (or a clock with no party effect, which never wears
+## a party down) can stall a battle to the turn cap.
+func _check_overtime() -> void:
+	var rules := content.battle_rules_first()
+	if rules != null:
+		var path := rules.resource_path
+		for field in ["overtime_effect", "overtime_party_effect"]:
+			var effect: GameplayEffect = rules.get(field)
+			# Free stacks (GodotGAS reads max_stacks only on REFRESH_DURATION) or a counted stack (REFRESH_DURATION with
+			# max_stacks other than 1, like Exhausted) both add up.
+			if effect != null and effect.stacking_policy == GameplayEffect.StackingPolicy.REFRESH_DURATION and effect.max_stacks == 1:
+				_error("overtime_not_stacking", path + "::" + field, "the battle rules' %s refreshes instead of stacking; it would count once" % field)
+			# Spec overtime-all D6: a clock a cleanse, dispel or death can remove lets a battle stall again.
+			if effect != null and not CombatASC.is_unremovable(effect):
+				_warning("overtime_removable", path + "::" + field,
+					"the battle rules' %s does not grant %s, so a cleanse, dispel or death resets the clock" % [field, CombatASC.UNREMOVABLE_TAG])
+			# A dead unit keeps the clock (unremovable); suppressed while dead it shows no aura and does not tick on the body.
+			if effect != null and CombatASC.is_unremovable(effect) and not (effect.ongoing_suppression_query != null
+					and effect.ongoing_suppression_query.require_any_tags.has(BattleUnit.DEAD_TAG)):
+				_warning("overtime_on_dead", path + "::" + field,
+					"the battle rules' %s is not suppressed on %s, so a dead unit keeps showing it" % [field, BattleUnit.DEAD_TAG])
+	if rules != null and rules.overtime_turn > 0 and rules.overtime_turn < Battle.TURN_LIMIT and rules.overtime_party_effect != null:
+		return
+	for id in _sorted(content.units):
+		if content.units[id] is EnemyDefinition:
+			_warning("no_overtime_clock", rules.resource_path if rules != null else content.root,
+				"the battle rules have no overtime clock (overtime_turn 0 or past the turn cap, or no overtime_party_effect): a battle nobody can win runs to the turn cap")
+			return
 
 
 ## Spec level-cap 2.2: growth bands rise by level, and each has an effect that stacks into one active effect for the whole

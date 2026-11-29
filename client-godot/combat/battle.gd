@@ -624,16 +624,7 @@ func run(controller: Object) -> void:
 		if actor.asc.has_tag_exact(DOWNED_TAG):
 			actor.asc.clear_tag(DOWNED_TAG)
 		actor.asc.turn_start()
-		# Spec skill-points: a soft enrage. An enemy past its overtime turn grows stronger at each of its turns.
-		var enemy_def := actor.definition as EnemyDefinition
-		if actor.alive and enemy_def != null and enemy_def.overtime_turn > 0 and turn >= enemy_def.overtime_turn:
-			if enemy_def.overtime_effect != null:
-				actor.asc.apply_gameplay_effect(enemy_def.overtime_effect, actor.asc, actor.effect_level)
-			if enemy_def.overtime_party_effect != null:
-				for unit in _units:
-					if unit.is_party() and unit.alive:
-						unit.asc.apply_gameplay_effect(enemy_def.overtime_party_effect, actor.asc, actor.effect_level)
-			BattleLog.line(self, "%s is in overtime" % actor.unit_id)
+		_overtime(actor)
 		actor.asc.send_gameplay_event(EVENT_TURN_START, {"source": actor, "target": actor})
 		await _drain_triggers()
 		await _settle_deaths()
@@ -1260,16 +1251,28 @@ func _send_to_allies(unit: BattleUnit, event_tag: StringName, payload: Dictionar
 		ally.asc.send_gameplay_event(event_tag, payload)
 
 
+## Spec overtime-all: the overtime clock of every battle (BattleRules). From battle turn `rules.overtime_turn` on, an enemy
+## gets `overtime_effect` at each of its turn starts and a party unit `overtime_party_effect` at each of its own (D1: the
+## pace does not depend on how many enemies there are). Each unit is its own instigator; no rules or turn 0 = no clock.
+func _overtime(actor: BattleUnit) -> void:
+	# is_up: a unit its own turn-start ticks just took to 0 HP (deaths settle after) gets no stack.
+	if rules == null or rules.overtime_turn <= 0 or turn < rules.overtime_turn or not actor.is_up():
+		return
+	var effect: GameplayEffect = rules.overtime_party_effect if actor.is_party() else rules.overtime_effect
+	if effect == null:
+		return
+	actor.asc.apply_gameplay_effect(effect, actor.asc, 1 if actor.is_party() else actor.effect_level)
+	BattleLog.line(self, "%s is in overtime" % actor.unit_id)
+
+
 ## Spec item-power K2: one stack of a DoT took HP from `unit`. The unit that applied it (its spec's instigator, while alive)
 ## gets Event.Damage.Dealt.Dot, the ticked unit Event.Damage.Taken.Dot; HP a unit's own side costs it sends neither.
 func _on_stack_damaged(spec: GameplayEffectSpec, amount: int, unit: BattleUnit) -> void:
 	var source: BattleUnit = spec.context.instigator as BattleUnit if spec.context != null else null
 	if field_mode or source == null or source.side == unit.side:
 		return
-	# The overtime clock (EnemyDefinition.overtime_party_effect) is no DoT anyone deals.
-	var enemy := source.definition as EnemyDefinition
-	if enemy != null and enemy.overtime_party_effect == spec.effect_def:
-		return
+	# Spec overtime-all: the overtime clock is no DoT anyone deals: each unit applies it to itself (own side, returned above).
+	# The same effect file applied by an enemy's ability is an ordinary DoT.
 	var payload := {"source": source, "target": unit, "amount": amount, "effect": spec.effect_def, "spec": spec,
 		"turns": spec.remaining_turns - 1}  # the turns left after this tick (the countdown follows it)
 	if source.alive:
@@ -1594,7 +1597,8 @@ func _settle_deaths() -> void:
 			triggers = TriggerQueue.new()
 			_dying = dying
 			for unit in dying:
-				unit.asc.send_gameplay_event(EVENT_UNIT_DYING, {"source": unit, "target": unit, "instigator": _killer_of(unit)})
+				unit.asc.send_gameplay_event(EVENT_UNIT_DYING, {"source": unit, "target": unit, "instigator": _killer_of(unit),
+					"cause": unit.last_hit_cause.duplicate()})
 			await _drain_triggers()
 			_dying = []
 			triggers = waiting
@@ -1632,9 +1636,13 @@ func _check_deaths() -> void:
 	if schema_version >= 2:
 		for dead in died:
 			var killer := _killer_of(dead)
+			if BattleLog.enabled:
+				BattleLog.line(self, "%s died (killer %s, cause %s)" % [dead.unit_id, killer.unit_id if killer != null else "none",
+					",".join(dead.last_hit_cause.map(func(tag: StringName) -> String: return String(tag)))])
 			for unit in _units:
 				if unit.alive:
-					unit.asc.send_gameplay_event(EVENT_UNIT_DIED, {"source": dead, "target": dead, "instigator": killer})
+					unit.asc.send_gameplay_event(EVENT_UNIT_DIED, {"source": dead, "target": dead, "instigator": killer,
+						"cause": dead.last_hit_cause.duplicate()})
 		# Spec item-pass 3.1: then each living killer gets Event.Unit.Killed, in unit order.
 		for dead in died:
 			var killer := _killer_of(dead)
@@ -1676,7 +1684,8 @@ static func _killer_of(dead: BattleUnit) -> BattleUnit:
 func _lay_down(unit: BattleUnit) -> void:
 	for i in range(unit.asc._active_effects.size() - 1, -1, -1):
 		var active_effect: ActiveGameplayEffect = unit.asc._active_effects[i]
-		if active_effect.get_effect_def().policy != GameplayEffect.DurationPolicy.INFINITE:
+		if active_effect.get_effect_def().policy != GameplayEffect.DurationPolicy.INFINITE \
+				and not CombatASC.is_unremovable(active_effect.get_effect_def()):
 			unit.asc.remove_active_effect(active_effect)
 	if not unit.asc.has_tag_exact(BattleUnit.DEAD_TAG):
 		unit.asc.add_tag(BattleUnit.DEAD_TAG)
@@ -1690,6 +1699,7 @@ func _check_revives() -> void:
 		if not unit.alive and unit.stat(BattleUnit.HP) > 0:
 			unit.alive = true
 			unit.last_hit_by = null
+			unit.last_hit_cause = []
 			unit.asc.clear_tag(BattleUnit.DEAD_TAG)
 			if not field_mode:
 				turn_manager.add(unit)
@@ -1968,6 +1978,9 @@ func _on_attribute_changed(attribute_name: String, old_value: float, new_value: 
 	elif attribute_name == BattleUnit.HP and new_value < old_value and spec != null and spec.context != null:
 		# The unit itself counts too (a dev kill, an HP cost), so an earlier attacker isn't credited with that death.
 		unit.last_hit_by = spec.context.instigator as BattleUnit
+	if attribute_name == BattleUnit.HP and new_value < old_value:
+		# Spec overtime-all: the cause follows every HP loss, the Status tags of the effect behind it ([] with no effect).
+		unit.last_hit_cause = _status_tags_of(spec)
 	# Spec second-pack: heal events and health states only while the battle runs (never while its units are torn down).
 	if attribute_name == BattleUnit.HP and new_value > old_value and _started and not field_mode and is_running():
 		_send_heal_events(unit, int(new_value - old_value), spec)

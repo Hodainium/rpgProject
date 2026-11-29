@@ -258,13 +258,22 @@ func test_overtime_is_no_dot() -> void:
 	var battle := new_battle(power_snapshot({}, "dot", "3"))
 	var guard := battle.unit_by_id(&"P2")
 	var wisp := battle.unit_by_id(&"E1")
-	var enemy: EnemyDefinition = wisp.definition.duplicate()
-	enemy.overtime_party_effect = load(FIXTURES + "effects/st_poison.tres")
-	wisp.definition = enemy
+	# Spec overtime-all: the clock's party effect is the battle rules'; the clock's own ticks are nobody's DoT, while the same
+	# effect file applied by an enemy's move is an ordinary DoT of that enemy.
+	var rules: BattleRules = battle.rules.duplicate()
+	rules.overtime_turn = 1
+	rules.overtime_party_effect = load(FIXTURES + "effects/st_poison.tres")
+	battle.rules = rules
+	battle.turn = 1
 	var heard := Statuses.listen(guard)
-	Statuses.apply(wisp, guard, "st_poison")
+	battle._overtime(guard)
 	guard.asc.turn_start()
-	eq(Statuses.names(heard, "Event.Damage"), [], "the boss clock's ticks are nobody's DoT")
+	eq(Statuses.names(heard, "Event.Damage"), [], "the overtime clock's ticks are nobody's DoT")
+	var other := battle.unit_by_id(&"P1")
+	var heard_other := Statuses.listen(other)
+	Statuses.apply(wisp, other, "st_poison")
+	other.asc.turn_start()
+	eq(Statuses.names(heard_other, "Event.Damage.Taken.Dot"), ["Event.Damage.Taken.Dot"], "the same file from an enemy is a DoT")
 
 
 # --- K3 trigger chance ---------------------------------------------------------------------------------------------------

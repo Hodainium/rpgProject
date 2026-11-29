@@ -34,3 +34,10 @@ extends Resource
 ## Lifesteal past full HP becomes `shield` for a unit whose `overheal_shield` is above 0, through this instant effect (the kernel
 ## sets Data.Event.Amount to the shield to add, e.g. ExecCalcEventAmount on shield). Null: no overheal shield.
 @export var overheal_effect: GameplayEffect
+## Spec overtime-all: the overtime clock of every battle, bosses and regular fights alike (it replaced the per-enemy clock
+## of spec skill-points). From battle turn `overtime_turn` on (0 = no clock), at each enemy's turn start it gets
+## `overtime_effect` (a stacking effect, e.g. an ATK buff) and at each party unit's own turn start it gets
+## `overtime_party_effect` (a stacking effect, e.g. Exhausted), so a battle nobody can win ends long before the turn cap.
+@export var overtime_turn: int = 0
+@export var overtime_effect: GameplayEffect
+@export var overtime_party_effect: GameplayEffect

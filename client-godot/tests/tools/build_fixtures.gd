@@ -32,6 +32,8 @@ const ROLE_OVERRIDES: Dictionary = {
 	"as_renew": [&"Ability.Role.Heal", &"Ability.Role.Buff"], "as_purge_mend": [&"Ability.Role.Heal", &"Ability.Role.Cleanse"],
 	"as_anthem": [&"Ability.Role.Buff"], "as_grand_anthem": [&"Ability.Role.Buff"],
 }
+## Spec overtime-all: the fixture rules' overtime turn (the longest older golden ends at turn 80).
+const FIXTURE_OVERTIME_TURN: int = 100
 
 var _effects := {}
 var _abilities := {}
@@ -900,6 +902,22 @@ func _build_second_pack() -> void:
 	_save_effect("bp_bleed_stat", _infinite("bleed_chance", GameplayEffectModifier.Operation.ADD, 50))
 	_save_effect("bp_tracked", _granting([Battle.HEALTH_TRACKED_TAG]))
 	_save_effect("bp_low_line", _infinite("health_low_at", GameplayEffectModifier.Operation.ADD, 60))
+	# Spec overtime-all: the fixture overtime clock, +10% ATK a free stack on an enemy and a counted stack of 10 HP a tick on a
+	# party unit, from battle turn 100 (past the last turn of every older golden, so none of them moved).
+	# Both grant Effect.Unremovable (CombatASC.UNREMOVABLE_TAG): no cleanse, dispel or death resets the clock.
+	var enrage := _infinite("atk", GameplayEffectModifier.Operation.PERCENT_ADD, 10)
+	enrage.granted_tags.append(CombatASC.UNREMOVABLE_TAG)
+	# Both are suppressed while their unit is dead (GodotGAS ongoing_suppression_query on State.Dead): kept, but no aura or tick.
+	var while_dead := GameplayTagQuery.new()
+	while_dead.require_any_tags.assign([BattleUnit.DEAD_TAG])
+	enrage.ongoing_suppression_query = while_dead
+	_save_effect("ot_enrage", enrage)
+	var exhaustion := _status(99, [CombatASC.UNREMOVABLE_TAG])
+	exhaustion.ongoing_suppression_query = while_dead
+	exhaustion.period = 1.0
+	exhaustion.modifiers.append(_modifier("hp", GameplayEffectModifier.Operation.ADD, -10))  # 10 HP per stack per tick
+	exhaustion.max_stacks = 99
+	_save_effect("ot_exhaustion", exhaustion)
 	var rules_path := ROOT + "scaling/fixture_battle_rules.tres"
 	if _should_write(rules_path):
 		var rules := BattleRules.new()
@@ -908,6 +926,9 @@ func _build_second_pack() -> void:
 		rules.lifesteal_effect = _effects["ip_event_heal"]
 		rules.health_low_x100 = Fixed.from_typed(50)
 		rules.health_critical_x100 = Fixed.from_typed(25)
+		rules.overtime_turn = FIXTURE_OVERTIME_TURN
+		rules.overtime_effect = _effects["ot_enrage"]
+		rules.overtime_party_effect = _effects["ot_exhaustion"]
 		_save(rules, rules_path)
 
 	_ability("bp_lance", "Fixture.Ability.BpLance", B.SINGLE_ENEMY, [_row("hit", "damage", D.FLAT, 50, T.ALL, physical)],

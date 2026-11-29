@@ -205,7 +205,8 @@ fixtures' frozen AttributeSets have no `level` attribute, so their hashes don't 
   --battle-log` or `battlelog on`. A headless Auto with no move always warns (it once hung a play report).
 - **Soft enrage** (added after the stall traces): `EnemyDefinition.overtime_turn`, `overtime_effect` (on the enemy)
   and `overtime_party_effect` (on every living party unit), applied at each of the enemy's turn starts from that
-  battle turn; all off by default. Validator `overtime_not_stacking`.
+  battle turn; all off by default. Validator `overtime_not_stacking`. (Superseded by spec `overtime-all`, 2026-11-29: the
+  three fields moved to `BattleRules`, one clock for every fight; the party effect lands at each party unit's own turn.)
 - **`EnemyBrain.level_skill_every`** (0 = off): on those battle turns a brain uses a level skill the unit has reached.
 - **Options built off by default:** `RunStructure.sp_start_min` (D2's fallback: a carried SP below that share of max SP
   starts the battle at it, applied to the battle snapshot) and `EnemyDefinition.mirror_limit` (D13 (b): copy only the
