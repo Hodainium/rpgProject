@@ -102,7 +102,17 @@ static func _unremovable(path: String) -> GameplayEffect:
 	var granted: Array[StringName] = effect.granted_tags.duplicate()
 	granted.append(CombatASC.UNREMOVABLE_TAG)
 	effect.granted_tags = granted
+	var while_dead := GameplayTagQuery.new()
+	while_dead.require_any_tags.assign([BattleUnit.DEAD_TAG])
+	effect.ongoing_suppression_query = while_dead
 	return effect
+
+
+static func _active(unit: BattleUnit, effect: GameplayEffect) -> ActiveGameplayEffect:
+	for active in unit.asc._active_effects:
+		if active.get_effect_def() == effect:
+			return active
+	return null
 
 
 ## A battle of sp_snapshot whose clock (from turn 1) is an unremovable Ward on enemies and an unremovable st_poison (a tagged
@@ -167,6 +177,15 @@ func test_overtime_death_names_its_cause() -> void:
 	check(not ally.alive, "dead")
 	check(_has(ally, battle.rules.overtime_party_effect), "a death keeps the unremovable clock")
 	check(not _has(ally, ordinary), "and drops an ordinary buff")
+	var clock := _active(ally, battle.rules.overtime_party_effect)
+	check(clock.is_suppressed, "suppressed while dead (State.Dead): no aura, no tick on the body")
+	eq(ally.statuses(), [], "and no status chip on the body")
+	ally.asc.initialize_attribute_overrides({"hp": 5000.0})
+	battle._check_revives()
+	check(ally.alive, "revived")
+	check(not clock.is_suppressed, "back on revive")
+	eq(clock.stack_count, 1, "with its stacks")
+	eq(ally.statuses().map(func(status: Dictionary) -> String: return status["tag"]), ["Status.Debuff.Poison"], "and its chip")
 
 
 ## A death's cause is the HP loss that took the unit down: an HP loss with no effect behind it clears an earlier cause.
@@ -216,6 +235,9 @@ func test_validator_overtime() -> void:
 	var granted: Array[StringName] = []
 	removable.granted_tags = granted
 	eq(_overtime_codes(100, removable), ["overtime_removable"], "a clock a cleanse could remove")
+	var shown: GameplayEffect = counted.duplicate()
+	shown.ongoing_suppression_query = null
+	eq(_overtime_codes(100, shown), ["overtime_on_dead"], "a clock a dead unit keeps showing")
 	var once: GameplayEffect = counted.duplicate()
 	once.max_stacks = 1
 	eq(_overtime_codes(100, once), ["overtime_not_stacking"], "a refreshing effect would count once")

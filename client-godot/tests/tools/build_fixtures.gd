@@ -907,8 +907,13 @@ func _build_second_pack() -> void:
 	# Both grant Effect.Unremovable (CombatASC.UNREMOVABLE_TAG): no cleanse, dispel or death resets the clock.
 	var enrage := _infinite("atk", GameplayEffectModifier.Operation.PERCENT_ADD, 10)
 	enrage.granted_tags.append(CombatASC.UNREMOVABLE_TAG)
+	# Both are suppressed while their unit is dead (GodotGAS ongoing_suppression_query on State.Dead): kept, but no aura or tick.
+	var while_dead := GameplayTagQuery.new()
+	while_dead.require_any_tags.assign([BattleUnit.DEAD_TAG])
+	enrage.ongoing_suppression_query = while_dead
 	_save_effect("ot_enrage", enrage)
 	var exhaustion := _status(99, [CombatASC.UNREMOVABLE_TAG])
+	exhaustion.ongoing_suppression_query = while_dead
 	exhaustion.period = 1.0
 	exhaustion.modifiers.append(_modifier("hp", GameplayEffectModifier.Operation.ADD, -10))  # 10 HP per stack per tick
 	exhaustion.max_stacks = 99

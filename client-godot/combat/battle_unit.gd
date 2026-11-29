@@ -226,6 +226,10 @@ func grant_set(ability_set: AbilitySet) -> void:
 func statuses() -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	for active_effect in asc._active_effects:
+		# Spec overtime-all: a suppressed effect (GodotGAS ongoing_suppression_query, e.g. the clock on a dead unit) is
+		# suspended, its tags off the unit, so it shows no chip. Read by the HUD and dev tools only, never hashed.
+		if active_effect.is_suppressed:
+			continue
 		var effect := active_effect.get_effect_def()
 		for tag in effect.granted_tags:
 			if String(tag).begins_with("Status."):

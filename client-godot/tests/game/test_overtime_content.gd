@@ -11,6 +11,8 @@ func test_demo_battle_rules_have_the_clock() -> void:
 		var effect: GameplayEffect = rules.get(field)
 		check(effect != null and effect.max_stacks != 1, "%s is set and adds up" % field)
 		check(CombatASC.is_unremovable(effect), "%s grants Effect.Unremovable (no cleanse, dispel or death resets it)" % field)
+		check(effect.ongoing_suppression_query != null and effect.ongoing_suppression_query.require_any_tags.has(BattleUnit.DEAD_TAG),
+			"%s is suppressed while its unit is dead" % field)
 
 
 func test_no_enemy_carries_overtime() -> void:

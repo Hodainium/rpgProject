@@ -164,6 +164,11 @@ func _check_overtime() -> void:
 			if effect != null and not CombatASC.is_unremovable(effect):
 				_warning("overtime_removable", path + "::" + field,
 					"the battle rules' %s does not grant %s, so a cleanse, dispel or death resets the clock" % [field, CombatASC.UNREMOVABLE_TAG])
+			# A dead unit keeps the clock (unremovable); suppressed while dead it shows no aura and does not tick on the body.
+			if effect != null and CombatASC.is_unremovable(effect) and not (effect.ongoing_suppression_query != null
+					and effect.ongoing_suppression_query.require_any_tags.has(BattleUnit.DEAD_TAG)):
+				_warning("overtime_on_dead", path + "::" + field,
+					"the battle rules' %s is not suppressed on %s, so a dead unit keeps showing it" % [field, BattleUnit.DEAD_TAG])
 	if rules != null and rules.overtime_turn > 0 and rules.overtime_turn < Battle.TURN_LIMIT and rules.overtime_party_effect != null:
 		return
 	for id in _sorted(content.units):

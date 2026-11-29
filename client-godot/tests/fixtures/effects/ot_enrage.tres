@@ -4,6 +4,7 @@
 [ext_resource type="Script" path="res://addons/GodotGAS/effects/gameplay_effect_modifier.gd" id="2_xjry5"]
 [ext_resource type="Script" path="res://combat/combat_modifier.gd" id="3_yf42j"]
 [ext_resource type="Script" path="res://addons/GodotGAS/effects/gameplay_effect.gd" id="4_0c5qo"]
+[ext_resource type="Script" path="res://addons/GodotGAS/gameplay_tag/gameplay_tag_query.gd" id="5_query"]
 
 [sub_resource type="Resource" id="Resource_q6k04"]
 script = ExtResource("3_yf42j")
@@ -11,8 +12,13 @@ value_x100 = 1000
 attribute_name = "atk"
 operation = 1
 
+[sub_resource type="Resource" id="Resource_dead"]
+script = ExtResource("5_query")
+require_any_tags = Array[StringName]([&"State.Dead"])
+
 [resource]
 script = ExtResource("4_0c5qo")
 policy = 2
 modifiers = Array[ExtResource("2_xjry5")]([SubResource("Resource_q6k04")])
 granted_tags = Array[StringName]([&"Effect.Unremovable"])
+ongoing_suppression_query = SubResource("Resource_dead")

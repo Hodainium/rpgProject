@@ -4,11 +4,16 @@
 [ext_resource type="Script" path="res://addons/GodotGAS/effects/gameplay_effect_modifier.gd" id="2_o1ard"]
 [ext_resource type="Script" path="res://combat/combat_modifier.gd" id="3_1mejm"]
 [ext_resource type="Script" path="res://addons/GodotGAS/effects/gameplay_effect.gd" id="4_0cmq1"]
+[ext_resource type="Script" path="res://addons/GodotGAS/gameplay_tag/gameplay_tag_query.gd" id="5_query"]
 
 [sub_resource type="Resource" id="Resource_dhupi"]
 script = ExtResource("3_1mejm")
 value_x100 = -1000
 attribute_name = "hp"
+
+[sub_resource type="Resource" id="Resource_dead"]
+script = ExtResource("5_query")
+require_any_tags = Array[StringName]([&"State.Dead"])
 
 [resource]
 script = ExtResource("4_0cmq1")
@@ -19,3 +24,4 @@ max_stacks = 99
 duration_turns = 99
 modifiers = Array[ExtResource("2_o1ard")]([SubResource("Resource_dhupi")])
 granted_tags = Array[StringName]([&"Effect.Unremovable"])
+ongoing_suppression_query = SubResource("Resource_dead")
