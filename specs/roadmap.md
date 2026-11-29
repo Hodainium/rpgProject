@@ -3,6 +3,21 @@
 Agreed 2026-10-14. This is the build order. Each slice gets its own `specs/<slice>.md` via `/spec` before any code.
 Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` → commit `spec:`.
 
+## Next up
+The build order from here (user, 2026-11-29). The table below is sorted by slice number, not by this order.
+1. **5j3 `overtime-all`**: an overtime clock on every enemy, so no battle stalls to the 500-turn cap.
+2. **Load-test baseline** (the first part of 8 `load-and-chaos`): today's system on RabbitMQ measured.
+3. **4i `kafka-jobs`**: Kafka in, RabbitMQ out; measured against the baseline.
+4. **4f `player-auth`** on Keycloak.
+5. **4b `game-analytics`**: its own service, the first Kafka fact topics and consumers.
+6. **4e `player-inbox`**: a consumer of run and economy facts.
+7. **4h `economy-split`**: Economy's own service and database, stateless verifier workers.
+
+Design for 2-7: `specs/design/target-architecture.md`. Built and **awaiting the user's playtest**, any time alongside:
+1f4 `event-items`, 5f `upload-compression`, 5h `item-power`, 5i `level-cap`, 5j `second-pack`, 5j2 `descent-lifebinder`.
+**Claude keeps this list current:** when a slice is done, remove it; when the order changes, change it here and in the
+change log together.
+
 ## Where we are
 | Slice | Status | Date |
 |---|---|---|
@@ -30,7 +45,7 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 | 4c. `economy-rewards` | ✅ Done (commit f501e4e; spec `specs/economy-rewards.md`): per-boss reward rules in a server-owned table, the economy boundary (Godot run inventory vs account economy), admin endpoint and console command, and trace continuity through the outbox | |
 | 4a. `run-verify` | ✅ Done (spec synced; steps cut at the claimed snapshots with a genesis anchor the server builds at run start, a worker pool replaying each step in headless Godot with a battle simulated once, the fan-in aggregator (verified prefix, links, floors, win, rollback with epoch, `MaxRollbacks`), the stairs gate 1107 and epoch gate 1108, pending gems claimed at release, the floor read model, run hash `run-v2` covering everything that decides play; the per-battle worker is removed; 416 .NET, 582 Godot, the e2e scenarios and the Linux golden check pass; open: routing by ruleset (9), retention (7b)) | 2026-11-08 |
 | 4e. `player-inbox` | 📝 Spec written 2026-11-21 (`specs/player-inbox.md`; a server inbox: the verifier writes a reward message in the paying transaction, support and developers send messages and gems through an admin endpoint (the web dashboard later), notices on the main menu Isaac-style; a finished run is verified before the menu, uploaded when back online; Go offline on every server wait; questions Q1-Q7 open; built just before 4b, not now (user, 2026-11-21); **2026-11-29 (user): moved after 4b and rebuilt as a Kafka consumer of run and economy facts** (`specs/design/target-architecture.md`), so the spec is revised before it is built) | 2026-11-21 |
-| 4g. `drop-kafka` | 🔨 Built 2026-11-29 on `feat/drop-kafka`, awaiting review (`specs/drop-kafka.md`; Redpanda, `Confluent.Kafka` and the 18 domain events removed, the outbox carries only verification jobs, `run_rollbacks` and the void columns hold what only the events held, migration 0014 backfills them; acceptance scenario 3 is now "RabbitMQ down", .NET `RabbitDown_JobsDrainInOrderWhenItReturns` and e2e `outbox_rabbit_down`) | |
+| 4g. `drop-kafka` | ✅ Done, merged 2026-11-29 (PR #100) (`specs/drop-kafka.md`; Redpanda, `Confluent.Kafka` and the 18 domain events removed, the outbox carries only verification jobs, `run_rollbacks` and the void columns hold what only the events held, migration 0014 backfills them; acceptance scenario 3 is now "RabbitMQ down", .NET `RabbitDown_JobsDrainInOrderWhenItReturns` and e2e `outbox_rabbit_down`) | 2026-11-29 |
 | 4i. `kafka-jobs` | ⬜ Not started (added 2026-11-29, user, on a mentor's advice: Kafka in, RabbitMQ out; the verification jobs' transport swapped and nothing else, measured against the load-test baseline; after the baseline, before 4f, `specs/design/target-architecture.md`) | 2026-11-29 |
 | 4b. `game-analytics` | ⬜ Not started (2026-11-29, user: its own service and store, consuming `run.actions` and run facts from Kafka; after 4f, `specs/design/target-architecture.md`) | |
 | 4h. `economy-split` | ⬜ Not started (added 2026-11-29, user: Economy as its own service and database, payouts from run facts, stateless verifier workers with `verify.verdicts`; after 4e, `specs/design/target-architecture.md`) | 2026-11-29 |
@@ -273,6 +288,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   mentor's advice (one messaging platform; the new 4i `kafka-jobs`). New order after 5j3: the load-test baseline (first
   part of 8, on RabbitMQ), 4i `kafka-jobs`, 4f `player-auth` on Keycloak, 4b `game-analytics` as its own service, 4e
   `player-inbox` as a consumer, the new 4h `economy-split`.
+- 2026-11-29: a "Next up" list at the top of the roadmap (user): the build order in one place, with the slices awaiting
+  playtest beside it; the status table stays sorted by slice number.
 
 
 ## Design tuning: any time, not just in breaks
