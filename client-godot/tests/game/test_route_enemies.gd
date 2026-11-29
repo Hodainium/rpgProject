@@ -286,7 +286,8 @@ func test_route_encounters_and_drops() -> void:
 	for name in ELITE_ENCOUNTERS:
 		var elite: EnemyDefinition = (load(DEMO + "encounters/%s.tres" % name) as EncounterDefinition).slots[0].enemy
 		check(elite.tags.has(&"Enemy.Rank.Elite") and not elite.tags.has(&"Enemy.Boss"), "%s is an elite, never a boss" % elite.id)
-		check(elite.overtime_turn == 0 and not elite.mirror_party_items, "%s has no overtime or mirror" % elite.id)
+		# Spec overtime-all: overtime is the battle rules' clock for every fight, no longer a field of an enemy.
+		check(not elite.mirror_party_items, "%s has no mirror" % elite.id)
 		check(elite.drop_item != null and elite.drop_chance_x100 > 0, "%s may drop an item" % elite.id)
 	for name in ["bell_ringer", "candle_acolyte", "tally_clerk", "vault_gargoyle", "hex_doll", "coven_familiar",
 			"null_moth", "hollow_echo"]:

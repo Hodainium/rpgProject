@@ -21,14 +21,6 @@ extends UnitDefinition
 ## Spec playable-demo 3.8 H10: applied once per item and armor piece the party holds, after floor scaling (run battles
 ## only). It must stack (FREE stacking policy).
 @export var per_item_effect: GameplayEffect
-## Spec skill-points (the stall traces): a soft enrage. From battle turn `overtime_turn` on (0 = never), at each of
-## this enemy's turn starts it gets `overtime_effect` (a stacking effect, e.g. +10% ATK per stack), so a fight that
-## drags on (a lone tank the boss can't kill) ends. Run and test battles alike; no effect = nothing happens.
-@export var overtime_turn: int = 0
-@export var overtime_effect: GameplayEffect
-## Also from `overtime_turn`, at each of this enemy's turn starts: applied to every living party unit (e.g. lose 5% of
-## max HP, which no affinity stops), so a party the enemy can't hurt (a lone tank that drains its damage) still falls.
-@export var overtime_party_effect: GameplayEffect
 ## Spec playable-demo 3.11 (D31, Castlevania style): an item this enemy may drop when beaten (food), at drop_chance.
 @export var drop_item: ItemDefinition
 ## The drop chance as typed (3 = 3%). Editor-only view of drop_chance_x100.

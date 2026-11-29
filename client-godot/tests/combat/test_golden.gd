@@ -50,6 +50,9 @@ static func _scenarios() -> Dictionary:
 		# Spec descent-lifebinder 6 and D5: heals fill a meter; the meter fires a self-cast follow-up whose rows aim at a random
 		# enemy (RANDOM_ENEMY) and at the party (ALL_ALLIES); a basic hits and heals the most hurt ally (LOWEST_ALLY).
 		"lifebinder-seed-53": Lifebinder.lifebinder_golden(),
+		# Spec overtime-all: a stalemate nobody can win (no damage on either side) that the battle rules' clock ends in a
+		# loss from turn 100 on, instead of the turn cap.
+		"overtime-seed-59": snapshot("stalemate", [[1, "pacifist"]], "59", "overtime-seed-59"),
 	}
 
 
@@ -88,7 +91,7 @@ func test_golden_replays() -> void:
 		"copies-seed-29-tampered-target", "crit-seed-47", "crit-seed-47-tampered-target", "duel-seed-1", "dying-seed-21",
 		"dying-seed-21-tampered-target", "echo-seed-23", "echo-seed-23-tampered-target", "health-seed-43",
 		"health-seed-43-tampered-target", "hpcost-seed-41", "hpcost-seed-41-tampered-target", "lifebinder-seed-53",
-		"lifebinder-seed-53-tampered-target", "meter-seed-31", "meter-seed-31-tampered-target", "mirror-seed-9", "proc-seed-17",
+		"lifebinder-seed-53-tampered-target", "meter-seed-31", "meter-seed-31-tampered-target", "mirror-seed-9", "overtime-seed-59", "overtime-seed-59-tampered-outcome", "proc-seed-17",
 		"proc-seed-17-tampered-target", "run-v2-seed-7",
 		"sp-seed-13", "sp-seed-13-tampered-cost", "sp-seed-13-tampered-unlearned", "squad-seed-42",
 		"squad-seed-42-tampered-final", "squad-seed-42-tampered-target", "status-seed-3", "status-seed-3-tampered-skip",
@@ -273,6 +276,10 @@ func _write_goldens() -> void:
 	for name in ["proc-seed-17", "dying-seed-21", "echo-seed-23", "copies-seed-29", "meter-seed-31", "bleed-seed-37",
 			"hpcost-seed-41", "health-seed-43", "crit-seed-47", "lifebinder-seed-53"]:
 		requests[name + "-tampered-target"] = await _retargeted(requests[name])
+	# Spec overtime-all: the stalemate claimed as if the clock never ran (TurnLimit at the cap): rejected 2002, OutcomeMismatch.
+	var capped := copy(requests["overtime-seed-59"])
+	capped["actionLog"]["claimedOutcome"] = Battle.TURN_LIMIT_OUTCOME
+	requests["overtime-seed-59-tampered-outcome"] = capped
 	for name in requests:
 		_write(GOLDEN + name + ".json", WireJson.stringify(requests[name]))
 		var replayed := _replay_fresh_process(GOLDEN + name + ".json")

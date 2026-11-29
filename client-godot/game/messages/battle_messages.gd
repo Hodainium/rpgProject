@@ -56,7 +56,10 @@ func attach(battle: Battle, encounter_id: StringName, router: GameplayMessageRou
 	battle.trigger_activated.connect(func(unit, ability_tag, event_tag):
 		_send(GameplayMessageRouter.BATTLE_TRIGGER, &"Verb.Use", unit, unit, 0, [ability_tag, event_tag]))
 	battle.unit_died.connect(func(unit):
-		_send(GameplayMessageRouter.BATTLE_UNIT_DIED, &"Verb.Die", &"", unit))
+		# Spec overtime-all: data.cause names the status behind the killing HP loss (e.g. Status.Debuff.Exhausted), "" for a hit.
+		var dead := _battle.unit_by_id(unit)
+		var cause: Array = dead.last_hit_cause.map(func(tag: StringName) -> String: return String(tag)) if dead != null else []
+		_send(GameplayMessageRouter.BATTLE_UNIT_DIED, &"Verb.Die", &"", unit, 0, [], {"cause": ",".join(cause)}))
 	battle.battle_ended.connect(func(outcome: String, _hash):
 		_send(GameplayMessageRouter.BATTLE_ENDED, &"Verb.Win" if outcome == Battle.VICTORY else &"Verb.Lose", &"",
 			_encounter, 0, [], {"outcome": outcome})

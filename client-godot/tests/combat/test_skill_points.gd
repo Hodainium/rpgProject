@@ -333,42 +333,53 @@ func test_battle_log() -> void:
 	eq(logged["actionLog"]["claimedFinalHash"], quiet["actionLog"]["claimedFinalHash"], "logging changes nothing")
 
 
-## Spec skill-points: the soft enrage. From its overtime turn on, an enemy gets its overtime effect at each of its
-## turns (stacking); none set, nothing changes.
+## Spec overtime-all: a copy of the fixture battle rules with the given overtime clock (the fixture's own starts at turn
+## 100, past these battles), for one battle's `rules`.
+static func overtime_rules(turn_at: int, enemy_effect: GameplayEffect, party_effect: GameplayEffect) -> BattleRules:
+	var rules: BattleRules = fixtures().battle_rules_first().duplicate()
+	rules.overtime_turn = turn_at
+	rules.overtime_effect = enemy_effect
+	rules.overtime_party_effect = party_effect
+	return rules
+
+
+## Instances of the effect at `path_end` on `unit` (a FREE stacking effect: one per application).
+static func stacks_of(unit: BattleUnit, path_end: String) -> int:
+	var stacks := 0
+	for active_effect in unit.asc._active_effects:
+		if active_effect.get_effect_def().resource_path.ends_with(path_end):
+			stacks += 1
+	return stacks
+
+
+## Spec skill-points' soft enrage, now the battle rules' clock (spec overtime-all): from its turn on, an enemy gets the
+## enemy effect at each of its turns (stacking) and the party never does; no clock, nothing changes.
 func test_overtime_enrage() -> void:
-	var keeper: EnemyDefinition = fixtures().units[&"fixture.enemy.keeper"]
+	var boost: GameplayEffect = load("res://tests/fixtures/effects/per_item_boost.tres")
 	var plain := new_battle(sp_snapshot())
+	plain.rules = overtime_rules(0, boost, null)
 	await plain.run(ScriptedController.new())
-	keeper.overtime_turn = 1
-	keeper.overtime_effect = load("res://tests/fixtures/effects/per_item_boost.tres")
 	var raging := new_battle(sp_snapshot())
+	raging.rules = overtime_rules(1, boost, null)
 	var e2 := raging.unit_by_id(&"E2")
 	var before := e2.stat("atk")
 	await raging.run(ScriptedController.new())
-	keeper.overtime_turn = 0
-	keeper.overtime_effect = null
 	check(e2.stat("atk") > before or not e2.alive, "its ATK grew each of its turns")
-	var stacks := 0
-	for active_effect in e2.asc._active_effects:
-		if active_effect.get_effect_def().resource_path.ends_with("per_item_boost.tres"):
-			stacks += 1
-	check(stacks >= 1, "one stack per turn (%d)" % stacks)
-	check(plain.unit_by_id(&"E2").asc._active_effects.all(func(active_effect) -> bool:
-		return not active_effect.get_effect_def().resource_path.ends_with("per_item_boost.tres")), "no overtime set: no stacks")
+	check(stacks_of(e2, "per_item_boost.tres") >= 1, "one stack per turn (%d)" % stacks_of(e2, "per_item_boost.tres"))
+	for id in [&"P1", &"P2"]:
+		eq(stacks_of(raging.unit_by_id(id), "per_item_boost.tres"), 0, "%s never gets the enemy's effect" % id)
+	eq(stacks_of(plain.unit_by_id(&"E2"), "per_item_boost.tres"), 0, "no clock: no stacks")
 
 
-## Spec skill-points: in overtime, the party effect reaches every living party unit at each of the enemy's turns (here
-## a 5-turn Poison from turn 1, against the same battle without it).
+## Spec overtime-all: in overtime, the party effect reaches the party (here a 5-turn Poison from turn 1, against the same
+## battle without it).
 func test_overtime_party_effect() -> void:
-	var keeper: EnemyDefinition = fixtures().units[&"fixture.enemy.keeper"]
 	var plain := new_battle(sp_snapshot())
+	plain.rules = overtime_rules(0, null, null)
 	await plain.run(ScriptedController.new())
-	keeper.overtime_turn = 1
-	keeper.overtime_party_effect = load("res://tests/fixtures/effects/st_poison.tres")
 	var hurt := new_battle(sp_snapshot())
+	hurt.rules = overtime_rules(1, null, load("res://tests/fixtures/effects/st_poison.tres"))
 	await hurt.run(ScriptedController.new())
-	keeper.overtime_turn = 0
-	keeper.overtime_party_effect = null
 	var total := func(battle: Battle) -> int:
 		return battle.unit_by_id(&"P1").stat("hp") + battle.unit_by_id(&"P2").stat("hp")
 	check(total.call(hurt) < total.call(plain) or hurt.outcome != plain.outcome, "the party lost HP to the overtime effect")

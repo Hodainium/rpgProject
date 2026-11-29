@@ -737,9 +737,14 @@ static func _afflicted(ally: BattleUnit) -> bool:
 	if ally.asc.has_tag_exact(Battle.CONTROLLED_TAG):
 		return true
 	var debuffs := 0
-	for status in ally.statuses():
-		if String(status["tag"]).begins_with(Battle.DEBUFF_TAG + "."):
-			debuffs += 1
+	# Spec overtime-all: an unremovable effect (Effect.Unremovable, e.g. the overtime clock) is no debuff a cleanse removes,
+	# so it is no reason to cleanse.
+	for active_effect in ally.asc._active_effects:
+		if CombatASC.is_unremovable(active_effect.get_effect_def()):
+			continue
+		for tag in active_effect.get_effect_def().granted_tags:
+			if String(tag).begins_with(Battle.DEBUFF_TAG + "."):
+				debuffs += 1
 	return debuffs >= CLEANSE_AT
 
 

@@ -70,6 +70,10 @@ func _shared() -> void:
 		rules.lifesteal_effect = _effect("bm_lifesteal_heal")
 		rules.health_low_x100 = Fixed.from_typed(50)
 		rules.health_critical_x100 = Fixed.from_typed(25)
+		# Spec overtime-all: the one overtime clock of every fight (it was on each boss before).
+		rules.overtime_turn = 50
+		rules.overtime_effect = load(CONTENT + "effects/enrage.tres")
+		rules.overtime_party_effect = load(CONTENT + "effects/exhaustion.tres")
 		_write(rules_path, rules)
 	var pool_fill := _event_amount_into("energy")
 	pool_fill.executions[0].set("target_bonus", "energy_regen")  # ult charge reads energy_regen like every other charge (Deep Pool)
