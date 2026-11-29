@@ -245,7 +245,7 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
 - 2026-11-28: SignalR dropped (user): clients and the slice 7 dashboard poll; the Redis backplane is gone from the Redis plan.
   Kafka's consumers placed in 4b (projections, counters, leaderboards, the dashboard's recent events, schema registry, lag,
   a decision record); the inbox (4e) stays plain Postgres.
-- 2026-11-29: Kafka dropped (user; spec `drop-kafka` written, slice placement still open; why: `specs/design/kafka-decision.md`):
+- 2026-11-29: Kafka dropped (user; spec `drop-kafka` written and built as slice 4g; why: `specs/design/kafka-decision.md`):
   Redpanda and the 18 domain events go, the tables are the record, the outbox carries only verification jobs. 7b gains the
   rule that no history is purged before 4b's aggregates or an archive cover it. The 4b, Redis-plan, 6, 7 and 4e texts that
   still name Redpanda are updated by the drop-kafka PR.

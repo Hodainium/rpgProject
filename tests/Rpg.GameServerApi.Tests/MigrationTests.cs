@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Rpg.GameServerApi.Migrations;
@@ -291,11 +292,19 @@ public class MigrationTests(StackFixture stack)
             await Event("RewardVoided", $"{{\"battleId\":\"b1\",{voided},\"reason\":\"LinkBroken\"}}", "2026-11-01T10:00:00Z");
             await Event("RewardVoided", $"{{\"battleId\":\"b1\",{voided},\"reason\":\"StateHashMismatch\"}}", "2026-11-03T10:00:00Z");
             await Event("RewardVoided", $"{{\"battleId\":\"b2\",{voided},\"reason\":\"AlreadyPaid\"}}", "2026-11-01T11:00:00Z");
+            await Event("RewardVoided", $"{{\"battleId\":\"b9\",{voided},\"reason\":\"LinkBroken\"}}", "2026-11-01T12:00:00Z");   // no ledger row
             await ExecuteAsync(connection, "INSERT INTO outbox (id, destination, topic, key, type, payload) VALUES (gen_random_uuid(), 'rabbit', 'segment', 'r/0/0', 'VerifyStepJob', '{}')");
         }
 
-        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
+        var log = new ListLogger<MigrationRunner>();
+        await new MigrationRunner(dataSource, log).EnsureMigratedAsync(Ct);
         await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);   // nothing left to do
+
+        // What did not reach a table is said once in the log: the malformed and the lost-run rollback, the rollback whose alert
+        // has no seq, the void with no ledger row.
+        Assert.Contains(log.Lines, line => line.StartsWith("Warning: Migration notice: 0014_drop_events: 2 RunRolledBack event(s) skipped", StringComparison.Ordinal)
+            && line.Contains("1 rollback(s) without a mismatch seq", StringComparison.Ordinal)
+            && line.Contains("1 RewardVoided event(s) matched no voided ledger row", StringComparison.Ordinal));
 
         Assert.Equal([$"{run}|1|9|4|LinkBroken|6|1|false|12|2026-11-01", $"{run}|2|0|-1|GenesisMismatch|0|0|true||2026-11-02"],
             await ListAsync(dataSource,
@@ -362,5 +371,17 @@ public class MigrationTests(StackFixture stack)
         }
 
         return names;
+    }
+
+    private sealed class ListLogger<T> : ILogger<T>
+    {
+        public List<string> Lines { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Lines.Add($"{logLevel}: {formatter(state, exception)}");
     }
 }

@@ -80,6 +80,35 @@ UPDATE wallet_ledger SET voided_at = created_at, void_reason = 'rollback' WHERE 
 ALTER TABLE wallet_ledger
   ADD CONSTRAINT wallet_ledger_void_set CHECK ((status = 'voided') = (voided_at IS NOT NULL AND void_reason IS NOT NULL));
 
+-- What the events held that did not reach a table, said once in the migration log before they go (MigrationRunner logs it).
+DO $$
+DECLARE
+  rolled int;
+  unseq int;
+  voids int;
+BEGIN
+  SELECT count(*) INTO rolled FROM outbox o
+  WHERE o.destination = 'redpanda' AND o.type = 'RunRolledBack'
+    AND NOT EXISTS (SELECT 1 FROM run_rollbacks r WHERE r.run_id::text = lower(o.payload->'payload'->>'runId')
+                      AND r.epoch::text = o.payload->'payload'->>'epoch');
+  SELECT count(*) INTO unseq FROM run_rollbacks WHERE mismatch_seq IS NULL;
+  WITH events AS (
+    SELECT payload->'payload'->>'battleId' AS battle_id, payload->'payload'->>'characterId' AS character_id,
+           payload->'payload'->>'challengeId' AS challenge_id, payload->'payload'->>'cycleKey' AS cycle_key, count(*) AS n
+    FROM outbox WHERE destination = 'redpanda' AND type = 'RewardVoided' GROUP BY 1, 2, 3, 4),
+  voided AS (
+    SELECT ref_battle_id, COALESCE(character_id, '') AS character_id, COALESCE(challenge_id, '') AS challenge_id,
+           COALESCE(cycle_key, '') AS cycle_key, count(*) AS n
+    FROM wallet_ledger WHERE status = 'voided' GROUP BY 1, 2, 3, 4)
+  SELECT COALESCE(sum(GREATEST(e.n - COALESCE(v.n, 0), 0)), 0) INTO voids
+  FROM events e LEFT JOIN voided v ON v.ref_battle_id = e.battle_id AND v.character_id = e.character_id
+    AND v.challenge_id = e.challenge_id AND v.cycle_key = e.cycle_key;
+  IF rolled > 0 OR unseq > 0 OR voids > 0 THEN
+    RAISE NOTICE '0014_drop_events: % RunRolledBack event(s) skipped (malformed or for a run that is gone), % rollback(s) without a mismatch seq (no well-formed AntiCheatAlert), % RewardVoided event(s) matched no voided ledger row',
+      rolled, unseq, voids;
+  END IF;
+END $$;
+
 DELETE FROM outbox WHERE destination = 'redpanda';
 ALTER TABLE outbox DROP CONSTRAINT outbox_destination_check;
 ALTER TABLE outbox ADD CONSTRAINT outbox_destination_check CHECK (destination = 'rabbit');

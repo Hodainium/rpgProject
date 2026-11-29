@@ -45,6 +45,8 @@ public sealed class MigrationRunner(NpgsqlDataSource dataSource, ILogger<Migrati
     private async Task MigrateAsync(CancellationToken ct)
     {
         await using var connection = await dataSource.OpenConnectionAsync(ct);
+        // A migration says what it could not carry over with RAISE NOTICE (0014: events it skipped); it reaches the log.
+        connection.Notice += (_, args) => logger.LogWarning("Migration notice: {Notice}", args.Notice.MessageText);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await Execute(connection, transaction, $"SELECT pg_advisory_xact_lock({LockKey})", ct);
         await Execute(connection, transaction,
