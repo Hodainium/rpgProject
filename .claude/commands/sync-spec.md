@@ -1,5 +1,5 @@
 Compare the implementation against `specs/$ARGUMENTS.md` (or every spec in `specs/` if no argument) and bring the
-**specs** up to date. This command edits specs and the root `CLAUDE.md` status table only. It never changes code,
+**specs** up to date. This command edits specs and the root `CLAUDE.md` status index only. It never changes code,
 scenes or resources.
 
 1. **Read the spec(s)**, then what they describe as it actually exists:
@@ -17,5 +17,5 @@ scenes or resources.
    - **Conflict**: the code contradicts a decision in the root `CLAUDE.md` (e.g. combat logic in C#, publishing to Redpanda
      outside the outbox, Redis used as the source of truth), or the change looks accidental. Don't touch the spec; flag it for me to decide.
    - **Untested scenario**: a failure scenario the spec requires that has no test.
-3. **Stop and ask** before editing anything. After I approve, apply the spec edits as minimal `Edit`s and update
-   the "Current state" table in the root `CLAUDE.md`. Summarize what changed in each file.
+3. **Stop and ask** before editing anything. After I approve, apply the spec edits as minimal `Edit`s; in the root
+   `CLAUDE.md` "Current state" index change at most the one short row the spec affects (detail stays in the spec). Summarize what changed in each file.

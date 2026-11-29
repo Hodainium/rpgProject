@@ -40,6 +40,8 @@ Review the uncommitted diff with the built-in skills, invoked through the Skill 
    If content golden replays changed, report it. Never edit content to make them pass.
    **Review gate:** run the review loop with `code-review`. Add `security-review` if the Godot changes touch the server
    link, tokens, saves or anything sent to the server. The Godot gate must still pass afterwards.
-5. Update the "Current state" table in the root `CLAUDE.md` for anything that now exists.
+5. Put the slice's detail in its spec (and, if it helps find things, `specs/design/system-map.md`). In the root
+   `CLAUDE.md` "Current state" index change at most the one short row the slice affects (a new component gets one row);
+   the file stays under its budget (`RepoDocsTests`).
 6. **Don't commit.** Summarize the changes file by file, include the review log (anything still open first), and
    suggest a `feat: ...` commit message for me to review.
