@@ -109,20 +109,61 @@ func element(name: StringName) -> CardElement:
 	return look if look != null else CardElement.new()
 
 
+## How many of art_set_paths warm_art() has handed to Godot's threaded loader so far, and whether it still feeds them.
+var _warm_requested: int = 0
+var _warm_feeding: bool = false
+
+
 ## Starts loading the art sets on a background thread (the first card face otherwise loads every icon and portrait at once:
 ## ~190 ms, measured 2026-11-18, which stalled the first pack's flight). A screen that will show cards calls it as it opens;
 ## art_for then takes the finished loads (or finishes them).
+## One set at a time, the next requested once the one before is done (checked each frame): Godot 4.7.2's headless (dummy)
+## renderer loses a texture when two loader threads create textures at once ("Parameter "t" is null" in texture_2d_initialize
+## and an RID leaked at exit; the card_ui_run_lock flake, measured 2026-11-29: four requests at once failed in 4 of 15 fresh
+## processes, 10 errors, one at a time never). A ResourceLoader.load() inside a WorkerThreadPool task of our own avoids it too,
+## but leaks a few objects at exit, so the loading stays on Godot's threaded loader.
 func warm_art() -> void:
-	if not art_sets.is_empty():
+	if not art_sets.is_empty() or _warm_feeding or _warm_requested > 0:
 		return
-	for path in art_set_paths:
-		if ResourceLoader.exists(path) and ResourceLoader.load_threaded_get_status(path) == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
-			ResourceLoader.load_threaded_request(path)
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree == null:
+		return   # no frames to feed on: art_for loads what it needs
+	_warm_feeding = true
+	tree.process_frame.connect(_warm_next)
+	_warm_next()
+
+
+## Hands the next art set to the threaded loader once the one before has finished; stops once every set is requested or
+## art_for has taken them.
+func _warm_next() -> void:
+	var busy := _warm_requested > 0 \
+		and ResourceLoader.load_threaded_get_status(art_set_paths[_warm_requested - 1]) == ResourceLoader.THREAD_LOAD_IN_PROGRESS
+	if art_sets.is_empty() and not busy:
+		while _warm_requested < art_set_paths.size():
+			var path := art_set_paths[_warm_requested]
+			_warm_requested += 1
+			if ResourceLoader.exists(path):
+				if ResourceLoader.load_threaded_get_status(path) == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+					ResourceLoader.load_threaded_request(path)
+				break   # one at a time (a set someone else already requested is waited for the same way)
+	if not art_sets.is_empty() or _warm_requested >= art_set_paths.size():
+		_stop_warm()
+
+
+func _stop_warm() -> void:
+	if not _warm_feeding:
+		return
+	_warm_feeding = false
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree != null and tree.process_frame.is_connected(_warm_next):
+		tree.process_frame.disconnect(_warm_next)
 
 
 ## A card's art (glyph or portrait) from the art sets, or null.
 func art_for(id: StringName) -> Texture2D:
 	if art_sets.is_empty() and not art_set_paths.is_empty():
+		_stop_warm()
+		# In path order: a requested set is waited for (at most one is still loading) before a set never requested loads here.
 		for path in art_set_paths:
 			var loaded: CardArtSet = null
 			if ResourceLoader.load_threaded_get_status(path) != ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
