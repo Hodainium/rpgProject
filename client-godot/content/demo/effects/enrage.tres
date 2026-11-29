@@ -15,6 +15,6 @@ script = ExtResource("3_eff")
 policy = 3
 duration_turns = 99
 modifiers = Array[ExtResource("1_mod")]([SubResource("Resource_atk")])
-granted_tags = Array[StringName]([&"Status.Buff.Enrage"])
+granted_tags = Array[StringName]([&"Status.Buff.Enrage", &"Effect.Unremovable"])
 persistent_cue_tags = Array[StringName]([&"Cue.Fx.Buff.Enrage"])
 application_cue_tags = Array[StringName]([&"Cue.Sfx.Overtime"])

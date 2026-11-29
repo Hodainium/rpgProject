@@ -4,6 +4,8 @@
 [ext_resource type="Resource" path="res://content/demo/effects/bm_lifesteal_heal.tres" id="2_tvawa"]
 [ext_resource type="Script" path="res://combat/battle_rules.gd" id="3_qtn7x"]
 [ext_resource type="Resource" path="res://content/demo/effects/bm_overheal_shield.tres" id="4_ovrsh"]
+[ext_resource type="Resource" path="res://content/demo/effects/enrage.tres" id="5_enrage"]
+[ext_resource type="Resource" path="res://content/demo/effects/exhaustion.tres" id="6_exhaust"]
 
 [resource]
 script = ExtResource("3_qtn7x")
@@ -14,3 +16,6 @@ bleed_stacks = 5
 overheal_effect = ExtResource("4_ovrsh")
 health_low_x100 = 5000
 health_critical_x100 = 2500
+overtime_turn = 50
+overtime_effect = ExtResource("5_enrage")
+overtime_party_effect = ExtResource("6_exhaust")
