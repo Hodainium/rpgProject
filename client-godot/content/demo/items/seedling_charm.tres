@@ -1,0 +1,20 @@
+[gd_resource type="Resource" script_class="ItemDefinition" format=3]
+
+[ext_resource type="Script" path="res://addons/GodotGAS/effects/gameplay_effect.gd" id="1_mwijg"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_i_seedling_charm.tres" id="2_cog5q"]
+[ext_resource type="Script" path="res://combat/ability_set.gd" id="3_k1ivi"]
+[ext_resource type="Script" path="res://game/defs/outcomes/run_outcome.gd" id="4_8g6hi"]
+[ext_resource type="Script" path="res://game/defs/item_definition.gd" id="5_5wjne"]
+
+[sub_resource type="Resource" id="Resource_7eb6l"]
+script = ExtResource("3_k1ivi")
+effects = Array[ExtResource("1_mwijg")]([ExtResource("2_cog5q")])
+
+[resource]
+script = ExtResource("5_5wjne")
+id = &"demo.item.seedling_charm"
+display_name = "Seedling Charm"
+description = "Give +15% healing."
+tags = Array[StringName]([&"Pool.Treasure", &"Pool.Shop", &"Pool.Chest", &"Item.Rarity.Common", &"Card.Set.Descent", &"Item.Fit.Healing", &"Item.Fit.FollowUp"])
+price = 5
+grants = SubResource("Resource_7eb6l")

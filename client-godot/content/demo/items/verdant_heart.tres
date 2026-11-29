@@ -1,0 +1,20 @@
+[gd_resource type="Resource" script_class="ItemDefinition" format=3]
+
+[ext_resource type="Script" path="res://addons/GodotGAS/effects/gameplay_effect.gd" id="1_fqjxl"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_i_verdant_heart.tres" id="2_kub17"]
+[ext_resource type="Script" path="res://combat/ability_set.gd" id="3_8vibk"]
+[ext_resource type="Script" path="res://game/defs/outcomes/run_outcome.gd" id="4_qoca2"]
+[ext_resource type="Script" path="res://game/defs/item_definition.gd" id="5_e03tg"]
+
+[sub_resource type="Resource" id="Resource_6nrde"]
+script = ExtResource("3_8vibk")
+effects = Array[ExtResource("1_fqjxl")]([ExtResource("2_kub17")])
+
+[resource]
+script = ExtResource("5_e03tg")
+id = &"demo.item.verdant_heart"
+display_name = "Verdant Heart"
+description = "Your ult bar fills 30% faster."
+tags = Array[StringName]([&"Pool.Treasure", &"Item.Rarity.Epic", &"Card.Set.Descent", &"Item.Fit.Ult"])
+price = 9
+grants = SubResource("Resource_6nrde")

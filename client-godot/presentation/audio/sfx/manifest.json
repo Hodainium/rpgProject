@@ -1973,6 +1973,21 @@
    ]
   },
   {
+   "id": "ult.bloom",
+   "pack": "pixel",
+   "takes": [
+    "MAGSpel_CAST-Growing Strength_HY_PC-001.wav"
+   ],
+   "category": "signature",
+   "measured": [
+    {
+     "loudness": -15.0,
+     "peak_db": -3.2,
+     "ms": 1783
+    }
+   ]
+  },
+  {
    "id": "pack.flip.common",
    "pack": "pixel",
    "takes": [

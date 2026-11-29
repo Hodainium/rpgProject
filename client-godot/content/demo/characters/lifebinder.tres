@@ -1,0 +1,172 @@
+[gd_resource type="Resource" script_class="CharacterDefinition" format=3]
+
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_bloom.tscn" id="1_c3log"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_mending_strike.tscn" id="2_mi4mh"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_wellspring.tscn" id="3_42i6b"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_lifeline.tscn" id="4_b88oo"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_overflowing_grace.tscn" id="5_0skp0"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_overflowing_grace_ally.tscn" id="6_nseog"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/ult_charge.tscn" id="7_81sqs"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/ult_charge_hit.tscn" id="8_vdtgu"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/break_physical.tscn" id="9_yjq75"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/break_fire.tscn" id="10_4am4m"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/break_ice.tscn" id="11_g4exo"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/block.tscn" id="12_4x22l"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/sp_gain.tscn" id="13_yd2mp"]
+[ext_resource type="Script" path="res://content/demo/attributes/demo_unit_attributes.gd" id="14_0erav"]
+[ext_resource type="Script" path="res://combat/equipment_definition.gd" id="15_egqlt"]
+[ext_resource type="Script" path="res://game/defs/item_definition.gd" id="16_3n622"]
+[ext_resource type="Script" path="res://combat/loadout.gd" id="17_rrutg"]
+[ext_resource type="Script" path="res://game/defs/growth_band.gd" id="18_ci6lv"]
+[ext_resource type="Resource" path="res://content/demo/effects/growth_support_1.tres" id="19_o4dfi"]
+[ext_resource type="Resource" path="res://content/demo/effects/growth_support_2.tres" id="20_g7cb3"]
+[ext_resource type="Resource" path="res://content/demo/effects/growth_support_3.tres" id="21_ju1u1"]
+[ext_resource type="Script" path="res://combat/level_skill.gd" id="22_wsyyy"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_green_thumb.tscn" id="23_j7tna"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_lifeline_2.tscn" id="24_wqpdo"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_barkskin.tscn" id="25_7s43f"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_lifeline_3.tscn" id="26_28b1e"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_seedburst.tscn" id="27_2y1ij"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_bloom_2.tscn" id="28_ijmor"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_deep_roots.tscn" id="29_015lq"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_deep_roots_ally.tscn" id="30_k7r6x"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_wellspring_2.tscn" id="31_n65xn"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_world_tree.tscn" id="32_aaab0"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_deep_roots_2.tscn" id="33_6g1vm"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_deep_roots_ally_2.tscn" id="34_5er64"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_evergreen.tscn" id="35_7so7r"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_world_tree_2.tscn" id="36_k1s86"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_bloom_3.tscn" id="37_6x0ta"]
+[ext_resource type="Script" path="res://game/defs/character_definition.gd" id="38_x0do2"]
+
+[sub_resource type="Resource" id="Resource_55eoq"]
+script = ExtResource("17_rrutg")
+
+[sub_resource type="Resource" id="Resource_426cy"]
+script = ExtResource("18_ci6lv")
+effect = ExtResource("19_o4dfi")
+
+[sub_resource type="Resource" id="Resource_itg6l"]
+script = ExtResource("18_ci6lv")
+from_level = 16
+effect = ExtResource("20_g7cb3")
+
+[sub_resource type="Resource" id="Resource_syco0"]
+script = ExtResource("18_ci6lv")
+from_level = 31
+effect = ExtResource("21_ju1u1")
+
+[sub_resource type="Resource" id="Resource_pgkcy"]
+script = ExtResource("22_wsyyy")
+level = 3
+ability = ExtResource("23_j7tna")
+
+[sub_resource type="Resource" id="Resource_333kl"]
+script = ExtResource("22_wsyyy")
+level = 5
+ability = ExtResource("24_wqpdo")
+replaces = &"Ability.Lifeline"
+
+[sub_resource type="Resource" id="Resource_x338d"]
+script = ExtResource("22_wsyyy")
+level = 7
+ability = ExtResource("25_7s43f")
+
+[sub_resource type="Resource" id="Resource_led36"]
+script = ExtResource("22_wsyyy")
+level = 9
+ability = ExtResource("26_28b1e")
+replaces = &"Ability.Lifeline2"
+
+[sub_resource type="Resource" id="Resource_7futj"]
+script = ExtResource("22_wsyyy")
+level = 12
+ability = ExtResource("27_2y1ij")
+
+[sub_resource type="Resource" id="Resource_k6i6y"]
+script = ExtResource("22_wsyyy")
+level = 15
+ability = ExtResource("28_ijmor")
+replaces = &"Ability.Ult.Bloom"
+
+[sub_resource type="Resource" id="Resource_2dpn4"]
+script = ExtResource("22_wsyyy")
+level = 20
+ability = ExtResource("29_015lq")
+replaces = &"Ability.Passive.Overflowinggrace"
+
+[sub_resource type="Resource" id="Resource_gf0kh"]
+script = ExtResource("22_wsyyy")
+level = 20
+ability = ExtResource("30_k7r6x")
+replaces = &"Ability.Passive.Overflowinggraceally"
+
+[sub_resource type="Resource" id="Resource_xklc2"]
+script = ExtResource("22_wsyyy")
+level = 25
+ability = ExtResource("31_n65xn")
+replaces = &"Ability.Wellspring"
+
+[sub_resource type="Resource" id="Resource_3rvil"]
+script = ExtResource("22_wsyyy")
+level = 30
+ability = ExtResource("32_aaab0")
+
+[sub_resource type="Resource" id="Resource_ygqvi"]
+script = ExtResource("22_wsyyy")
+level = 35
+ability = ExtResource("33_6g1vm")
+replaces = &"Ability.Passive.Deeproots"
+
+[sub_resource type="Resource" id="Resource_7spvc"]
+script = ExtResource("22_wsyyy")
+level = 35
+ability = ExtResource("34_5er64")
+replaces = &"Ability.Passive.Deeprootsally"
+
+[sub_resource type="Resource" id="Resource_kibv1"]
+script = ExtResource("22_wsyyy")
+level = 40
+ability = ExtResource("35_7so7r")
+replaces = &"Ability.Ult.Bloom2"
+
+[sub_resource type="Resource" id="Resource_y84g5"]
+script = ExtResource("22_wsyyy")
+level = 45
+ability = ExtResource("36_k1s86")
+replaces = &"Ability.Worldtree"
+
+[sub_resource type="Resource" id="Resource_dn8rn"]
+script = ExtResource("22_wsyyy")
+level = 50
+ability = ExtResource("37_6x0ta")
+replaces = &"Ability.Ult.Evergreen"
+
+[resource]
+script = ExtResource("38_x0do2")
+role = "Support: healer, follow-ups"
+description = "Heals the party; every heal the party receives fills its ult bar, and at a full bar Bloom casts itself: Verdant Lash strikes, the party heals and gains ATK."
+growth_bands = Array[ExtResource("18_ci6lv")]([SubResource("Resource_426cy"), SubResource("Resource_itg6l"), SubResource("Resource_syco0")])
+id = &"demo.character.lifebinder"
+attribute_set = ExtResource("14_0erav")
+abilities = Array[PackedScene]([ExtResource("1_c3log"), ExtResource("2_mi4mh"), ExtResource("3_42i6b"), ExtResource("4_b88oo"), ExtResource("5_0skp0"), ExtResource("6_nseog"), ExtResource("7_81sqs"), ExtResource("8_vdtgu"), ExtResource("9_yjq75"), ExtResource("10_4am4m"), ExtResource("11_g4exo"), ExtResource("12_4x22l"), ExtResource("13_yd2mp")])
+display_name = "Lifebinder"
+display_color = Color(0.45, 0.78, 0.58, 1)
+tags = Array[StringName]([&"Character.Lifebinder", &"Unit.Role.Healer", &"Unit.Role.Support", &"Unit.Role.FollowUp", &"Card.Set.Descent"])
+default_loadout = SubResource("Resource_55eoq")
+level_skills = Array[ExtResource("22_wsyyy")]([SubResource("Resource_pgkcy"), SubResource("Resource_333kl"), SubResource("Resource_x338d"), SubResource("Resource_led36"), SubResource("Resource_7futj"), SubResource("Resource_k6i6y"), SubResource("Resource_2dpn4"), SubResource("Resource_gf0kh"), SubResource("Resource_xklc2"), SubResource("Resource_3rvil"), SubResource("Resource_ygqvi"), SubResource("Resource_7spvc"), SubResource("Resource_kibv1"), SubResource("Resource_y84g5"), SubResource("Resource_dn8rn")])
+stats_x100 = Dictionary[String, int]({
+"atk": 36000,
+"crit_dmg": 5000,
+"crit_rate": 500,
+"def": 26000,
+"energy": 0,
+"hp": 95000,
+"max_hp": 95000,
+"max_mp": 7000,
+"max_toughness": 0,
+"mp": 7000,
+"sp_basic": 1600,
+"spd": 10100,
+"toughness": 0
+})

@@ -19,5 +19,5 @@ executions = Array[ExtResource("2_xwdl5")]([SubResource("Resource_cnoxl")])
 animation = ExtResource("4_nqutg")
 description = "Costs 10% max HP. For 3 turns, every hit Bleeds."
 ability_name = "Hemorrhage"
-ability_tag = &"Ability.Hemorrhage"
+ability_tag = &"Ability.Bloodhemorrhage"
 cost_effect = ExtResource("5_dwpqd")

@@ -1,0 +1,23 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://combat/battle_ability.gd" id="1_71na8"]
+[ext_resource type="Script" path="res://combat/execution_row.gd" id="2_nxdk7"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_grace_fill.tres" id="3_ua7mk"]
+[ext_resource type="Animation" path="res://content/demo/animations/siphon_sigil.tres" id="4_1vquu"]
+
+[sub_resource type="Resource" id="Resource_xhrn6"]
+script = ExtResource("2_nxdk7")
+id = &"charge"
+effect = ExtResource("3_ua7mk")
+damage_mode = 3
+multiplier_x100 = 700
+
+[node name="LbDeepRoots" type="Node" unique_id=1253362426]
+script = ExtResource("1_71na8")
+targeting = 5
+executions = Array[ExtResource("2_nxdk7")]([SubResource("Resource_xhrn6")])
+animation = ExtResource("4_1vquu")
+description = "Healing fills the ult bar faster (7% of the HP restored)."
+ability_name = "Deep Roots"
+ability_tag = &"Ability.Passive.Deeproots"
+trigger_event_tag = &"Event.Heal.Received"

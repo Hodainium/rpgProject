@@ -236,6 +236,9 @@
 [ext_resource type="Resource" path="res://presentation/demo/fx/explosion.tres" id="bm_fx_explosion"]
 [ext_resource type="Resource" path="res://presentation/demo/fx/screen_shake.tres" id="bm_fx_screen_shake"]
 [ext_resource type="Resource" path="res://presentation/demo/fx/blood_glow.tres" id="bm_fx_blood_glow"]
+[ext_resource type="Resource" path="res://presentation/demo/style/attachments/lifebinder_crown.tres" id="lb_lifebinder_crown"]
+[ext_resource type="Resource" path="res://presentation/demo/style/attachments/face_lifebinder_a.tres" id="lb_face_lifebinder_a"]
+[ext_resource type="Resource" path="res://presentation/demo/style/attachments/lifebinder_staff.tres" id="lb_lifebinder_staff"]
 
 [sub_resource type="Resource" id="Resource_f1a1"]
 script = ExtResource("2_b37kx")
@@ -2256,12 +2259,38 @@ effect_params = {
 "mote_color": Color(0.9, 0.05, 0.1, 1)
 }
 
+[sub_resource type="Resource" id="Resource_lb_lifebinder_0"]
+script = ExtResource("2_b37kx")
+shape = ExtResource("lb_lifebinder_crown")
+socket = &"Top"
+
+[sub_resource type="Resource" id="Resource_lb_lifebinder_1"]
+script = ExtResource("2_b37kx")
+shape = ExtResource("lb_face_lifebinder_a")
+socket = &"Front"
+
+[sub_resource type="Resource" id="Resource_lb_lifebinder_2"]
+script = ExtResource("2_b37kx")
+shape = ExtResource("lb_lifebinder_staff")
+socket = &"Right"
+offset = Vector3(-0.14, -0.1, 0)
+
+[sub_resource type="Resource" id="Resource_lb_lifebinder"]
+script = ExtResource("1_avbba")
+attachments = Array[ExtResource("2_b37kx")]([SubResource("Resource_lb_lifebinder_0"), SubResource("Resource_lb_lifebinder_1"), SubResource("Resource_lb_lifebinder_2")])
+effect = ExtResource("bm_fx_blood_glow")
+effect_params = {
+"color": Color(0.3, 0.85, 0.45, 1),
+"mote_color": Color(0.55, 1, 0.6, 1)
+}
+
 [resource]
 script = ExtResource("4_amh85")
 default_look = SubResource("Resource_h2uv3")
 looks = Dictionary[StringName, ExtResource("1_avbba")]({
 &"demo.character.bloodbinder": SubResource("Resource_bm_bloodbinder"),
 &"demo.character.bloodletter": SubResource("Resource_bm_bloodletter"),
+&"demo.character.lifebinder": SubResource("Resource_lb_lifebinder"),
 &"demo.character.vampire": SubResource("Resource_bm_vampire"),
 &"demo.character.vampire_hunter": SubResource("Resource_bm_vampire_hunter"),
 &"demo.character.werewolf": SubResource("Resource_bm_werewolf"),

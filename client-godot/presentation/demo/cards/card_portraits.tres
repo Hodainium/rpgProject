@@ -1,4 +1,4 @@
-[gd_resource type="Resource" script_class="CardArtSet" load_steps=18 format=3]
+[gd_resource type="Resource" script_class="CardArtSet" load_steps=19 format=3]
 
 [ext_resource type="Script" path="res://game/cards/card_art_set.gd" id="1_set"]
 [ext_resource type="Texture2D" path="res://presentation/demo/cards/portraits/demo.character.arcanist.png" id="2_portrait"]
@@ -17,6 +17,7 @@
 [ext_resource type="Texture2D" path="res://presentation/demo/cards/portraits/demo.character.vampire_hunter.png" id="15_portrait"]
 [ext_resource type="Texture2D" path="res://presentation/demo/cards/portraits/demo.character.warrior.png" id="16_portrait"]
 [ext_resource type="Texture2D" path="res://presentation/demo/cards/portraits/demo.character.werewolf.png" id="17_portrait"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/portraits/demo.character.lifebinder.png" id="18_portrait"]
 
 [resource]
 script = ExtResource("1_set")
@@ -29,6 +30,7 @@ textures = Dictionary[StringName, Texture2D]({
 &"demo.character.cleric": ExtResource("7_portrait"),
 &"demo.character.cryomancer": ExtResource("8_portrait"),
 &"demo.character.ember_knight": ExtResource("9_portrait"),
+&"demo.character.lifebinder": ExtResource("18_portrait"),
 &"demo.character.plaguewright": ExtResource("10_portrait"),
 &"demo.character.pyromancer": ExtResource("11_portrait"),
 &"demo.character.ranger": ExtResource("12_portrait"),

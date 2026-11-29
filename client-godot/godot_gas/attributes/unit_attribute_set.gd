@@ -51,6 +51,7 @@ var silvered_dmg: AttributeData = AttributeData.new(0.0)
 var silvered_crit_dmg: AttributeData = AttributeData.new(0.0)
 var shield: AttributeData = AttributeData.new(0.0)
 var overheal_shield: AttributeData = AttributeData.new(0.0)
+var bloom_meter: AttributeData = AttributeData.new(0.0)
 
 
 ## The safety pipeline: Clamps stats before they are officially changed.

@@ -1,0 +1,14 @@
+[gd_resource type="Resource" script_class="CardArtSet" load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://game/cards/card_art_set.gd" id="1_set"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/delapouite/seedling.svg" id="2_icon"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/lorc/leaf-swirl.svg" id="3_icon"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/lorc/laurel-crown.svg" id="4_icon"]
+
+[resource]
+script = ExtResource("1_set")
+textures = Dictionary[StringName, Texture2D]({
+&"demo.item.lifebloom_crown": ExtResource("4_icon"),
+&"demo.item.seedling_charm": ExtResource("2_icon"),
+&"demo.item.verdant_heart": ExtResource("3_icon")
+})

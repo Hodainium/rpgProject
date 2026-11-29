@@ -1,0 +1,35 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://combat/battle_ability.gd" id="1_prl7c"]
+[ext_resource type="Script" path="res://combat/execution_row.gd" id="2_0r856"]
+[ext_resource type="Resource" path="res://content/demo/effects/damage.tres" id="3_xjlt5"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_i_crown_heal.tres" id="4_earg3"]
+[ext_resource type="Animation" path="res://content/demo/animations/lb_i_lifebloom.tres" id="5_kyspr"]
+
+[sub_resource type="Resource" id="Resource_h7usy"]
+script = ExtResource("2_0r856")
+id = &"bloom"
+effect = ExtResource("3_xjlt5")
+damage_mode = 2
+tags = Array[StringName]([&"Damage.Type.Physical"])
+aim = 4
+toughness_x100 = 2000
+
+[sub_resource type="Resource" id="Resource_n6e44"]
+script = ExtResource("2_0r856")
+id = &"regen"
+effect = ExtResource("4_earg3")
+aim = 2
+
+[node name="LbILifebloom" type="Node" unique_id=1554669171]
+script = ExtResource("1_prl7c")
+targeting = 5
+asset_tags = Array[StringName]([&"Ability.Role.Damage", &"Ability.Role.Heal", &"Ability.Type.FollowUp"])
+meter_attribute = "bloom_meter"
+meter_threshold_of = "max_hp"
+meter_threshold_percent_x100 = 10000
+executions = Array[ExtResource("2_0r856")]([SubResource("Resource_h7usy"), SubResource("Resource_n6e44")])
+animation = ExtResource("5_kyspr")
+description = "Every 100% of your max HP the party is healed: 100% ATK Physical to every enemy, then the party heals 15% of their max HP."
+ability_name = "Lifebloom Crown"
+ability_tag = &"Ability.Passive.Ilifebloom"
