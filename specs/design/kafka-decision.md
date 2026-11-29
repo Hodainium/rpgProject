@@ -47,6 +47,39 @@ Any one of these:
 Then the events are designed for their readers at that time (versioned payloads keyed by player, written through the
 outbox in the transaction of the change), not revived from today's unused set.
 
+## Kafka returns with the service split (2026-11-29, later the same day)
+
+**Decision (user).** Trigger 1 is taken, as a stated premise: **each service is modelled as owned by a separate team**
+with its own database. The system splits into Keycloak (identity), Runs (run authority), a stateless verifier pool,
+Economy, Inbox and Analytics; the design is `specs/design/target-architecture.md`. Facts now cross ownership boundaries
+and have several independent readers, so Kafka carries them:
+- run facts (`RunStarted`, `PrefixAdvanced`, `FloorVerified`, `RunRolledBack`, `RunEnded`), read by Economy (payouts, a
+  local view of active runs), Analytics and the Inbox;
+- economy facts (`GemsCredited`, `GemsVoided`, the pack and card facts, `PlayerSessionStarted`), read by Analytics and the
+  Inbox.
+
+**What stays as decided above.** Postgres decides, in each service's own database; Kafka is never where a player's request
+is first accepted. Each service publishes only through its own outbox. The events removed by `drop-kafka` are not
+restored: the new ones are designed for these consumers.
+
+**RabbitMQ leaves too (user, 2026-11-29, on a mentor's advice; slice 4i `kafka-jobs`).** With Kafka a hard dependency,
+running a second broker only for verification jobs is a cost of its own, and the target employer's world is
+Kafka-centric (Bloomberg open-sourced its own queue, BlazingMQ, in 2023, so "few RabbitMQ" does not mean "no queues"). The
+earlier row "the verification queue instead of RabbitMQ" still names the real costs (a slow job holds up its partition,
+parallelism capped by partitions, no per-message ack or delayed retry, no built-in dead-letter queue); they are now
+mitigated rather than avoided: jobs keyed by step across many partitions (a run's steps stay parallel), the partition
+paused during a replay, retry and dead-letter topics, the guarded step update for exactly once. The cost is measured
+against the RabbitMQ baseline. How to say it: "I consolidated on one messaging platform; RabbitMQ is the better fit for
+jobs, so I mitigated each gap and measured the cost," never "Kafka is better than RabbitMQ."
+
+**Why this is not a contradiction.** Kafka left because nothing was separated: every reader could query the tables and
+every decision committed in one transaction. It returns because the split removes both. The reason for the split is
+ownership and isolation, never throughput (contention is per player; load is answered by batching, pooling, replicas and
+sharding by player).
+
+**Interview line.** "I removed Kafka when it had no reader, and brought it back when facts started crossing ownership
+boundaries."
+
 ## Consequences
 
 - One broker fewer to run, monitor and explain. The outbox has one job (jobs to RabbitMQ).
