@@ -60,10 +60,15 @@ Do not describe or code against components listed as empty as though they exist.
 - **Run authority (2026-10-20):** the client gets one floor at a time (HMAC floor seed at the stairs) and plays it
   offline; every in-floor action is async and verified in parallel by headless Godot; the client stays within one
   floor of the last verified floor. Action policy table: "Run authority model" in `specs/roadmap.md`.
-- **RabbitMQ**: work queues with acks, retries and DLQ, for verification jobs and reward settlement.
-- **No event log (spec `drop-kafka`, 2026-11-29):** Redpanda and the domain events are gone; nothing consumed them and
-  every one repeated a fact a table records. Analytics (slice 4b) reads the Postgres tables and views. When Kafka would
-  come back: `specs/design/kafka-decision.md`.
+- **RabbitMQ (today)**: work queues with acks, retries and DLQ, for verification jobs; replaced by Kafka in slice 4i.
+- **No event log today (spec `drop-kafka`, 2026-11-29):** Redpanda and the domain events are gone; nothing consumed them and
+  every one repeated a fact a table records.
+- **Target architecture (decided 2026-11-29, nothing built yet):** under the stated premise that each service is owned by
+  a separate team, the system splits into Keycloak (identity, slice 4f), Runs (run authority), a stateless verifier pool,
+  Economy (4h), Inbox (4e) and Analytics (4b), each with its own database. Kafka is the one messaging platform: facts
+  between services and the verification jobs (4i `kafka-jobs`, keyed by step so a run's steps stay parallel; RabbitMQ
+  leaves, on a mentor's advice). Postgres decides and is the event store; Kafka is the event bus; sync HTTP for questions.
+  Design: `specs/design/target-architecture.md`; why: `specs/design/kafka-decision.md`.
 - **Prometheus/Grafana + OpenTelemetry .NET**: operational metrics and traces (latency, queue age, rejections).
   **`web-dashboard`**: React/TS, polling the API (no push channel; SignalR dropped, user 2026-11-28): live monitoring (players online, players
   in a battle, service health) **and** player analytics (most played characters and parties, most used moves, items
