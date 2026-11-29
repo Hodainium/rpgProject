@@ -3,6 +3,21 @@
 Agreed 2026-10-14. This is the build order. Each slice gets its own `specs/<slice>.md` via `/spec` before any code.
 Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` → commit `spec:`.
 
+## Next up
+The build order from here (user, 2026-11-29). The table below is sorted by slice number, not by this order.
+1. **5j3 `overtime-all`**: an overtime clock on every enemy, so no battle stalls to the 500-turn cap.
+2. **Load-test baseline** (the first part of 8 `load-and-chaos`): today's system on RabbitMQ measured.
+3. **4i `kafka-jobs`**: Kafka in, RabbitMQ out; measured against the baseline.
+4. **4f `player-auth`** on Keycloak.
+5. **4b `game-analytics`**: its own service, the first Kafka fact topics and consumers.
+6. **4e `player-inbox`**: a consumer of run and economy facts.
+7. **4h `economy-split`**: Economy's own service and database, stateless verifier workers.
+
+Design for 2-7: `specs/design/target-architecture.md`. Built and **awaiting the user's playtest**, any time alongside:
+1f4 `event-items`, 5f `upload-compression`, 5h `item-power`, 5i `level-cap`, 5j `second-pack`, 5j2 `descent-lifebinder`.
+**Claude keeps this list current:** when a slice is done, remove it; when the order changes, change it here and in the
+change log together.
+
 ## Where we are
 | Slice | Status | Date |
 |---|---|---|
@@ -273,6 +288,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   mentor's advice (one messaging platform; the new 4i `kafka-jobs`). New order after 5j3: the load-test baseline (first
   part of 8, on RabbitMQ), 4i `kafka-jobs`, 4f `player-auth` on Keycloak, 4b `game-analytics` as its own service, 4e
   `player-inbox` as a consumer, the new 4h `economy-split`.
+- 2026-11-29: a "Next up" list at the top of the roadmap (user): the build order in one place, with the slices awaiting
+  playtest beside it; the status table stays sorted by slice number.
 
 
 ## Design tuning: any time, not just in breaks
