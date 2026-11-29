@@ -358,34 +358,6 @@ public sealed class WorkerHarness : IAsyncDisposable
         return rows;
     }
 
-    /// <summary>The outbox row types for a destination, in the order the relay would send them.</summary>
-    public async Task<List<string>> OutboxTypesAsync(string destination)
-    {
-        await using var command = Command("SELECT type FROM outbox WHERE destination = $1 ORDER BY seq", [destination]);
-        await using var reader = await command.ExecuteReaderAsync();
-        var types = new List<string>();
-        while (await reader.ReadAsync())
-        {
-            types.Add(reader.GetString(0));
-        }
-
-        return types;
-    }
-
-    /// <summary>The JSON payloads of one outbox row type, in order.</summary>
-    public async Task<List<string>> OutboxPayloadsAsync(string type)
-    {
-        await using var command = Command("SELECT payload::text FROM outbox WHERE type = $1 ORDER BY seq", [type]);
-        await using var reader = await command.ExecuteReaderAsync();
-        var payloads = new List<string>();
-        while (await reader.ReadAsync())
-        {
-            payloads.Add(reader.GetString(0));
-        }
-
-        return payloads;
-    }
-
     public async Task ExecuteAsync(string sql, params object[] values)
     {
         await using var command = Command(sql, values);

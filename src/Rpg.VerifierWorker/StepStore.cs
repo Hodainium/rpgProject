@@ -160,7 +160,7 @@ public sealed class StepStore(NpgsqlDataSource dataSource)
     }
 
     /// <summary>
-    /// The verdict, the battles' verdicts and pending settlements, the aggregator and its events, in ONE transaction.
+    /// The verdict, the battles' verdicts and pending settlements and the aggregator's decision, in ONE transaction.
     /// </summary>
     public async Task<StepCommit> CommitAsync(StepRow step, StepVerdict verdict, StepInput input, SettlementOptions settlement,
         RunVerifyOptions verify, DateTimeOffset now, CancellationToken ct)

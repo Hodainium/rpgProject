@@ -87,14 +87,12 @@ builder.Services.AddOptions<RunOptions>().BindConfiguration(RunOptions.Section);
 builder.Services.AddOptions<Rpg.Economy.RunVerifyOptions>().BindConfiguration(Rpg.Economy.RunVerifyOptions.Section);
 builder.Services.AddSingleton<BattleSessionCache>();
 // Slice 3 (spec battle-verify): the queue and backlog gauges. Slice 4 (spec settlement-outbox): the outbox relay carries
-// verify jobs to RabbitMQ and domain events to Redpanda; the wallet read model.
+// verify jobs to RabbitMQ (its only job since spec drop-kafka); the wallet read model.
 builder.Services.AddSingleton<BattleVerifyMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<BattleVerifyMonitor>());
 builder.Services.AddOptions<OutboxOptions>().BindConfiguration(OutboxOptions.Section);
-builder.Services.AddOptions<KafkaOptions>().BindConfiguration(KafkaOptions.Section);
 builder.Services.AddSingleton<OutboxStore>();
 builder.Services.AddSingleton<IOutboxSink, RabbitOutboxSink>();
-builder.Services.AddSingleton<IOutboxSink, KafkaOutboxSink>();
 builder.Services.AddSingleton<OutboxRelay>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OutboxRelay>());
 builder.Services.AddSingleton<OutboxMonitor>();

@@ -197,5 +197,5 @@ computed on the client. Aggregates can be filtered to **verified** runs and batt
 
 Live counts are plain aggregate numbers, so they can be Prometheus gauges; anything broken down by character, item,
 move or event lives in the analytics tables instead (unbounded ids never become Prometheus labels).
-The pipeline (events through the outbox to Redpanda, projections into Postgres, a read API, dashboard pages) is
+The pipeline (views and aggregates over the Postgres tables, a read API, dashboard pages; no event log since spec `drop-kafka`) is
 roadmap slice `game-analytics` plus the dashboard slice.

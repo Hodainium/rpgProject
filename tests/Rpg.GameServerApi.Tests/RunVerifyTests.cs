@@ -450,13 +450,34 @@ public class RunVerifyTests(StackFixture stack)
         foreach (var (key, status, delta) in new[] { ("k1", "released", 10), ("k2", "pending", 5), ("k3", "voided", 7) })
         {
             await ExecuteAsync(factory,
-                $"INSERT INTO wallet_ledger (player_id, currency, delta, reason, idempotency_key, status) VALUES ('{player}', 'gems', {delta}, 'completion_mark', '{key}', '{status}')");
+                $"INSERT INTO wallet_ledger (player_id, currency, delta, reason, idempotency_key, status, voided_at, void_reason) VALUES ('{player}', 'gems', {delta}, 'completion_mark', '{key}', '{status}', " +
+                (status == "voided" ? "now(), 'rollback')" : "NULL, NULL)"));   // spec drop-kafka: a void carries its time and reason
         }
 
         var wallet = await client.GetWalletAsync(Ct);
 
         Assert.Equal(10, wallet.Gems);
         Assert.Equal([null, "pending", "voided"], wallet.Recent.OrderBy(e => e.Delta == 10 ? 0 : e.Delta == 5 ? 1 : 2).Select(e => e.Status));
+    }
+
+    /// <summary>Spec drop-kafka (user, 2026-11-29): a start the API rejects at upload (the anchor is already there and differs)
+    /// is a run_rollbacks row with its mismatch seq, and it is counted as an anti-cheat event like the worker's.</summary>
+    [Fact]
+    public async Task AForgedStart_RejectedAtUpload_IsARollbackRow_AndAnAntiCheatEvent()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
+        var client = await ClientAsync(factory, "alice");
+        var run = await client.StartFencedRunAsync(Start, Ct);
+        await ExecuteAsync(factory, $"UPDATE runs SET genesis_hash = 'the-servers-start' WHERE run_id = '{run.RunId}'");
+
+        var refused = await Assert.ThrowsAsync<GameServerApiException>(() => client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start()), Ct));
+
+        Assert.Equal(ApiErrors.RunNotActive, refused.ErrorCode);   // the start itself ended the run
+        Assert.Equal(["1|0|-1|GenesisMismatch|true|1"], await RowsAsync(factory,
+            "SELECT epoch || '|' || rollback_to_seq || '|' || rejected_step_no || '|' || reason || '|' || terminal || '|' || mismatch_seq" +
+            $" FROM run_rollbacks WHERE run_id = '{run.RunId}'"));
+        var metrics = await RunTests.PollMetricsAsync(factory, text => text.Contains("rpg_anticheat_events_total"));
+        Assert.Matches(@"rpg_anticheat_events_total\{[^}]*kind=""StateMismatch""[^}]*\} 1(\s|$)", metrics);
     }
 
     // ---- 2.6, 2.7: resume and the floor read model (F25, scenario 4) -----------------------------------------------

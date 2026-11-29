@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The whole local backend for playing the game in server mode, started and stopped in one command:
-#   docker infra (Postgres, Redis, RabbitMQ, Redpanda)  +  Rpg.GameServerApi on :5000  +  the verifier worker on :5100
+#   docker infra (Postgres, Redis, RabbitMQ)  +  Rpg.GameServerApi on :5000  +  the verifier worker on :5100
 #
 #   tools/dev_stack.sh start [--no-worker] [--observability] [--no-build]
 #   tools/dev_stack.sh stop  [--keep-infra]
@@ -78,9 +78,9 @@ stop_one() {  # <name>
 infra_up() {
 	docker info > /dev/null 2>&1 || die "docker is not running: start Docker Desktop first"
 	say "starting the docker infra"
-	"${compose[@]}" up -d postgres redis rabbitmq redpanda > "$state/docker.log" 2>&1 || die "docker compose up failed, see $state/docker.log"
+	"${compose[@]}" up -d --remove-orphans postgres redis rabbitmq > "$state/docker.log" 2>&1 || die "docker compose up failed, see $state/docker.log"
 	local service tries status
-	for service in postgres redis rabbitmq redpanda; do
+	for service in postgres redis rabbitmq; do
 		for tries in $(seq 1 90); do
 			status=$(docker inspect -f '{{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '
 ')
@@ -171,7 +171,7 @@ do_status() {
 		echo "worker   $worker_url  DOWN"
 	fi
 	if docker info > /dev/null 2>&1; then
-		for service in postgres redis rabbitmq redpanda; do
+		for service in postgres redis rabbitmq; do
 			echo "docker   $service  $(docker inspect -f '{{.State.Status}} / {{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '\r' || echo missing)"
 		done
 	else

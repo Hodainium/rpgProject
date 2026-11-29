@@ -1,7 +1,7 @@
 # Spec economy-challenges 6: independent challenges ("stars") paid per cycle on the real stack. No game content emits these
 # completions in this scenario, so the worker runs over the test stub of Godot (tests/Rpg.VerifierWorker.Tests/stubs) that
 # reports three challenges for every battle, with the knight and the medic as the party: event.trial.win (10), .fast (10) and
-# .flawless (15), each weekly. The real server, outbox and Postgres do the rest.
+# .flawless (15), each weekly. The real server and Postgres do the rest.
 # Run 1: the first battle pays each challenge once to each character, 70 gems; the run's other battles pay nothing.
 # Run 2: the same week: nothing more. A reset of the three challenges for this player opens new cycle keys: run 3 pays again.
 # A reset for everyone opens another: run 4 pays again. Old marks and ledger rows stay.
@@ -49,4 +49,3 @@ wait ended 60
 wait verdict all 240
 wait gems 210 120
 server wallet
-e2e redpanda-check 90

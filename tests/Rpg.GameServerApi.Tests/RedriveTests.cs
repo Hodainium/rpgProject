@@ -9,8 +9,8 @@ using static Rpg.GameServerApi.Tests.RunTests;
 namespace Rpg.GameServerApi.Tests;
 
 /// <summary>
-/// Review fix (2026-11-09): the operator's way back from a dead letter. Dead-lettered outbox rows (a Redpanda outage longer
-/// than MaxAttempts allows) and dead-lettered verification steps (F8, F24) go back to work; only with the ops-admin role.
+/// Review fix (2026-11-09): the operator's way back from a dead letter. Dead-lettered outbox rows (a permanent failure fixed
+/// by hand) and dead-lettered verification steps (F8, F24) go back to work; only with the ops-admin role.
 /// </summary>
 [Collection(StackCollection.Name)]
 public class RedriveTests(StackFixture stack)
@@ -47,7 +47,7 @@ public class RedriveTests(StackFixture stack)
     }
 
     [Fact]
-    public async Task OutboxRedrive_MakesDeadLetteredRowsLeasableAgain_OfOneDestination()
+    public async Task OutboxRedrive_MakesDeadLetteredRowsLeasableAgain_AndRefusesTheRedpandaDestination()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Ops);
         var client = await ClientAsync(factory, "alice");
@@ -57,10 +57,11 @@ public class RedriveTests(StackFixture stack)
 
         using var redpanda = await Http(factory, "operator").PostAsJsonAsync("/api/v1/admin/outbox/redrive",
             new RedriveRequest(Destination: "redpanda"), Ct);
+        Assert.Equal(HttpStatusCode.BadRequest, redpanda.StatusCode);   // spec drop-kafka 3.3: the destination is gone
+        Assert.Equal(1L, await ScalarAsync(factory, "SELECT count(*) FROM outbox WHERE dead_lettered_at IS NOT NULL"));
         using var rabbit = await Http(factory, "operator").PostAsJsonAsync("/api/v1/admin/outbox/redrive",
             new RedriveRequest(Destination: "rabbit"), Ct);
 
-        Assert.Equal(0, (await redpanda.Content.ReadFromJsonAsync<RedriveResponse>(Ct))!.Rows);   // none of that destination
         Assert.Equal(1, (await rabbit.Content.ReadFromJsonAsync<RedriveResponse>(Ct))!.Rows);
         Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox WHERE dead_lettered_at IS NOT NULL"));
         var leased = await factory.Services.GetRequiredService<OutboxStore>().LeaseAsync(10, TimeSpan.FromSeconds(30),

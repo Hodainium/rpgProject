@@ -48,6 +48,7 @@ public sealed class RpgMetrics
     private readonly Counter<long> _stairsGate;
     private readonly Counter<long> _genesisClaims;
     private readonly Counter<long> _rollbacks;
+    private readonly Counter<long> _antiCheat;
     private long _stepsPending = -1;
     private double _oldestPendingStepAge;
     private long _gemsPending = -1;
@@ -216,6 +217,8 @@ public sealed class RpgMetrics
         _stairsGate = meter.CreateCounter<long>("rpg.stairs_gate", description: "Stairs requests the verification gate looked at, by result.");
         _genesisClaims = meter.CreateCounter<long>("rpg.genesis_claims", description: "The client's seq 1 against the server's anchor, by result.");
         _rollbacks = meter.CreateCounter<long>("rpg.run_rollbacks", description: "Runs rolled back or ended by the verifier, by reason and terminal.");
+        // Spec drop-kafka (user, 2026-11-29): the rollbacks decided here, at upload, counted like the worker's.
+        _antiCheat = meter.CreateCounter<long>("rpg.anticheat_events", description: "Rollbacks the API decided at upload for a mismatch, by kind (the worker counts its own).");
         meter.CreateObservableGauge("rpg.steps_pending",
             () => Interlocked.Read(ref _stepsPending) is var count and >= 0
                 ? [new Measurement<long>(count)]
@@ -243,9 +246,13 @@ public sealed class RpgMetrics
     /// <summary>result: match | mismatch (the first comparison of an upload's seq 1).</summary>
     public void GenesisClaim(string result) => _genesisClaims.Add(1, new KeyValuePair<string, object?>("result", result));
 
-    /// <summary>reason: a coarse category (StateMismatch | Illegal | Seed | Link | Malformed); terminal: true | false.</summary>
-    public void RunRolledBack(string reason, bool terminal) => _rollbacks.Add(1,
-        new KeyValuePair<string, object?>("reason", reason), new KeyValuePair<string, object?>("terminal", terminal));
+    /// <summary>reason: a coarse category (StateMismatch | Illegal | Seed | Link | Malformed); terminal: true | false. Each is also
+    /// an anti-cheat event of that kind (a run_rollbacks row, spec drop-kafka).</summary>
+    public void RunRolledBack(string reason, bool terminal)
+    {
+        _rollbacks.Add(1, new KeyValuePair<string, object?>("reason", reason), new KeyValuePair<string, object?>("terminal", terminal));
+        _antiCheat.Add(1, new KeyValuePair<string, object?>("kind", reason));
+    }
 
     /// <summary>Set by <c>BattleVerifyMonitor</c>.</summary>
     public void SetStepsPending(long count, double oldestAgeSeconds)
@@ -303,7 +310,7 @@ public sealed class RpgMetrics
     /// <summary>reason: unsupported_encoding | bad_body | too_large.</summary>
     public void UploadRefused(string reason) => _uploadRefused.Add(1, new KeyValuePair<string, object?>("reason", reason));
 
-    /// <summary>destination: rabbit | redpanda; type: an outbox row type; result: ok | failed.</summary>
+    /// <summary>destination: rabbit; type: an outbox row type; result: ok | failed.</summary>
     public void OutboxPublished(string destination, string type, string result) => _outboxPublished.Add(1,
         new KeyValuePair<string, object?>("destination", destination), new KeyValuePair<string, object?>("type", type),
         new KeyValuePair<string, object?>("result", result));

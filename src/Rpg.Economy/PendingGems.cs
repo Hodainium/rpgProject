@@ -1,5 +1,4 @@
 using Npgsql;
-using Rpg.Contracts.Events;
 
 namespace Rpg.Economy;
 
@@ -7,13 +6,14 @@ namespace Rpg.Economy;
 /// Pending gems (spec run-verify 2.5): a settlement run on a verifier step writes ledger rows as <c>pending</c> and leaves
 /// the wallet and the completion marks alone. A row is released when the battle's step is inside the run's verified prefix:
 /// that is when the mark is claimed, and a row whose mark is already held (another run was paid first) is voided as
-/// <c>AlreadyPaid</c> instead. A rollback voids the rows of the battles it drops. Every transition is a guarded
+/// <c>already_marked</c> instead. A rollback voids the rows of the battles it drops (<c>rollback</c>). A void records its
+/// time and reason on the row (<c>voided_at</c>, <c>void_reason</c>, spec drop-kafka 3.1). Every transition is a guarded
 /// <c>UPDATE … WHERE status = 'pending'</c>, so it happens exactly once however often it is tried.
 /// </summary>
 public static class PendingGems
 {
     private sealed record PendingRow(long Id, Guid PlayerId, int Delta, string? CharacterId, string BattleId,
-        string? ChallengeId, int? RuleVersion, string? CycleKey, string Ruleset);
+        string? ChallengeId, int? RuleVersion, string? CycleKey);
 
     /// <param name="Gems">Gems paid out.</param>
     /// <param name="Claimed">Completion marks claimed with a payment.</param>
@@ -63,44 +63,32 @@ public static class PendingGems
             {
                 await using (var already = new NpgsqlCommand(
                     """
-                    UPDATE wallet_ledger SET status = 'voided', released_at = NULL, idempotency_key = idempotency_key || '#voided:' || id
+                    UPDATE wallet_ledger SET status = 'voided', released_at = NULL, voided_at = $2, void_reason = 'already_marked',
+                      idempotency_key = idempotency_key || '#voided:' || id
                     WHERE id = $1
                     """, connection, transaction))
                 {
                     already.Parameters.Add(new NpgsqlParameter { Value = row.Id });
+                    already.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
                     await already.ExecuteNonQueryAsync(ct);
                 }
-
-                await EconomyEvents.WriteAsync(connection, transaction, row.PlayerId, runId, row.Ruleset,
-                    EventTypes.RewardVoided, EventTopics.Economy, row.PlayerId.ToString("D"), now,
-                    new RewardVoidedPayload(row.BattleId, row.CharacterId ?? "", row.ChallengeId ?? "", row.CycleKey ?? "",
-                        row.Delta, "AlreadyPaid"), ct);
                 alreadyPaid++;
                 continue;
             }
 
-            long balance;
             await using (var wallet = new NpgsqlCommand(
                 """
                 INSERT INTO wallets (player_id, gems, account_version, updated_at) VALUES ($1, $2, 1, $3)
                 ON CONFLICT (player_id) DO UPDATE
                   SET gems = wallets.gems + EXCLUDED.gems, account_version = wallets.account_version + 1, updated_at = EXCLUDED.updated_at
-                RETURNING gems
                 """, connection, transaction))
             {
                 wallet.Parameters.Add(new NpgsqlParameter { Value = row.PlayerId });
                 wallet.Parameters.Add(new NpgsqlParameter { Value = row.Delta });
                 wallet.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
-                balance = Convert.ToInt64(await wallet.ExecuteScalarAsync(ct));
+                await wallet.ExecuteNonQueryAsync(ct);
             }
 
-            var bossId = row.ChallengeId is not null && ChallengeIds.IsBossChallenge(row.ChallengeId)
-                ? row.ChallengeId[ChallengeIds.BossPrefix.Length..]
-                : null;
-            await EconomyEvents.WriteAsync(connection, transaction, row.PlayerId, runId, row.Ruleset,
-                EventTypes.RewardGranted, EventTopics.Economy, row.PlayerId.ToString("D"), now,
-                new RewardGrantedPayload("completion_mark", row.BattleId, row.CharacterId ?? "", bossId, "gems", row.Delta,
-                    balance, row.RuleVersion ?? 0, row.ChallengeId ?? "", row.CycleKey ?? ""), ct);
             released += row.Delta;
             paid++;
         }
@@ -116,7 +104,7 @@ public static class PendingGems
     /// </summary>
     /// <returns>The gems voided.</returns>
     public static async Task<int> VoidAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
-        int afterSeq, string reason, DateTimeOffset now, CancellationToken ct)
+        int afterSeq, DateTimeOffset now, CancellationToken ct)
     {
         var voided = 0;
         foreach (var row in await LoadAsync(connection, transaction, runId, "b.run_seq > $2", afterSeq, ct))
@@ -124,21 +112,20 @@ public static class PendingGems
             await using (var update = new NpgsqlCommand(
                 // The idempotency key is freed with the void, so a legitimate replay of the same battle (the same deterministic
                 // id) can pay again; the voided row keeps a unique, marked key for the record.
-                "UPDATE wallet_ledger SET status = 'voided', idempotency_key = idempotency_key || '#voided:' || id WHERE id = $1 AND status = 'pending'",
-                connection, transaction))
+                """
+                UPDATE wallet_ledger SET status = 'voided', voided_at = $2, void_reason = 'rollback',
+                  idempotency_key = idempotency_key || '#voided:' || id
+                WHERE id = $1 AND status = 'pending'
+                """, connection, transaction))
             {
                 update.Parameters.Add(new NpgsqlParameter { Value = row.Id });
+                update.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
                 if (await update.ExecuteNonQueryAsync(ct) != 1)
                 {
                     continue;
                 }
             }
 
-
-            await EconomyEvents.WriteAsync(connection, transaction, row.PlayerId, runId, row.Ruleset,
-                EventTypes.RewardVoided, EventTopics.Economy, row.PlayerId.ToString("D"), now,
-                new RewardVoidedPayload(row.BattleId, row.CharacterId ?? "", row.ChallengeId ?? "", row.CycleKey ?? "",
-                    row.Delta, reason), ct);
             voided += row.Delta;
         }
 
@@ -151,11 +138,9 @@ public static class PendingGems
         var rows = new List<PendingRow>();
         await using var select = new NpgsqlCommand(
             $"""
-            SELECT l.id, l.player_id, l.delta, l.character_id, l.ref_battle_id, l.challenge_id, l.rule_version, l.cycle_key,
-                   r.ruleset_version
+            SELECT l.id, l.player_id, l.delta, l.character_id, l.ref_battle_id, l.challenge_id, l.rule_version, l.cycle_key
             FROM wallet_ledger l
             JOIN battle_sessions b ON b.battle_id = l.ref_battle_id
-            JOIN runs r ON r.run_id = b.run_id
             WHERE l.status = 'pending' AND b.run_id = $1 AND {seqFilter}
             ORDER BY l.id
             FOR UPDATE OF l
@@ -168,7 +153,7 @@ public static class PendingGems
             rows.Add(new PendingRow(reader.GetInt64(0), reader.GetGuid(1), reader.GetInt32(2),
                 reader.IsDBNull(3) ? null : reader.GetString(3), reader.GetString(4),
                 reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetInt32(6),
-                reader.IsDBNull(7) ? null : reader.GetString(7), reader.GetString(8)));
+                reader.IsDBNull(7) ? null : reader.GetString(7)));
         }
 
         return rows;

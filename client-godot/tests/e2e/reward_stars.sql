@@ -7,7 +7,5 @@ select count(*) = 6 from completion_marks where cycle_key = to_char(now(), 'IYYY
 select count(*) = 6 from completion_marks where cycle_key = to_char(now(), 'IYYY-"W"IW') || '.p1'
 select count(*) = 6 from completion_marks where cycle_key = to_char(now(), 'IYYY-"W"IW') || '.r1.p1'
 select (select count(*) from reward_cycle_resets) = 6
-select count(*) = 18 from outbox where type = 'RewardGranted' and destination = 'redpanda'
-select count(*) = 6 from outbox where type = 'RewardCycleReset'
 select count(*) = count(distinct idempotency_key) from wallet_ledger
-select bool_and(published_at is not null) from outbox where destination = 'redpanda'
+select count(*) = 0 from outbox where destination <> 'rabbit' or type <> 'VerifyStepJob'

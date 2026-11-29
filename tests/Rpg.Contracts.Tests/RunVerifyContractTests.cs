@@ -2,7 +2,6 @@ using System.Reflection;
 using System.Text.Json;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Battle;
-using Rpg.Contracts.Events;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
 
@@ -117,21 +116,6 @@ public class RunVerifyContractTests
             Json(new RunStepDto(0, 3, 5, 9, StepKind.Battle, StepStatus.Rejected, "ActionRefused")));
     }
 
-    [Fact]
-    public void TheNewEventPayloads_ArePinned()
-    {
-        Assert.Equal($$"""{"runId":"{{RunId}}","floor":1,"endSeq":14,"epoch":0}""", Json(new FloorVerifiedPayload(RunId, 1, 14, 0)));
-        Assert.Equal($$"""{"runId":"{{RunId}}","status":"Won","steps":21,"floors":10}""", Json(new RunVerifiedPayload(RunId, RunStatus.Won, 21, 10)));
-        Assert.Equal($$"""{"runId":"{{RunId}}","epoch":1,"rollbackToSeq":9,"rejectedStepNo":4,"reason":"LinkBroken","voidedActions":6,"voidedBattles":1,"terminal":false}""",
-            Json(new RunRolledBackPayload(RunId, 1, 9, 4, StepMismatchReason.LinkBroken, 6, 1, false)));
-        Assert.Equal($$"""{"runId":"{{RunId}}","kind":"StateMismatch","reason":"StateHashMismatch","seq":12}""",
-            Json(new AntiCheatAlertPayload(RunId, "StateMismatch", "StateHashMismatch", 12)));
-        Assert.Equal("""{"battleId":"b1","characterId":"warrior","challengeId":"boss/lich","cycleKey":"once","amount":10,"ruleVersion":1}""",
-            Json(new RewardPendingPayload("b1", "warrior", "boss/lich", "once", 10, 1)));
-        Assert.Equal("""{"battleId":"b1","characterId":"warrior","challengeId":"boss/lich","cycleKey":"once","amount":10,"reason":"LinkBroken"}""",
-            Json(new RewardVoidedPayload("b1", "warrior", "boss/lich", "once", 10, "LinkBroken")));
-    }
-
     // ---- names the Godot side must emit, and the codes clients switch on --------------------------------------------
 
     [Fact]
@@ -162,7 +146,5 @@ public class RunVerifyContractTests
              VerifyTopology.SegmentDeadRoutingKey));
         Assert.Equal([5, 30, 120], VerifyTopology.SegmentRetryTiers.Select(t => (int)t.Delay.TotalSeconds));
         Assert.All(VerifyTopology.SegmentRetryTiers, t => Assert.StartsWith("verify.segment.retry.", t.Queue));
-        Assert.Equal("rpg.run.events", EventTopics.Run);
-        Assert.Equal("rpg.security.events", EventTopics.Security);
     }
 }

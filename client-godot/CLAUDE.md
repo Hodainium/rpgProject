@@ -81,7 +81,7 @@ from C#.**
   `GameplayExecutionCalculation` scripts, `GameplayEffect` resources, `GameplayCue`s, the turn manager, and the seeded RNG.
   Also content types (rooms, items, events, loadouts…), the run layer (`game/`: floor generator, run state, run
   controller), dev tools, and **any UI that reads GAS values**, as long as it isn't performance-critical.
-- **C# (.NET):** the backend (server, verifier-worker host, outbox relay, SignalR), `Rpg.Contracts`, `Rpg.Client`, and in
+- **C# (.NET):** the backend (server, verifier-worker host, outbox relay), `Rpg.Contracts`, `Rpg.Client`, and in
   Godot: server sync (HTTP, retries, quick messages, offline queue), save/load, settings, telemetry, platform services,
   physics/movement (in-room walking, later), pathfinding, procedural meshes and other heavy computation with no GAS
   dependency. UI that never reads GAS values may be either. Never put combat math or RNG in C#, and never re-implement

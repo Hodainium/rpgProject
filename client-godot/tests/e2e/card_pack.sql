@@ -12,5 +12,4 @@ select w.dust = coalesce((select sum(delta) from wallet_ledger where currency = 
 select (select count(*) from card_holdings) = (select count(*) from card_ledger where delta = 1)
 select (select count(*) from card_holdings) + (select count(*) from wallet_ledger where reason = 'duplicate') = 5
 select count(*) = 0 from card_holdings h join cards c using (card_id) where c.core
-select count(*) = 1 from outbox where type = 'PackOpened'
-select count(*) = 1 from outbox where type = 'PackPurchased'
+select count(*) = 0 from outbox where destination <> 'rabbit' or type <> 'VerifyStepJob'

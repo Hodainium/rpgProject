@@ -2,7 +2,7 @@
 # (the catalog and the Descent pack seeded from infra/economy) starts a run for two core characters and fixes the item pool on
 # the run; the game plays it with that pool, and the real worker replays every step with the SAME pool from Postgres (so a
 # card-enabled run through the real verifier, the one thing the unit tests could not show). The win pays gems, the player buys
-# a pack with them (spec pack-shop) and opens it, and gems, dust, cards, the pack inventory, ledgers and the outbox events all agree.
+# a pack with them (spec pack-shop) and opens it, and gems, dust, cards, the pack inventory, and the ledgers all agree.
 #! worker
 #! content real
 #! cards
@@ -22,4 +22,3 @@ packs
 packs open descent-pack
 cards
 server wallet
-e2e redpanda-check 90

@@ -7,6 +7,11 @@ Design intent: `specs/design/game-design.md` section 6 (tool list). Builds on `s
 generator, run layer). Server boundary: `specs/server-authority.md` section 0 (dev tools are **client-only**; cheats are
 refused on server runs, while play commands play a server run the way the screens do).
 
+> **Superseded in part by `specs/drop-kafka.md` (2026-11-29):** Redpanda, `Confluent.Kafka` and the domain events this spec
+> lists are gone. The outbox carries only RabbitMQ verification jobs (`VerifyStepJob`), the tables are the record (a rollback
+> is a `run_rollbacks` row, a void sets `wallet_ledger.voided_at` / `void_reason`), and acceptance scenario 3 is "RabbitMQ down":
+> the e2e faults `redpanda-stop` / `-start` / `-check` became `rabbit-stop` / `rabbit-start`.
+
 ## 1. Purpose & enterprise mapping
 Make content iteration fast, **only for mechanics that already exist**: build a room and play it in seconds, jump to
 any run state, see what a seed generates without playing it, and catch broken content the moment it's saved.

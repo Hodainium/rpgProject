@@ -8,6 +8,10 @@ action log, claimed snapshots and battle sessions), `specs/battle-verify.md` (th
 `specs/settlement-outbox.md` (the outbox, boss settlement, `wallet_ledger`) and `specs/economy-challenges.md` (marks per
 cycle). Roadmap entry: "4a. `run-verify`". Design intent: `specs/roadmap.md` "Run authority model".
 
+> **Superseded in part by `specs/drop-kafka.md` (2026-11-29):** Redpanda, `Confluent.Kafka` and the domain events this spec
+> lists are gone. The outbox carries only RabbitMQ verification jobs (`VerifyStepJob`), the tables are the record (a rollback
+> is a `run_rollbacks` row, a void sets `wallet_ledger.voided_at` / `void_reason`), and acceptance scenario 3 is "RabbitMQ down".
+
 ## 1. Purpose & enterprise mapping
 
 **Purpose.** Slice 3 verifies each *battle*. Nothing yet verifies the rest of a run: entering rooms, picks, purchases,
@@ -278,7 +282,7 @@ keeps the release exactly once. `wallets.gems = SUM(delta) WHERE status = 'relea
   needs no verification to end, but its steps are still verified (a death gets an ordinary `segment` step, never an `end` step) (an honest death earns nothing; a rejected one rolls
   back the unsettled tail like any other). The client polls `GET /runs/{id}` every 2 s as today.
 - **Ack carries progress.** `RunActionAck(LastSeq, Epoch, VerifiedSeq)`; the client shows nothing for it now, but the
-  console's `server check` and the e2e scenarios read it. SignalR replaces polling in slice 7.
+  console's `server check` and the e2e scenarios read it. Clients keep polling (SignalR dropped, user 2026-11-28).
 
 ### 2.7 Floor read model
 

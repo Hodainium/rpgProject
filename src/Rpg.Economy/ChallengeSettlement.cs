@@ -1,7 +1,6 @@
 using Npgsql;
 using Rpg.Contracts.Battle;
 using Rpg.Contracts.Economy;
-using Rpg.Contracts.Events;
 
 namespace Rpg.Economy;
 
@@ -186,9 +185,6 @@ public static class ChallengeSettlement
 
         if (pending)
         {
-            await EconomyEvents.WriteAsync(connection, transaction, context.PlayerId, context.RunId, context.Ruleset,
-                EventTypes.RewardPending, EventTopics.Economy, context.PlayerId.ToString("D"), now,
-                new RewardPendingPayload(context.BattleId, character, rule.ChallengeId, cycleKey, rule.Amount, rule.Version), ct);
             return new Grant(character, rule.ChallengeId, rule.Amount, 0, rule.Version);
         }
 
@@ -207,11 +203,6 @@ public static class ChallengeSettlement
             balance = Convert.ToInt64(await wallet.ExecuteScalarAsync(ct));
         }
 
-        var bossId = ChallengeIds.IsBossChallenge(rule.ChallengeId) ? rule.ChallengeId[ChallengeIds.BossPrefix.Length..] : null;
-        await EconomyEvents.WriteAsync(connection, transaction, context.PlayerId, context.RunId, context.Ruleset,
-            EventTypes.RewardGranted, EventTopics.Economy, context.PlayerId.ToString("D"), now,
-            new RewardGrantedPayload("completion_mark", context.BattleId, character, bossId, rule.Currency, rule.Amount, balance,
-                rule.Version, rule.ChallengeId, cycleKey), ct);
         return new Grant(character, rule.ChallengeId, rule.Amount, balance, rule.Version);
     }
 }

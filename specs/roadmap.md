@@ -29,7 +29,8 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 | 4d. `economy-challenges` | ✅ Done (a reward per challenge id paid once per cycle, no tiers (a score band is independent stars), weekly ISO-week cycles from battle time, event expiry, manual resets for everyone or one player, a Development clock offset, data-driven challenge conditions and stars in Godot content; 377 .NET, 558 Godot, e2e `reward_challenge`, `reward_stars`, `reward_clock_offset`, `reward_reset`) | 2026-11-06 |
 | 4c. `economy-rewards` | ✅ Done (commit f501e4e; spec `specs/economy-rewards.md`): per-boss reward rules in a server-owned table, the economy boundary (Godot run inventory vs account economy), admin endpoint and console command, and trace continuity through the outbox | |
 | 4a. `run-verify` | ✅ Done (spec synced; steps cut at the claimed snapshots with a genesis anchor the server builds at run start, a worker pool replaying each step in headless Godot with a battle simulated once, the fan-in aggregator (verified prefix, links, floors, win, rollback with epoch, `MaxRollbacks`), the stairs gate 1107 and epoch gate 1108, pending gems claimed at release, the floor read model, run hash `run-v2` covering everything that decides play; the per-battle worker is removed; 416 .NET, 582 Godot, the e2e scenarios and the Linux golden check pass; open: routing by ruleset (9), retention (7b)) | 2026-11-08 |
-| 4e. `player-inbox` | 📝 Spec written 2026-11-21 (`specs/player-inbox.md`; a server inbox: the verifier writes a reward message in the paying transaction, support and developers send messages and gems through an admin endpoint (the web dashboard later), notices on the main menu Isaac-style; a finished run is verified before the menu, uploaded when back online; Go offline on every server wait; questions Q1-Q7 open; built just before 4b, not now (user, 2026-11-21)) | 2026-11-21 |
+| 4e. `player-inbox` | 📝 Spec written 2026-11-21 (`specs/player-inbox.md`; a server inbox: the verifier writes a reward message in the paying transaction, support and developers send messages and gems through an admin endpoint (the web dashboard later), notices on the main menu Isaac-style; a finished run is verified before the menu, uploaded when back online; Go offline on every server wait; questions Q1-Q7 open; built just before 4b, not now (user, 2026-11-21); **next after 5j3** (user, 2026-11-28), then 4f `player-auth`) | 2026-11-21 |
+| 4g. `drop-kafka` | 🔨 Built 2026-11-29 on `feat/drop-kafka`, awaiting review (`specs/drop-kafka.md`; Redpanda, `Confluent.Kafka` and the 18 domain events removed, the outbox carries only verification jobs, `run_rollbacks` and the void columns hold what only the events held, migration 0014 backfills them; acceptance scenario 3 is now "RabbitMQ down", .NET `RabbitDown_JobsDrainInOrderWhenItReturns` and e2e `outbox_rabbit_down`) | |
 | 4b. `game-analytics` | ⬜ Not started | |
 | 5. `card-collection` | ✅ Done (spec synced; the account's cards on the server: catalog, packs with Epic / Legendary / Mythic pity and a Rare guarantee, dust and craft, the run lock, the run's item pool as a verified input, `POST /runs/{id}/abandon`; Godot: the pool in the run hash and steps, card tags on all 160 demo cards, core-set proposal, console commands, run-end gate; no Vault pool; 535 .NET, 626 Godot, 5 card e2e scenarios; not built: the Grafana row; the screens are 5b, the numbers 5c) | 2026-11-09 |
 | 5a. `vfx-framework` | ✅ Done, accepted by the user 2026-11-15 (`specs/vfx-framework.md`; data-driven FX in 2D, 3D and hybrid, the GodotGAS cue bridge, the hybrid stage, a shader library, a proof set of 12 effects, dev tools, the gallery; built on by 5a2 `vfx-content-pass` and 5a3 `vfx-stencil`) | 2026-11-15 |
@@ -52,10 +53,9 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 | 5i. `level-cap` | 🔨 Built 2026-11-24, merged 2026-11-25 (PR #91), measured (spec section 8: smart 21.33% → 49.83%, winners end at level 30), awaiting playtest; open: Auto's heal and buff choice (spec Q1) (spec `specs/level-cap.md`, written 2026-11-22; cap 50, a typical run ends near 30, XP curve and income set by measurement, tapering growth bands, ten new level rows per class from 12 to 50 with passives, enemy levels by depth) | 2026-11-24 |
 | 5i2. `auto-support` | ✅ Done (built 2026-11-25/26, spec synced, merged 2026-11-26, PR #92; gate 296 of 600 (49.33%) against main's 291 on the same run, noise: the Cleric and Bard kits are used (Mass Heal, Benediction, Grand Anthem), the win rate did not move; open: the last resort against a drain mirror, seed 137548 reaches the 500-turn cap on the Reflection because every Ranger move feeds a drain, so it Blocks (an older skill-points gap, its own fix)) (`specs/auto-support.md`; closes level-cap Q1: Auto picks the heal that restores the most missing HP with a 125% SP-efficiency step (a cleansing heal skips it while an ally is afflicted), heals when two allies are under 70%, casts a party buff two allies lack when affordable; `RestoreReader` + `restore_of` on the two heal ExecCalcs; measured on 100 seeds, 600 at the end; before 5j, so the Lifebinder is measured with a working Auto) | 2026-11-25 |
 | 5j. `second-pack` | 🔨 Built 2026-11-27 on `feat/second-pack`, spec synced the same day, awaiting the user's playtest and PR; gate 346 of 600 (57.67%) against main's 296; open: one drain stalemate (seed 211944, see 5j3) (spec written 2026-11-22, roster changed 2026-11-26; `specs/second-pack.md`; the Blood Moon pack, 58 cards (30 more items in three batches of 10, all approved): the Vampire Vlad (lifesteal, HP costs), the Bloodbinder (HP-cost healer, party lifesteal, Blood Pool meter), the Vampire Hunter (crits: Focus, Silvered), the Werewolf (break and follow-ups, Wolf Form with an alternate look, permanent at level 40), the Bloodletter (DoT and support, Bleeds heal the party); 53 items, none for a single character; hooks B1-B7 (B6 bleed on hit, B7 a lifesteal stat), presentation hook P1 (state looks); all five looks and the Werewolf's transform approved (PRs #95 and the roster PR); next: `/implement second-pack`) | 2026-11-26 |
-| 5j2. `descent-lifebinder` | 🔨 Built 2026-11-28 on `feat/descent-lifebinder`, awaiting the user's playtest (D1-D5: the meter is the ult bar, Verdant Heart +30% `energy_regen`, the shapes renamed, the Crown on `bloom_meter`, the new kernel hook row aims; gate 52 of 100, Lifebinder parties 18 of 23; after the final review's Auto fixes 344 of 600; open tunable: Auto's urgent-heal threshold `HEAL_URGENT_BELOW` 35%
-(40 or 45 after the playtest); open, for future content: Auto
-and a targeted ally move with an aimed hit, and self or party ults with an aimed hit, spec 2b); spec written 2026-11-26 (`specs/descent-lifebinder.md`; after 5j: the Lifebinder moves to the Descent Pack unchanged, with its three items and its approved look, Descent 79 → 83 cards; needs 5j's B2-B4) | 2026-11-26 |
+| 5j2. `descent-lifebinder` | 🔨 Built 2026-11-28, merged the same day (PR #99), awaiting the user's playtest (D1-D5: the meter is the ult bar, Verdant Heart +30% `energy_regen`, the shapes renamed, the Crown on `bloom_meter`, the new kernel hook row aims; gate 52 of 100, Lifebinder parties 18 of 23; after the final review's Auto fixes 344 of 600; open tunable: Auto's urgent-heal threshold `HEAL_URGENT_BELOW` 35% (40 or 45 after the playtest); open, for future content: Auto and a targeted ally move with an aimed hit, and self or party ults with an aimed hit, spec 2b); spec written 2026-11-26 (`specs/descent-lifebinder.md`; after 5j: the Lifebinder moves to the Descent Pack unchanged, with its three items and its approved look, Descent 79 → 83 cards; needs 5j's B2-B4) | 2026-11-26 |
 | 5j3. `overtime-all` | ⬜ Not started (user, 2026-11-27: every enemy gets an overtime clock, not only bosses and the Reflection, so no battle can stall to the 500-turn cap; closes the drain stalemates: seed 137548 (auto-support) and seed 211944 (second-pack: a lone Pyromancer against the Bound Demon's Fire drain, Auto Blocks to the cap); small, not urgent: about 1 seed in 600, a verified loss) | 2026-11-27 |
+| 4f. `player-auth` | ⬜ Not started (user, 2026-11-28: real player accounts, email and password like Honkai and Google sign-in, in place of the Development-only dev token; after 4e `player-inbox`; spec to write) | 2026-11-28 |
 | 5c. `card-balance` | ⬜ Not started (after 5g-5j) | |
 | 5d. `event-pass` + `unique-events` | ✅ Done, both parts playtested (`event-pass` merged #83, signed off and spec synced 2026-11-22; `unique-events` merged #84, playtested 2026-11-22: a query event once per run, the normal-room fallback, drained pools give food; event rooms ~15 per run; gate measured, not tuned, `event-pass` section 8) | 2026-11-22 |
 | 5d2. `hash-id-lists` | ✅ Done, playtested 2026-11-22 (PR #86, `feat/hash-id-lists` (`specs/hash-id-lists.md`; run hash `run-v3`: the snapshot encoded one to one (`RunCanonical`, `RunHash`), so merged or split ids hash differently; H12: steps and resumes start from the verifier's own checkpoint state (`run_actions.verified_snapshot`, migration 0013); Godot 1226, .NET 625, e2e `snapshot_ids_forged`) | 2026-11-22 |
@@ -69,6 +69,20 @@ and a targeted ally move with an aimed hit, and self or party ults with an aimed
 Statuses: ⬜ Not started · ⏭️ Next · 📝 Spec written · 🔨 Implementing · ✅ Done (acceptance scenarios pass).
 **Claude keeps this table current:** update it whenever `/spec`, `/implement` or `/sync-spec` moves a slice, and
 include the change in that slice's commit.
+
+## Open issues
+Small known problems outside any slice, parked until there is a reason to fix them (none affects play, rewards or
+verification). Fix one when its code is next touched, or batch them in a `fix/` branch; remove the line when it is fixed.
+- **`tools/e2e.sh` with no arguments always fails** (found 2026-11-29, drop-kafka review): the run-alone guard counts
+  `outbox_rabbit_down` (it stops the shared RabbitMQ) as a problem whenever more than one scenario is picked, so the default
+  "every scenario" run exits 1 before starting. Naming the scenarios works. Fix: run the parallel batch, then the run-alone
+  scenarios one at a time.
+- **The e2e harness writes its answer file non-atomically** (found 2026-11-29): `printf '%s' "$answer" > "$control/done"`
+  creates the file before writing it, so `e2e.gd` can read an empty answer and fail a fault step (seen once in about 60
+  scenario runs, `verify_fabricated_conditions`). Fix: write `done.tmp`, then `mv` it to `done`.
+- **`RunAggregator`'s `kind` argument is unused** (found 2026-11-29): `EndRunAsync` and `RollBackCoreAsync` take `kind`
+  ("Step" / "Genesis") and nothing reads it; `run_rollbacks.rejected_step_no = -1` is what marks a failed start. Fix: drop
+  the parameter, or store it in `run_rollbacks` if a reader needs it.
 
 ## Changing the roadmap
 The roadmap is a living plan. Slices can be reordered, split, merged, added or dropped whenever the user decides.
@@ -239,7 +253,18 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   understating the Cleric and the Bard and 5j's Lifebinder is measured with a working Auto.
 - 2026-11-26: 5i2 `auto-support` done (PR #92). Open: the drain-mirror turn limit (seed 137548). Next: 5j `second-pack`.
 - 2026-11-27: 5j `second-pack` built (gate 346 of 600). 5j3 `overtime-all` added (user): an overtime clock on every enemy, a later
+- 2026-11-28: 5j2 `descent-lifebinder` merged (PR #99, gate 344 of 600). Order after it (user): 5j3 `overtime-all`, then 4e
+  `player-inbox` (spec written 2026-11-21), then the new 4f `player-auth` (email and password, Google sign-in).
   slice for the drain stalemates (seeds 137548 and 211944).
+- 2026-11-28: SignalR dropped (user): clients and the slice 7 dashboard poll; the Redis backplane is gone from the Redis plan.
+  Kafka's consumers placed in 4b (projections, counters, leaderboards, the dashboard's recent events, schema registry, lag,
+  a decision record); the inbox (4e) stays plain Postgres.
+- 2026-11-29: Kafka dropped (user; spec `drop-kafka` written and built as slice 4g; why: `specs/design/kafka-decision.md`):
+  Redpanda and the 18 domain events go, the tables are the record, the outbox carries only verification jobs. 7b gains the
+  rule that no history is purged before 4b's aggregates or an archive cover it. The 4b, Redis-plan, 6, 7 and 4e texts that
+  still name Redpanda are updated by the drop-kafka PR.
+- 2026-11-29: an "Open issues" section for small known problems outside any slice (user: park them, they are small and
+  affect nothing); the first three come from the drop-kafka review.
 
 
 ## Design tuning: any time, not just in breaks
@@ -303,7 +328,7 @@ later by a worker; the server's verdict is final. **Free** = client-only, never 
 | Animations, sounds, camera, Auto/Skip, menus, settings, inspecting items, the map view | Free | | |
 
 ### Redis plan
-Redis is never the source of correctness: every entry can be lost and rebuilt from Postgres or the event log.
+Redis is never the source of correctness: every entry can be lost and rebuilt from Postgres.
 
 | Use | Redis structure | Slice |
 |---|---|---|
@@ -314,10 +339,9 @@ Redis is never the source of correctness: every entry can be lost and rebuilt fr
 | **Verdict cache** for `GET …/result` polling | string, written after the settlement commit | 3 |
 | **Work-deduplication locks** (`lock:battle:{id}`, per-step locks) | `SET NX` with TTL; Postgres unique constraints still guarantee exactly-once | 3, 4a |
 | **Floor read model** (floor hash, room → encounter and offers, written when a floor's entry step is verified) | hash per run and floor | 4a |
-| **Live analytics counters** (items picked today, most played party this hour) | `HINCRBY` / sorted sets, fed from Redpanda; Postgres keeps the history | 4b |
-| **Leaderboards** (fastest clear, deepest floor per character; **verified runs only**) | sorted sets, fed from Redpanda, rebuildable from Postgres | 4b (shown in 7) |
+| **Live analytics counters** (items picked today, most played party this hour) | `HINCRBY` / sorted sets, fed by the writers or a poll of the tables; Postgres keeps the history | 4b |
+| **Leaderboards** (fastest clear, deepest floor per character; **verified runs only**) | sorted sets, rebuildable from Postgres | 4b (shown in 7) |
 | **Pack catalog cache** (pack types, odds, card lists) | string/hash, invalidated when a pack changes | 5 |
-| **SignalR backplane** (a verdict reaches whichever API instance holds the player's socket) | pub/sub; the demo runs two API replicas | 7 |
 
 ## Slices
 
@@ -505,7 +529,8 @@ Redis: **verdict cache** for result polling (written after the commit) and **wor
 ### 4. `settlement-outbox`
 Reward settlement + outbox row in one Postgres transaction, then ack; unique constraint makes redelivery a no-op.
 **Also in this slice (decided 2026-11-01): remove the `lock:battle:{id}` dedup lock that slice 3 added, or cut its TTL heavily.** A killed worker's lock outlives it for up to `LockTtl` (120 s), so its job waits about 2 minutes for a replacement worker (`specs/battle-verify.md` 8, item 2); correctness never depends on the lock, so it can go.
-Outbox relay → Redpanda. **Scenario 2** (killed before ack), **scenario 3** (Redpanda down).
+Outbox relay → Redpanda. **Scenario 2** (killed before ack), **scenario 3** (Redpanda down). (Since spec `drop-kafka` the
+outbox carries only RabbitMQ verification jobs and scenario 3 is "RabbitMQ down".)
 
 ### 4c. `economy-rewards`
 **Purpose:** per-boss gem rewards from a server-owned, versioned `reward_rules` table, an admin endpoint and a console
@@ -544,20 +569,35 @@ by the verifier worker in the transaction that pays them), messages and gems fro
 the web dashboard later); the game shows unread messages on the main menu one at a time, Isaac-style, and marks them read on the
 server. With it: a finished run, won or lost, is verified before the main menu when online; offline or after Go offline it is kept in
 the save and uploaded when the game is back online; every wait on the server offers Go offline. **Built just before 4b**, after the
-5-series slices now in progress (user, 2026-11-21).
+5-series slices now in progress (user, 2026-11-21). **Next after 5j3 `overtime-all`** (user, 2026-11-28), then 4f.
+
+### 4f. `player-auth`
+Added 2026-11-28 at the user's request. Real player accounts instead of the Development-only dev token: email and password
+(sign-up, verification, login, reset; like Honkai) and Google sign-in (OpenID Connect with PKCE through the system browser);
+the server keeps issuing the bearer tokens the game already uses, so runs, cards and the account session are unchanged; a
+login screen before the main menu. Spec to write (`/spec player-auth`); built after 4e `player-inbox`.
 
 ### 4b. `game-analytics`
 **Purpose:** understand how the game is played (`specs/design/game-design.md` section 10): general player
-behaviour, not per-player pricing. Run and battle events (run started and ended, room entered, item picked up, event
-decision, field use, battle started and its moves and result) published through the slice 4 outbox to Redpanda; a
-consumer projects them into Postgres analytics tables (idempotent by event id, rebuildable from the topic); a read API
+behaviour, not per-player pricing. The facts are already in Postgres (runs and their actions: room entered, item picked
+up, event decision, field use; battle sessions with their moves and result; the ledgers): views and aggregates over those
+tables (spec `drop-kafka`: no event log), filterable to verified runs; a read API
 for aggregates: most played characters and parties, most used moves, most picked-up items and who holds them, event
 decisions, how far runs get, encounter wins and losses, each filterable to verified runs. Pack and dust
 figures join in slice 5. No item, character or move ids as Prometheus labels.
-Redis: **live analytics counters** (`HINCRBY` / sorted sets fed from Redpanda, for the live tiles; Postgres keeps the
-history) and **leaderboards** (sorted sets, fastest clear and deepest floor per character, **verified runs only**,
-rebuildable from Postgres). A Redpanda consumer for **anomaly flags** (too-perfect play, abandon rate, inhuman action
-speed) feeds a delayed review queue, not instant bans.
+Redis: **live analytics counters** (`HINCRBY` / sorted sets, for the live tiles; Postgres keeps the history) and
+**leaderboards** (sorted sets, fastest clear and deepest floor per character, **verified runs only**, rebuildable from
+Postgres). **Anomaly flags** (too-perfect play, abandon rate, inhuman action speed) computed over the tables feed a delayed
+review queue, not instant bans.
+**Kafka's role here: dropped (user, 2026-11-29, spec `drop-kafka`; why and when it would come back:
+`specs/design/kafka-decision.md`).** The plan of 2026-11-28, kept for the record: Redpanda earns its place only with several independent readers of the same
+facts, so this slice gives it real consumers: the analytics projections (Postgres tables, idempotent by event id, rebuildable
+by resetting the consumer to offset 0), the Redis live counters and leaderboards, and the recent-events table slice 7's
+dashboard polls. With them: events partitioned by player id (per-player order), an idempotent consumer table
+(`processed_events`), a dead-letter topic for poison events, consumer lag in Grafana, and Redpanda's schema registry with a
+compatibility check in CI. A short decision record (`specs/design/`) says why Kafka here and when Postgres alone would be
+enough (one reader, small volume, lookups such as the inbox and broadcasts stay in Postgres). Optional comparison: CDC
+(Debezium on the write-ahead log) against the polling outbox relay.
 **Open question (spec time):** analytics tables in the main Postgres, a separate analytics database or schema, or a
 column store (ClickHouse)? A separate store isolates analytics queries from gameplay writes and is the textbook reason
 for streaming through Kafka; the main Postgres is simpler for a demo. A separate database or schema on the same
@@ -791,26 +831,30 @@ where the shipped RTP pack comes from: RPG Maker's RTP is licensed for games mad
 audio packs (CC0), OpenGameArt filtered to CC0, the Sonniss GDC bundles (royalty-free; check redistribution in a public repo).
 
 ### 6. `observability`
-End-to-end traces HTTP → RabbitMQ → worker → outbox → Redpanda. Metrics: verify latency, queue age,
+End-to-end traces HTTP → outbox → RabbitMQ → worker → Postgres (no Redpanda since spec `drop-kafka`). Metrics: verify latency, queue age,
 `error_code="2002"` rejections, outbox lag, battles started and verified per minute. Grafana dashboards provisioned
 as code, including **battles per minute against server load** (CPU, memory, latency, queue age) on one panel.
 
 ### 7. `live-dashboard`
-SignalR hub pushing verdicts to client and browser. React/TS `web-dashboard` live feed: battles, packs opened, anti-cheat alerts.
+React/TS `web-dashboard` that **polls** the API (no push channel: SignalR dropped, user 2026-11-28; the game already polls
+its verdicts): a live feed of battles, packs opened and rollbacks, read from the tables (`battle_sessions`, `pack_openings`,
+`run_rollbacks`; spec `drop-kafka`).
 **Live monitoring** (players online, players in a battle, runs in progress, service health) and **player analytics
 pages** over the `game-analytics` read API: characters and parties, moves, items picked up, event decisions, runs,
 encounters, packs and dust flows, leaderboards.
-Redis **SignalR backplane** (pub/sub) so a verdict reaches whichever API instance holds the socket; the compose demo
-runs two API replicas behind a load balancer.
+The compose demo runs two API replicas behind a load balancer: any replica serves the dashboard, since it reads shared
+state (Postgres, Redis), never a socket it holds.
 
 ### 7b. `data-retention`
 Added 2026-11-08, before load testing so slice 8 measures table growth. Nothing is ever purged today: published `outbox`
 rows, `run_steps`, the voided archives (`run_actions_voided`, `battle_sessions_voided`), settled `battle_sessions` and
 `run_actions` of finished runs, and the ledger all grow without bound. For each table a decision (spec first): the outbox
-is purged once published and past Redpanda's own retention; the voided archives are evidence (the `AntiCheatAlert` trail)
-and are kept N days, then moved to cold storage or dropped; `run_steps` and the claimed logs of verified, finished runs
+(verification jobs only since drop-kafka) is purged once published; the voided archives and `run_rollbacks` are evidence
+(the rollback trail) and are kept N days, then moved to cold storage or dropped; `run_steps` and the claimed logs of verified, finished runs
 can be dropped after the analytics projection (4b) has read them; the wallet ledger and completion marks are never purged
-(they are the account's record). A retention job (a BackgroundService with a lease, batches, metrics) and a test per
+(they are the account's record). **Rule (user, 2026-11-29): no history is purged before 4b's aggregates or an
+archive cover it.** The tables are the only record of what happened (drop-kafka removed the event copies), so the
+retention job deletes a row only once analytics has read it or an archive holds it. A retention job (a BackgroundService with a lease, batches, metrics) and a test per
 table, including that a purge never touches a row a verifier or the relay can still read.
 
 ### 8. `load-and-chaos`

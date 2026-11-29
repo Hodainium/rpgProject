@@ -112,13 +112,10 @@ public class StepProcessorTests(Stack stack)
         Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM run_actions_voided WHERE run_id = $1", run.RunId));
         Assert.Equal("Voided", await Status(worker, run, 1));
         Assert.Equal("Verified", await Status(worker, run, 0));   // the anchor itself stays
-        var types = await worker.OutboxTypesAsync("redpanda");
-        Assert.Contains("RunRolledBack", types);
-        Assert.Contains("AntiCheatAlert", types);
-        var rolled = (await worker.OutboxPayloadsAsync("RunRolledBack")).Single();
-        using var document = JsonDocument.Parse(rolled);
-        Assert.True(document.RootElement.GetProperty("payload").GetProperty("terminal").GetBoolean());
-        Assert.Equal("GenesisMismatch", document.RootElement.GetProperty("payload").GetProperty("reason").GetString());
+        // Spec drop-kafka 3.3: the rollback's record (epoch it started, back to, the step, why, what it voided, terminal).
+        Assert.Equal(["1|0|-1|GenesisMismatch|3|0|true"], await worker.StringsAsync(
+            "SELECT epoch || '|' || rollback_to_seq || '|' || rejected_step_no || '|' || reason || '|' || voided_actions || '|' || voided_battles || '|' || terminal FROM run_rollbacks WHERE run_id = $1",
+            run.RunId));
         Assert.Equal(1, worker.Metrics.Count("rpg.run_rollbacks", "terminal=True"));
     }
 
@@ -240,8 +237,8 @@ public class StepProcessorTests(Stack stack)
 
         Assert.Equal(5, (await worker.RunStateAsync(run)).VerifiedSeq);
         Assert.NotNull(await worker.ScalarAsync<DateTime?>("SELECT verified_at FROM run_floors WHERE run_id = $1 AND floor = 0", run.RunId));
-        var payload = JsonDocument.Parse((await worker.OutboxPayloadsAsync("FloorVerified")).Single()).RootElement.GetProperty("payload");
-        Assert.Equal((0, 5), (payload.GetProperty("floor").GetInt32(), payload.GetProperty("endSeq").GetInt32()));
+        Assert.Equal(["0|5"], await worker.StringsAsync(
+            "SELECT floor || '|' || end_seq FROM run_floors WHERE run_id = $1 AND verified_at IS NOT NULL", run.RunId));
         Assert.True(worker.Metrics.Count("rpg.fanin", "result=waiting") >= 1);   // the later step waited for the earlier one
     }
 
@@ -303,9 +300,7 @@ public class StepProcessorTests(Stack stack)
 
         var state = await worker.RunStateAsync(run);
         Assert.Equal(("Active", 1, 1, 1), (state.Status, state.Epoch, state.VerifiedSeq, state.LastSeq));
-        var payload = JsonDocument.Parse((await worker.OutboxPayloadsAsync("RunRolledBack")).Single()).RootElement.GetProperty("payload");
-        Assert.Equal("LinkBroken", payload.GetProperty("reason").GetString());
-        Assert.False(payload.GetProperty("terminal").GetBoolean());
+        Assert.Equal(["LinkBroken|false"], await worker.StringsAsync("SELECT reason || '|' || terminal FROM run_rollbacks WHERE run_id = $1", run.RunId));
     }
 
     /// <summary>
@@ -361,17 +356,21 @@ public class StepProcessorTests(Stack stack)
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM battle_sessions WHERE run_id = $1", run.RunId));
         Assert.Equal(1L, await worker.ScalarAsync<long>(
             "SELECT count(*) FROM battle_sessions_voided WHERE run_id = $1 AND status = 'Submitted'", run.RunId));   // archived, never decided
-        var rolledBack = JsonDocument.Parse((await worker.OutboxPayloadsAsync("RunRolledBack")).Single()).RootElement.GetProperty("payload");
-        Assert.Equal("ConditionsMismatch", rolledBack.GetProperty("reason").GetString());
-        Assert.False(rolledBack.GetProperty("terminal").GetBoolean());
-        Assert.Single(await worker.OutboxPayloadsAsync("AntiCheatAlert"));
-        Assert.Empty(await worker.OutboxPayloadsAsync("BattleVerified"));
-        Assert.Empty(await worker.OutboxPayloadsAsync("RewardPending"));
+        // Spec drop-kafka 3.3: one row with what RunRolledBack carried; its counts are the archives'.
+        var voidedActions = await worker.ScalarAsync<long>("SELECT count(*) FROM run_actions_voided WHERE run_id = $1 AND epoch = 0", run.RunId);
+        // ... and the action the mismatch was found at (what AntiCheatAlert carried).
+        Assert.Equal([$"1|1|1|ConditionsMismatch|{voidedActions}|1|false|3"], await worker.StringsAsync(
+            "SELECT epoch || '|' || rollback_to_seq || '|' || rejected_step_no || '|' || reason || '|' || voided_actions || '|' || voided_battles || '|' || terminal || '|' || mismatch_seq FROM run_rollbacks WHERE run_id = $1",
+            run.RunId));
         Assert.Equal(1, worker.Metrics.Count("rpg.step_mismatches", "reason=ConditionsMismatch"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.anticheat_events"));
+
+        await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);   // the same decision delivered again: no second record
+        Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM run_rollbacks WHERE run_id = $1", run.RunId));
     }
 
     [Fact]
-    public async Task TheAggregatorsEvents_AreWrittenInTheStepVerdictsTransaction_AllOrNothing()
+    public async Task TheAggregatorsDecision_IsWrittenInTheStepVerdictsTransaction_AllOrNothing()
     {
         await using var worker = await CreateAsync(stack);
         var run = await VerifiedStartAsync(worker);
@@ -382,9 +381,9 @@ public class StepProcessorTests(Stack stack)
         // The last row the decision writes fails: nothing the transaction did may remain (F18, scenario 3's other half).
         await worker.ExecuteAsync(
             """
-            CREATE FUNCTION fail_alert() RETURNS trigger LANGUAGE plpgsql AS
-            $$ BEGIN IF NEW.type = 'AntiCheatAlert' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$;
-            CREATE TRIGGER fail_alert BEFORE INSERT ON outbox FOR EACH ROW EXECUTE FUNCTION fail_alert();
+            CREATE FUNCTION fail_rollback() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN RAISE EXCEPTION 'injected'; END $$;
+            CREATE TRIGGER fail_rollback BEFORE INSERT ON run_rollbacks FOR EACH ROW EXECUTE FUNCTION fail_rollback();
             """);
 
         await Assert.ThrowsAnyAsync<Exception>(() => worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct));
@@ -392,18 +391,15 @@ public class StepProcessorTests(Stack stack)
         var state = await worker.RunStateAsync(run);
         Assert.Equal((0, 1), (state.Epoch, state.VerifiedSeq));   // no rollback
         Assert.Equal("Pending", await worker.ScalarAsync<string>("SELECT status FROM run_steps WHERE run_id = $1 AND step_no = 1", run.RunId));
-        Assert.Empty(await worker.OutboxPayloadsAsync("RunRolledBack"));
+        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM run_rollbacks WHERE run_id = $1", run.RunId));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM run_actions_voided WHERE run_id = $1", run.RunId));
 
-        // Without the fault, the verdict, the rollback and both events land together, unpublished (only the relay publishes).
-        await worker.ExecuteAsync("DROP TRIGGER fail_alert ON outbox");
+        // Without the fault, the verdict, the rollback and its record land together.
+        await worker.ExecuteAsync("DROP TRIGGER fail_rollback ON run_rollbacks");
         await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);
 
         Assert.Equal(1, (await worker.RunStateAsync(run)).Epoch);
-        Assert.Single(await worker.OutboxPayloadsAsync("RunRolledBack"));
-        Assert.Single(await worker.OutboxPayloadsAsync("AntiCheatAlert"));
-        Assert.Equal(0L, await worker.ScalarAsync<long>(
-            "SELECT count(*) FROM outbox WHERE type IN ('RunRolledBack','AntiCheatAlert') AND published_at IS NOT NULL"));
+        Assert.Equal(["StateHashMismatch|false"], await worker.StringsAsync("SELECT reason || '|' || terminal FROM run_rollbacks WHERE run_id = $1", run.RunId));
     }
 
     [Fact]
@@ -441,9 +437,6 @@ public class StepProcessorTests(Stack stack)
         Assert.Equal("warrior", await worker.ScalarAsync<string>("SELECT character_id FROM wallet_ledger WHERE ref_battle_id = $1", battleId));
         Assert.Equal(0, await WalletAsync(worker, run));   // the wallet is untouched
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks WHERE battle_id = $1", battleId));   // a pending row holds no mark
-        Assert.Contains("RewardPending", await worker.OutboxTypesAsync("redpanda"));
-        Assert.DoesNotContain("RewardGranted", await worker.OutboxTypesAsync("redpanda"));
-        Assert.Contains("BattleVerified", await worker.OutboxTypesAsync("redpanda"));
 
         await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);   // the prefix now reaches the battle
 
@@ -451,7 +444,6 @@ public class StepProcessorTests(Stack stack)
         Assert.Equal("released", await worker.ScalarAsync<string>("SELECT status FROM wallet_ledger WHERE ref_battle_id = $1", battleId));
         Assert.Equal(10, await WalletAsync(worker, run));
         Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks WHERE battle_id = $1", battleId));   // claimed with the payment
-        Assert.Contains("RewardGranted", await worker.OutboxTypesAsync("redpanda"));
         Assert.Equal(await WalletAsync(worker, run),
             await worker.ScalarAsync<long>("SELECT COALESCE(sum(delta), 0) FROM wallet_ledger WHERE status = 'released' AND player_id = $1", run.PlayerId));
     }
@@ -483,10 +475,10 @@ public class StepProcessorTests(Stack stack)
         Assert.Equal(4L, await worker.ScalarAsync<long>("SELECT count(*) FROM run_actions_voided WHERE run_id = $1 AND epoch = 0", run.RunId));
         Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM run_actions WHERE run_id = $1", run.RunId));
         Assert.Equal(["Verified", "Voided", "Voided"], await worker.StringsAsync("SELECT status FROM run_steps WHERE run_id = $1 ORDER BY step_no", run.RunId));
-        var types = await worker.OutboxTypesAsync("redpanda");
-        Assert.Contains("RewardVoided", types);
-        Assert.Contains("AntiCheatAlert", types);
-        Assert.DoesNotContain("RewardGranted", types);
+        // Spec drop-kafka 3.1: the void records its reason and time (RewardVoided carried them), the rollback its record.
+        Assert.Equal(["rollback|true"], await worker.StringsAsync(
+            "SELECT void_reason || '|' || (voided_at IS NOT NULL) FROM wallet_ledger WHERE ref_battle_id = $1", battleId));
+        Assert.Equal(["ActionRefused|false"], await worker.StringsAsync("SELECT reason || '|' || terminal FROM run_rollbacks WHERE run_id = $1", run.RunId));
         Assert.Equal(1, worker.Metrics.Count("rpg.step_mismatches", "reason=ActionRefused"));
     }
 
@@ -554,7 +546,7 @@ public class StepProcessorTests(Stack stack)
         Assert.Equal(["duplicate", "verified"], results.Select(r => r.Result).Order());
         Assert.Equal(10, await WalletAsync(worker, run));
         Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE player_id = $1", run.PlayerId));
-        Assert.Equal(1, (await worker.OutboxTypesAsync("redpanda")).Count(t => t == "RewardGranted"));
+        Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE status = 'released'"));
     }
 
     [Fact]
@@ -572,7 +564,7 @@ public class StepProcessorTests(Stack stack)
 
         Assert.Equal("duplicate", redelivered.Result);
         Assert.Equal(10, await WalletAsync(worker, run));
-        Assert.Equal(1, (await worker.OutboxTypesAsync("redpanda")).Count(t => t == "RewardGranted"));
+        Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE status = 'released'"));
     }
 
     [Fact]
@@ -726,7 +718,6 @@ public class StepProcessorTests(Stack stack)
         Assert.Equal(("Won", 0, 3), ((await worker.RunStateAsync(run)).Status, (await worker.RunStateAsync(run)).Epoch,
             (await worker.RunStateAsync(run)).VerifiedSeq));
         Assert.NotNull(await worker.ScalarAsync<DateTime?>("SELECT ended_at FROM runs WHERE run_id = $1", run.RunId));
-        Assert.Contains("RunVerified", await worker.OutboxTypesAsync("redpanda"));
         Assert.Equal(1, worker.Metrics.Count("rpg.run_verdicts", "result=won"));
     }
 
@@ -743,7 +734,6 @@ public class StepProcessorTests(Stack stack)
 
         var state = await worker.RunStateAsync(run);
         Assert.Equal(("Active", 1, 1, 1), (state.Status, state.Epoch, state.VerifiedSeq, state.LastSeq));
-        Assert.DoesNotContain("RunVerified", await worker.OutboxTypesAsync("redpanda"));
         Assert.Null(await worker.ScalarAsync<int?>("SELECT end_seq FROM runs WHERE run_id = $1", run.RunId));
     }
 
@@ -764,8 +754,7 @@ public class StepProcessorTests(Stack stack)
         var state = await worker.RunStateAsync(run);
         Assert.Equal("Rejected", state.Status);
         Assert.NotNull(await worker.ScalarAsync<DateTime?>("SELECT ended_at FROM runs WHERE run_id = $1", run.RunId));
-        var payload = JsonDocument.Parse((await worker.OutboxPayloadsAsync("RunRolledBack")).Single()).RootElement.GetProperty("payload");
-        Assert.True(payload.GetProperty("terminal").GetBoolean());
+        Assert.Equal("true", (await worker.StringsAsync("SELECT terminal::text FROM run_rollbacks WHERE run_id = $1", run.RunId)).Single());
         // F20 (the user, 2026-11-09): everything valid up to the invalidation pays, nothing after it ever does. The first battle
         // was inside the verified prefix, so its gems stay released; the battle of the rejected step pays nothing.
         Assert.Equal(10, await WalletAsync(worker, run));
@@ -798,7 +787,6 @@ public class StepProcessorTests(Stack stack)
 
         Assert.NotEqual("won", result.Result);   // nothing proved the victory: the end step is what does
         Assert.Equal("Verifying", (await worker.RunStateAsync(run)).Status);
-        Assert.DoesNotContain("RunVerified", await worker.OutboxTypesAsync("redpanda"));
     }
 
     [Fact]
@@ -865,7 +853,6 @@ public class StepProcessorTests(Stack stack)
         Assert.Equal(10, await WalletAsync(worker, run));   // the boss was inside the prefix: released, not left pending
         Assert.Equal("released", await worker.ScalarAsync<string>("SELECT status FROM wallet_ledger WHERE player_id = $1", run.PlayerId));
         Assert.Equal("kept", await worker.ScalarAsync<string>("SELECT digest->>'floorHash' FROM run_floors WHERE run_id = $1 AND floor = 0", run.RunId));
-        Assert.Contains("FloorVerified", await worker.OutboxTypesAsync("redpanda"));
     }
 
     /// <summary>A run of <paramref name="player"/> with a verified start, a segment step (1 to 2) left pending and a boss battle step (2 to 3) done: its gems wait.</summary>
@@ -897,10 +884,7 @@ public class StepProcessorTests(Stack stack)
         Assert.Equal(["released", "voided"], await worker.StringsAsync("SELECT status FROM wallet_ledger ORDER BY status"));
         Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
         Assert.StartsWith(second.RunId.ToString("D"), await worker.ScalarAsync<string>("SELECT battle_id FROM completion_marks"));
-        var types = await worker.OutboxTypesAsync("redpanda");
-        Assert.Equal(1, types.Count(t => t == "RewardGranted"));
-        var voided = JsonDocument.Parse((await worker.OutboxPayloadsAsync("RewardVoided")).Single()).RootElement.GetProperty("payload");
-        Assert.Equal("AlreadyPaid", voided.GetProperty("reason").GetString());
+        Assert.Equal(["already_marked"], await worker.StringsAsync("SELECT void_reason FROM wallet_ledger WHERE status = 'voided' AND voided_at IS NOT NULL"));
         Assert.Equal(10, await worker.ScalarAsync<long>("SELECT COALESCE(sum(gems), 0)::bigint FROM wallets WHERE player_id = $1", player));
     }
 
@@ -934,7 +918,7 @@ public class StepProcessorTests(Stack stack)
 
         Assert.Equal("malformed", decision.Result);
         Assert.Equal("Rejected", (await worker.RunStateAsync(run)).Status);
-        Assert.Contains("RunRolledBack", await worker.OutboxTypesAsync("redpanda"));
+        Assert.Equal(["MalformedRequest|true"], await worker.StringsAsync("SELECT reason || '|' || terminal FROM run_rollbacks WHERE run_id = $1", run.RunId));
     }
 
     // ---- helpers ----------------------------------------------------------------------------------------------------

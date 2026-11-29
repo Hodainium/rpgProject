@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using Rpg.Contracts.Cards;
-using Rpg.Contracts.Events;
 using static Rpg.Economy.Cards.CardSql;
 
 namespace Rpg.Economy.Cards;
@@ -86,8 +85,6 @@ public sealed partial class CardStore
 
         var response = new PackBuyResponse(pack.PackId, pack.Version, count, spent, gemsAfter, owned, version);
         await RecordRequestAsync(connection, transaction, playerId, key, "pack_buy", hash, response, now, ct);
-        await EventAsync(connection, transaction, playerId, EventTypes.PackPurchased, now,
-            new PackPurchasedPayload(playerId.ToString("D"), pack.PackId, pack.Version, count, spent), ct);
         await transaction.CommitAsync(ct);
         return CardResult<PackBuyResponse>.Ok(response);
     }
@@ -258,9 +255,6 @@ public sealed partial class CardStore
             """, ct, openingId, playerId, pack.PackId, pack.Version, catalogVersion, drawSeed, Json(Serialize(missedBefore)),
             Json(Serialize(response)), now.ToUniversalTime());
         await RecordRequestAsync(connection, transaction, playerId, key, "pack", hash, response, now, ct);
-        await EventAsync(connection, transaction, playerId, EventTypes.PackOpened, now,
-            new PackOpenedPayload(response.OpeningId, playerId.ToString("D"), pack.PackId, pack.Version, 0, cards,
-                dustTotal, newCards, response.DrawSeed, catalogVersion, cards.Count(c => c.Pity)), ct);
         await transaction.CommitAsync(ct);
         return CardResult<PackOpenResponse>.Ok(response);
     }
@@ -337,8 +331,6 @@ public sealed partial class CardStore
 
         var response = new DustResponse(cardId, rate.DustValue, rate.Version, dust, version);
         await RecordRequestAsync(connection, transaction, playerId, key, "dust", hash, response, now, ct);
-        await EventAsync(connection, transaction, playerId, EventTypes.CardDusted, now,
-            new CardDustedPayload(playerId.ToString("D"), cardId, card.Rarity, rate.DustValue, rate.Version), ct);
         await transaction.CommitAsync(ct);
         return CardResult<DustResponse>.Ok(response);
     }
@@ -404,8 +396,6 @@ public sealed partial class CardStore
 
         var response = new CraftResponse(cardId, rate.CraftCost, rate.Version, dustAfter, version);
         await RecordRequestAsync(connection, transaction, playerId, key, "craft", hash, response, now, ct);
-        await EventAsync(connection, transaction, playerId, EventTypes.CardCrafted, now,
-            new CardCraftedPayload(playerId.ToString("D"), cardId, card.Rarity, rate.CraftCost, rate.Version), ct);
         await transaction.CommitAsync(ct);
         return CardResult<CraftResponse>.Ok(response);
     }

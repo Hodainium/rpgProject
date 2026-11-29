@@ -44,7 +44,7 @@ public sealed class WorkerMetrics
         _runVerdicts = meter.CreateCounter<long>("rpg.run_verdicts", description: "Runs the verifier decided, by result (won | rejected).");
         _rollbacks = meter.CreateCounter<long>("rpg.run_rollbacks", description: "Runs rolled back or ended by the verifier, by reason and terminal.");
         _ledgerTransitions = meter.CreateCounter<long>("rpg.ledger_transitions", description: "Ledger rows moved to released or voided.");
-        _antiCheat = meter.CreateCounter<long>("rpg.anticheat_events", description: "Anti-cheat alerts written, by kind.");
+        _antiCheat = meter.CreateCounter<long>("rpg.anticheat_events", description: "Rollbacks the worker decided for a mismatch, by kind (the API counts the ones it decides at upload).");
         _stepDuration = meter.CreateHistogram<double>("rpg.step_duration", unit: "s",
             description: "Time of the Godot process of one step, by kind.",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.5, 1, 2, 5, 10, 20, 40, 90] });

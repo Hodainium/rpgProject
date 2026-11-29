@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Rpg.Contracts.Battle;
 using Rpg.Contracts.Economy;
-using Rpg.Contracts.Events;
 using Rpg.Contracts.Serialization;
 
 namespace Rpg.Contracts.Tests;
@@ -28,29 +27,6 @@ public class SettlementContractTests
 
     public static TheoryData<string, object> Goldens() => new()
     {
-        {
-            "event-battle-verified.json",
-            new DomainEvent<BattleVerifiedPayload>(EventId, EventTypes.BattleVerified, 1, Player, Guid.Parse(RunId), At,
-                Ruleset, new BattleVerifiedPayload($"{RunId}/f4/c12", 9, BattleOutcome.Victory, 27, FinalHash, "encounter.lich"))
-        },
-        {
-            "event-battle-rejected.json",
-            new DomainEvent<BattleRejectedPayload>(EventId, EventTypes.BattleRejected, 1, Player, Guid.Parse(RunId), At,
-                Ruleset, new BattleRejectedPayload($"{RunId}/f4/c12", 9, ReplayErrors.ReplayMismatchCode,
-                    MismatchReason.FinalHashMismatch))
-        },
-        {
-            "event-reward-granted.json",
-            new DomainEvent<RewardGrantedPayload>(EventId, EventTypes.RewardGranted, 1, Player, Guid.Parse(RunId), At,
-                Ruleset, new RewardGrantedPayload("completion_mark", $"{RunId}/f4/c12", "warrior", "enemy.lich", "gems", 10, 30, 2,
-                    "boss/enemy.lich", RewardCycles.Once))
-        },
-        {
-            "event-reward-granted-challenge.json",
-            new DomainEvent<RewardGrantedPayload>(EventId, EventTypes.RewardGranted, 1, Player, Guid.Parse(RunId), At,
-                Ruleset, new RewardGrantedPayload("completion_mark", $"{RunId}/f4/c12", "warrior", null, "gems", 15, 45, 2,
-                    "demo.challenge.lich_trial.flawless", "2026-W44.r1.p2"))
-        },
         { "battle-facts.json", Facts },  // no Completions: byte-identical to slice 4
         { "battle-facts-completions.json", CompletionFacts },
         { "reward-rule-request.json", new RewardRuleRequest("boss/enemy.lich", "gems", 25) },
@@ -61,19 +37,10 @@ public class SettlementContractTests
         { "reward-rule-response.json", Rule },
         { "reward-rule-response-weekly.json", Weekly },
         { "reward-rule-list-response.json", new RewardRuleListResponse([Rule]) },
-        { "reward-rule-changed.json", new RewardRuleChangedPayload("boss/enemy.lich", "gems", 25, RewardCycles.Once, null, 3, 10, "designer") },
-        {
-            "reward-rule-changed-weekly.json",
-            new RewardRuleChangedPayload("demo.challenge.lich_trial.fast", "gems", 10, RewardCycles.Weekly, EventEnd, 1, null, "designer")
-        },
         { "reward-cycle-reset-request.json", new RewardCycleResetRequest("event.spring.trial-3", Target, "support") },
         { "reward-cycle-reset-request-everyone.json", new RewardCycleResetRequest("event.spring.trial-3") },
         { "reward-cycle-reset-response.json", new RewardCycleResetResponse("event.spring.trial-3", Target, 2, At, "designer") },
         { "reward-cycle-reset-response-everyone.json", new RewardCycleResetResponse("event.spring.trial-3", null, 1, At, "designer") },
-        {
-            "reward-cycle-reset-event.json",
-            new RewardCycleResetPayload("event.spring.trial-3", null, 1, "designer", "run the event again")
-        },
         {
             "wallet-response.json",
             new WalletResponse(30, 3,
@@ -155,18 +122,6 @@ public class SettlementContractTests
         var result = JsonSerializer.Deserialize<ReplayResult>(older.ToJsonString(), RpgJson.Options)!;
 
         Assert.Null(result.Facts);
-    }
-
-    [Fact]
-    public void EventTypes_AndTopics_AreAFixedSet()
-    {
-        Assert.Equal(["BattleVerified", "BattleRejected", "RewardGranted", "RewardRuleChanged", "RewardCycleReset"],
-            new[]
-            {
-                EventTypes.BattleVerified, EventTypes.BattleRejected, EventTypes.RewardGranted, EventTypes.RewardRuleChanged,
-                EventTypes.RewardCycleReset,
-            });
-        Assert.Equal(["rpg.battle.events", "rpg.economy.events"], new[] { EventTopics.Battle, EventTopics.Economy });
     }
 
     private static string ReadGolden(string name) =>

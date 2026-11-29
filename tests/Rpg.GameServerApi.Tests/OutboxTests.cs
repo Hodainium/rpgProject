@@ -1,11 +1,9 @@
 ﻿using System.Collections.Concurrent;
-using Confluent.Kafka;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Rpg.Contracts.Battle;
-using Rpg.Contracts.Events;
 using Rpg.Contracts.Runs;
 using Rpg.GameServerApi.Migrations;
 using Rpg.GameServerApi.Observability;
@@ -18,8 +16,9 @@ namespace Rpg.GameServerApi.Tests;
 
 /// <summary>
 /// Spec settlement-outbox, the relay (sections 2.1, 2.3, 3.2, 3.4) and the failure rows F9â€“F13: ordering per key, backoff,
-/// permanent versus transient failures, two relays, a crash after the publish, and (against a real Redpanda) acceptance
-/// scenario 3. The relay runs by hand (<c>RunOnceAsync</c>) over fake sinks, so every case is deterministic.
+/// permanent versus transient failures, two relays, a crash after the publish, and (against the real RabbitMQ) acceptance
+/// scenario 3 as spec drop-kafka words it. The relay runs by hand (<c>RunOnceAsync</c>), mostly over fake sinks, so every
+/// case is deterministic. Since spec drop-kafka the only destination is <c>rabbit</c>.
 /// </summary>
 [Collection(StackCollection.Name)]
 public class OutboxTests(StackFixture stack)
@@ -36,7 +35,7 @@ public class OutboxTests(StackFixture stack)
     public async Task Relay_PublishesInOrder_AndOnlyTheEarliestRowOfAKeyPerPass()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
-        var sink = new FakeSink(OutboxDestination.Redpanda);
+        var sink = new FakeSink(OutboxDestination.Rabbit);
         var relay = Relay(factory, sink);
         await InsertAsync(factory, "a", "a1");
         await InsertAsync(factory, "a", "a2");
@@ -55,7 +54,7 @@ public class OutboxTests(StackFixture stack)
     public async Task Relay_ATransientFailure_BacksOff_AndBlocksOnlyThatKey()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
-        var sink = new FakeSink(OutboxDestination.Redpanda) { FailKeys = { "a" } };
+        var sink = new FakeSink(OutboxDestination.Rabbit) { FailKeys = { "a" } };
         var relay = Relay(factory, sink, new OutboxOptions { BackoffBase = TimeSpan.FromMinutes(5), BackoffCap = TimeSpan.FromMinutes(5) });
         await InsertAsync(factory, "a", "a1");
         await InsertAsync(factory, "a", "a2");
@@ -81,7 +80,7 @@ public class OutboxTests(StackFixture stack)
     public async Task APermanentlyBadRow_IsDeadLetteredAtOnce_AndTheKeysNextRowFlows()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
-        var sink = new FakeSink(OutboxDestination.Redpanda) { PermanentTypes = { "bad" } };
+        var sink = new FakeSink(OutboxDestination.Rabbit) { PermanentTypes = { "bad" } };
         var relay = Relay(factory, sink);
         await InsertAsync(factory, "a", "bad");
         await InsertAsync(factory, "a", "good");
@@ -95,32 +94,43 @@ public class OutboxTests(StackFixture stack)
         Assert.Contains("boom", await TextAsync(factory, "SELECT dead_letter_reason FROM outbox WHERE type = 'bad'"));
     }
 
+    /// <summary>Spec drop-kafka 3.3: a verify job is never given up on for a transient failure, however long it lasts.</summary>
     [Fact]
-    public async Task Relay_RedpandaRows_DeadLetterAtMaxAttempts_ButRabbitRowsNever()
+    public async Task Relay_RabbitRows_NeverDeadLetterForTransientFailures()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
-        var redpanda = new FakeSink(OutboxDestination.Redpanda) { FailKeys = { "a" } };
         var rabbit = new FakeSink(OutboxDestination.Rabbit) { FailKeys = { "j" } };
-        var relay = Relay(factory, redpanda, new OutboxOptions { MaxAttempts = 2, BackoffBase = TimeSpan.Zero }, rabbit);
-        await InsertAsync(factory, "a", "event");
-        await InsertAsync(factory, "j", "job", OutboxDestination.Rabbit);
+        var relay = Relay(factory, rabbit, new OutboxOptions { BackoffBase = TimeSpan.Zero });
+        await InsertAsync(factory, "j", "job");
 
-        for (var i = 0; i < 4; i++)
+        for (var i = 0; i < 25; i++)
         {
             await relay.RunOnceAsync(Ct);
         }
 
-        Assert.Equal("attempts", await TextAsync(factory, "SELECT dead_letter_reason FROM outbox WHERE type = 'event'"));
         Assert.Equal(0L, await ScalarAsync(factory,
-            "SELECT count(*) FROM outbox WHERE type = 'job' AND dead_lettered_at IS NOT NULL"));  // a verify job is never given up on
-        Assert.Equal(4L, await ScalarAsync(factory, "SELECT attempts::bigint FROM outbox WHERE type = 'job'"));
+            "SELECT count(*) FROM outbox WHERE type = 'job' AND dead_lettered_at IS NOT NULL"));
+        Assert.Equal(25L, await ScalarAsync(factory, "SELECT attempts::bigint FROM outbox WHERE type = 'job'"));
+
+        rabbit.FailKeys.Clear();
+        await relay.RunOnceAsync(Ct);
+        Assert.Equal(["job"], rabbit.Published.Select(r => r.Type));
+    }
+
+    /// <summary>Spec drop-kafka 3.3: the outbox refuses a row for the removed destination.</summary>
+    [Fact]
+    public async Task TheOutbox_RefusesARedpandaRow()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
+        var refused = await Assert.ThrowsAsync<PostgresException>(() => InsertAsync(factory, "a", "event", "redpanda"));
+        Assert.Equal(PostgresErrorCodes.CheckViolation, refused.SqlState);
     }
 
     [Fact]
     public async Task RelayCrashAfterPublish_PublishesAgain_WithTheSameEventId()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
-        var sink = new FakeSink(OutboxDestination.Redpanda);
+        var sink = new FakeSink(OutboxDestination.Rabbit);
         var relay = Relay(factory, sink);
         var id = await InsertAsync(factory, "a", "a1");
         await relay.RunOnceAsync(Ct);
@@ -158,21 +168,21 @@ public class OutboxTests(StackFixture stack)
     public async Task AKeysEarlierRow_CommittedAfterALaterOne_IsStillPublishedFirst()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
-        var sink = new FakeSink(OutboxDestination.Redpanda);
+        var sink = new FakeSink(OutboxDestination.Rabbit);
         var relay = Relay(factory, sink);
         await factory.Services.GetRequiredService<MigrationRunner>().EnsureMigratedAsync(Ct);
         await using var connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync(Ct);
         await using var slow = await connection.BeginTransactionAsync(Ct);
-        await OutboxWriter.InsertAsync(connection, slow, new OutboxMessage(Guid.NewGuid(), OutboxDestination.Redpanda,
-            EventTopics.Economy, "p1", "RewardPending", "{}"), Ct);   // seq N, not committed yet
-        await InsertAsync(factory, "p1", "RewardVoided");            // seq N+1, committed at once
+        await OutboxWriter.InsertAsync(connection, slow, new OutboxMessage(Guid.NewGuid(), OutboxDestination.Rabbit,
+            VerifyTopology.SegmentRoutingKey, "p1", "first", "{}"), Ct);   // seq N, not committed yet
+        await InsertAsync(factory, "p1", "second");                     // seq N+1, committed at once
 
         Assert.Equal(0, await relay.RunOnceAsync(Ct));               // N+1 waits: N may still commit
         await slow.CommitAsync(Ct);
         await relay.RunOnceAsync(Ct);
         await relay.RunOnceAsync(Ct);
 
-        Assert.Equal(["RewardPending", "RewardVoided"], sink.Published.Select(r => r.Type));
+        Assert.Equal(["first", "second"], sink.Published.Select(r => r.Type));
     }
 
     /// <summary>
@@ -249,7 +259,7 @@ public class OutboxTests(StackFixture stack)
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
         var published = new ConcurrentQueue<OutboxRow>();
-        var slow = new FakeSink(OutboxDestination.Redpanda) { Delay = TimeSpan.FromMilliseconds(30), Shared = published };
+        var slow = new FakeSink(OutboxDestination.Rabbit) { Delay = TimeSpan.FromMilliseconds(30), Shared = published };
         var relays = new[] { Relay(factory, slow), Relay(factory, slow) };
         foreach (var key in new[] { "k1", "k2", "k3", "k4" })
         {
@@ -289,196 +299,73 @@ public class OutboxTests(StackFixture stack)
         await factory.Services.GetRequiredService<OutboxMonitor>().CountOnceAsync(Ct);
         var metrics = await PollMetricsAsync(factory, text => text.Contains("rpg_outbox_pending"));
 
-        Assert.Equal("1", Sample(metrics, "rpg_outbox_pending", "destination=\"redpanda\""));
-        Assert.Equal("1", Sample(metrics, "rpg_outbox_dead_lettered", "destination=\"redpanda\""));
-        Assert.InRange(double.Parse(Sample(metrics, "rpg_outbox_oldest_unpublished_age_seconds", "destination=\"redpanda\"")!,
+        Assert.Equal("1", Sample(metrics, "rpg_outbox_pending", "destination=\"rabbit\""));
+        Assert.Equal("1", Sample(metrics, "rpg_outbox_dead_lettered", "destination=\"rabbit\""));
+        Assert.InRange(double.Parse(Sample(metrics, "rpg_outbox_oldest_unpublished_age_seconds", "destination=\"rabbit\"")!,
             System.Globalization.CultureInfo.InvariantCulture), 110, 200);
-        Assert.Equal("0", Sample(metrics, "rpg_outbox_pending", "destination=\"rabbit\""));
+        Assert.Null(Sample(metrics, "rpg_outbox_pending", "destination=\"redpanda\""));   // spec drop-kafka 5: no such series
     }
 
-    // ---- against a real Redpanda ----
-
-    [Fact]
-    public async Task Relay_PublishesEventsToRedpanda_KeyedByPlayer_WithTheEventIdHeader()
-    {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
-        var relay = RealRelay(factory);
-        var player = Guid.NewGuid().ToString("D");
-        var ids = new List<Guid>();
-        for (var n = 1; n <= 3; n++)
-        {
-            ids.Add(await InsertAsync(factory, player, EventTypes.BattleVerified, topic: EventTopics.Battle,
-                payload: $"{{\"n\":{n}}}"));
-        }
-
-        for (var i = 0; i < 3; i++)
-        {
-            await relay.RunOnceAsync(Ct);
-        }
-
-        var received = await ConsumeAsync(EventTopics.Battle, player, 3);
-        Assert.Equal(ids, received.Select(m => m.EventId));  // one key lands in one partition: order is kept
-        Assert.Equal([1, 2, 3], received.Select(m => m.N));
-        Assert.All(received, m => Assert.Equal(player, m.Key));
-    }
+    // ---- against the real RabbitMQ ----
 
     /// <summary>
-    /// Review fix: a Kafka event carries the relay's publish span as its traceparent (the writer's trace, one span deeper),
-    /// like a RabbitMQ job, so a consumer's span hangs under outbox.publish.
+    /// Acceptance scenario 3 (spec drop-kafka 4): RabbitMQ is down while steps are written. Their jobs commit and wait in the
+    /// outbox (backing off, never dead-lettered); once it is back every job is published, in order. A publish in flight when
+    /// the broker froze may still land after it returns, so a job can arrive twice (at-least-once, the same message id: the
+    /// worker's guarded step update makes the second a no-op); none is lost.
     /// </summary>
     [Fact]
-    public async Task AKafkaEvent_CarriesThePublishSpanAsItsTraceParent()
+    public async Task RabbitDown_JobsDrainInOrderWhenItReturns()
     {
-        var started = new ConcurrentQueue<System.Diagnostics.Activity>();
-        using var listener = new System.Diagnostics.ActivityListener
-        {
-            ShouldListenTo = source => source.Name == OutboxRelay.Source.Name,
-            Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
-                System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
-            ActivityStarted = started.Enqueue,
-        };
-        System.Diagnostics.ActivitySource.AddActivityListener(listener);
+        await using var probe = await RabbitProbe.OpenAsync(stack.RabbitMqUri);
+        await probe.PurgeAsync();
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
-        var player = Guid.NewGuid().ToString("D");
-        await InsertAsync(factory, player, EventTypes.BattleVerified, topic: EventTopics.Battle,
-            traceParent: "00-1af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01");
+        var relay = new OutboxRelay(factory.Services.GetRequiredService<OutboxStore>(),
+            factory.Services.GetServices<IOutboxSink>(), Options.Create(new OutboxOptions { BackoffBase = TimeSpan.Zero }),
+            factory.Services.GetRequiredService<RpgMetrics>(), TimeProvider.System, NullLogger<OutboxRelay>.Instance);
+        var run = Guid.NewGuid();
+        var ids = new List<Guid> { await InsertJobAsync(factory, run, 0) };
 
-        await RealRelay(factory).RunOnceAsync(Ct);
-
-        var publish = Assert.Single(started, a => a.OperationName == "outbox.publish");
-        using var consumer = new ConsumerBuilder<string, string>(new ConsumerConfig
+        // Warm: the API's RabbitMQ connection opens in the background; the first job goes out once it is up.
+        var received = new List<(VerifyStepJob Job, string? MessageId)>();
+        for (var pass = 0; pass < 30 && received.Count == 0; pass++)
         {
-            BootstrapServers = stack.RedpandaBootstrap, GroupId = "test-" + Guid.NewGuid().ToString("N"),
-            AutoOffsetReset = AutoOffsetReset.Earliest, EnableAutoCommit = false,
-        }).Build();
-        consumer.Subscribe(EventTopics.Battle);
-        string? header = null;
-        var deadline = DateTime.UtcNow.AddSeconds(30);
-        while (header is null && DateTime.UtcNow < deadline)
-        {
-            var result = consumer.Consume(TimeSpan.FromMilliseconds(500));
-            if (result?.Message.Key == player)
-            {
-                header = System.Text.Encoding.UTF8.GetString(result.Message.Headers.GetLastBytes("traceparent"));
-            }
+            await relay.RunOnceAsync(Ct);
+            received.AddRange(await probe.TakeStepMessagesAsync(TimeSpan.FromMilliseconds(500)));
         }
 
-        Assert.Equal(publish.Id, header);   // the publish span, in the writer's trace
-        Assert.StartsWith("00-1af7651916cd43dd8448eb211c80319c-", header);
-    }
-
-    [Fact]
-    public async Task RedpandaDown_RowsDrainInOrderWhenItReturns()
-    {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
-        var options = new OutboxOptions { KafkaMessageTimeout = TimeSpan.FromSeconds(3), BackoffBase = TimeSpan.Zero };
-        var relay = RealRelay(factory, options);
-        var player = Guid.NewGuid().ToString("D");
-        var ids = new List<Guid>();
-        for (var n = 1; n <= 4; n++)
-        {
-            ids.Add(await InsertAsync(factory, player, EventTypes.RewardGranted, topic: EventTopics.Economy,
-                payload: $"{{\"n\":{n}}}"));
-        }
-
-        await relay.RunOnceAsync(Ct);  // warm: topics exist, the first row is out
-        await Docker("pause", stack.Redpanda.Id);
+        Assert.Single(received);
+        await Docker("pause", stack.RabbitMq.Id);
         try
         {
-            await relay.RunOnceAsync(Ct);  // fails after the message timeout; the row backs off
-            await relay.RunOnceAsync(Ct);
-            Assert.True(await ScalarAsync(factory,
-                "SELECT count(*) FROM outbox WHERE published_at IS NULL AND dead_lettered_at IS NULL") >= 3);  // scenario 3: kept, not lost
+            for (var step = 1; step <= 3; step++)
+            {
+                ids.Add(await InsertJobAsync(factory, run, step));   // the step commits: the API needs only Postgres
+            }
+
+            await relay.RunOnceAsync(Ct);   // every publish times out; the rows back off
+            Assert.Equal(3L, await ScalarAsync(factory,
+                "SELECT count(*) FROM outbox WHERE published_at IS NULL AND dead_lettered_at IS NULL"));
+            Assert.True(await ScalarAsync(factory, "SELECT max(attempts)::bigint FROM outbox WHERE published_at IS NULL") >= 1);
         }
         finally
         {
-            await Docker("unpause", stack.Redpanda.Id);
+            await Docker("unpause", stack.RabbitMq.Id);
         }
 
-        var deadline = DateTime.UtcNow.AddSeconds(60);
+        var deadline = DateTime.UtcNow.AddSeconds(90);
         while (await ScalarAsync(factory, "SELECT count(*) FROM outbox WHERE published_at IS NULL") > 0)
         {
-            Assert.True(DateTime.UtcNow < deadline, "the outbox did not drain after Redpanda returned");
+            Assert.True(DateTime.UtcNow < deadline, "the outbox did not drain after RabbitMQ returned");
             await relay.RunOnceAsync(Ct);
             await Task.Delay(200, Ct);
         }
 
-        var received = await ConsumeAsync(EventTopics.Economy, player, 4);
-        Assert.Equal(ids, received.Select(m => m.EventId));  // all four, in order, none lost
-    }
-
-    [Fact]
-    public async Task CardEvents_RedpandaDown_DrainAfterRestart()
-    {
-        // Spec card-collection F15 and acceptance scenario 3: pack, dust and craft commit while Redpanda is down (their outbox rows
-        // are in the same transaction), and every event reaches the topic, in order, once it is back. Spec pack-shop: a buy too.
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: new Dictionary<string, string?>(Paused) { ["Cards:Enabled"] = "true" });
-        await CardFixtures.SeedAsync(factory);
-        var client = new Rpg.Client.GameServerClient(factory.CreateClient());
-        var token = await client.GetDevTokenAsync(new Rpg.Contracts.Auth.DevTokenRequest("redpanda-cards-" + Guid.NewGuid().ToString("N")[..8]), Ct);
-        client.AccessToken = token.AccessToken;
-        await CardFixtures.GrantAsync(factory, token.PlayerId, gems: 1000, dust: 5000);
-        var options = new OutboxOptions { KafkaMessageTimeout = TimeSpan.FromSeconds(3), BackoffBase = TimeSpan.Zero };
-        var relay = RealRelay(factory, options);
-
-        await client.BuyPackAsync(CardFixtures.StarterPack, Guid.NewGuid(), 1, Ct);
-        await client.OpenPackAsync(CardFixtures.StarterPack, Guid.NewGuid(), Ct);
-        await relay.RunOnceAsync(Ct);  // warm: the topic exists and the first events are out
-        await Docker("pause", stack.Redpanda.Id);
-        try
-        {
-            await client.BuyPackAsync(CardFixtures.StarterPack, Guid.NewGuid(), 1, Ct);
-            await client.OpenPackAsync(CardFixtures.StarterPack, Guid.NewGuid(), Ct);  // the account actions still work
-            // A card the two packs did not give (the draw is random), crafted and dusted again.
-            var owned = (await client.GetCollectionAsync(Ct)).Owned.Select(o => o.CardId).ToHashSet();
-            var spare = (await client.GetCardCatalogAsync(Ct)).Cards.First(c => !c.Core && !c.Retired && c.Kind == "item" && !owned.Contains(c.Id)).Id;
-            await client.CraftCardAsync(spare, Guid.NewGuid(), Ct);
-            await client.DustCardAsync(spare, Guid.NewGuid(), Ct);
-            await relay.RunOnceAsync(Ct);  // fails after the message timeout; the row backs off
-            Assert.True(await ScalarAsync(factory,
-                "SELECT count(*) FROM outbox WHERE destination = 'redpanda' AND published_at IS NULL AND dead_lettered_at IS NULL") >= 4);
-        }
-        finally
-        {
-            await Docker("unpause", stack.Redpanda.Id);
-        }
-
-        var deadline = DateTime.UtcNow.AddSeconds(60);
-        while (await ScalarAsync(factory, "SELECT count(*) FROM outbox WHERE destination = 'redpanda' AND published_at IS NULL") > 0)
-        {
-            Assert.True(DateTime.UtcNow < deadline, "the card events did not drain after Redpanda returned");
-            await relay.RunOnceAsync(Ct);
-            await Task.Delay(200, Ct);
-        }
-
-        var ids = new List<Guid>();
-        await using (var command = factory.Services.GetRequiredService<NpgsqlDataSource>().CreateCommand(
-            $"SELECT id FROM outbox WHERE destination = 'redpanda' AND key = '{token.PlayerId}' ORDER BY seq"))
-        await using (var reader = await command.ExecuteReaderAsync(Ct))
-        {
-            while (await reader.ReadAsync(Ct))
-            {
-                ids.Add(reader.GetGuid(0));
-            }
-        }
-
-        var received = await ConsumeAsync(EventTopics.Economy, token.PlayerId, ids.Count);
-        Assert.Equal(6, ids.Count);  // (PackPurchased, PackOpened) x2, CardCrafted, CardDusted
-        Assert.Equal(2L, await ScalarAsync(factory, $"SELECT count(*) FROM outbox WHERE type = 'PackPurchased' AND key = '{token.PlayerId}' AND published_at IS NOT NULL"));
-        Assert.Equal(ids, received.Select(m => m.EventId));  // all of them, in order, none lost
-    }
-
-    [Fact]
-    public async Task ARowForAnUnknownTopic_IsDeadLetteredAtOnce_ByTheRealSink()
-    {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
-        var relay = RealRelay(factory);
-        await InsertAsync(factory, Guid.NewGuid().ToString("D"), "Weird", topic: "not.a.topic");
-
-        await relay.RunOnceAsync(Ct);
-
-        Assert.Equal(1L, await ScalarAsync(factory,
-            "SELECT count(*) FROM outbox WHERE type = 'Weird' AND dead_lettered_at IS NOT NULL"));
+        received.AddRange(await probe.TakeStepMessagesAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox WHERE dead_lettered_at IS NOT NULL"));
+        var firstArrivals = received.Select(m => Guid.Parse(m.MessageId!)).Distinct().ToList();
+        Assert.Equal(ids, firstArrivals);   // every job, in the order its steps were written, none lost
+        Assert.Equal([0, 1, 2, 3], received.DistinctBy(m => m.MessageId).Select(m => m.Job.StepNo));
     }
 
     // ---- helpers ----
@@ -498,7 +385,7 @@ public class OutboxTests(StackFixture stack)
         };
         System.Diagnostics.ActivitySource.AddActivityListener(listener);
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
-        var sink = new FakeSink(OutboxDestination.Redpanda);
+        var sink = new FakeSink(OutboxDestination.Rabbit);
         var traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
         await InsertAsync(factory, "a", "traced", traceParent: traceparent);
 
@@ -510,6 +397,31 @@ public class OutboxTests(StackFixture stack)
         Assert.Equal(traceparent, Assert.Single(sink.Published).TraceParent);  // the sinks send this as the traceparent header
     }
 
+    /// <summary>Spec economy-rewards 3.8 (moved here by spec drop-kafka): a job row stores the request's trace parent.</summary>
+    [Fact]
+    public async Task ARunStart_StoresTheRequestsTraceParent_OnItsJobRow()
+    {
+        using var listener = new System.Diagnostics.ActivityListener
+        {
+            ShouldListenTo = _ => true,
+            Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
+                System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
+        };
+        System.Diagnostics.ActivitySource.AddActivityListener(listener);
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
+        var traceId = System.Diagnostics.ActivityTraceId.CreateRandom();
+        var http = factory.CreateClient();
+        http.DefaultRequestHeaders.Add("traceparent", $"00-{traceId}-{System.Diagnostics.ActivitySpanId.CreateRandom()}-01");
+        var client = new Rpg.Client.GameServerClient(http) { AccessToken = Token(factory, "alice") };
+
+        var run = await client.StartFencedRunAsync(
+            new RunStartRequest(ApiFactory.TestRuleset, "descent", ["warrior", "cleric", "ranger"], Session: null), Ct);
+
+        var stored = await TextAsync(factory, $"SELECT traceparent FROM outbox WHERE key = '{run.RunId}/0/0'");
+        Assert.True(System.Diagnostics.ActivityContext.TryParse(stored, null, out var context), stored);
+        Assert.Equal(traceId, context.TraceId);   // the job says which request wrote it
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -518,7 +430,7 @@ public class OutboxTests(StackFixture stack)
     public async Task ARowWithNoOrAMalformedTraceParent_StillPublishes(string? traceparent)
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
-        var sink = new FakeSink(OutboxDestination.Redpanda);
+        var sink = new FakeSink(OutboxDestination.Rabbit);
         await InsertAsync(factory, "a", "plain", traceParent: traceparent ?? "", clearTrace: traceparent is null);
 
         var published = await Relay(factory, sink).RunOnceAsync(Ct);
@@ -529,23 +441,20 @@ public class OutboxTests(StackFixture stack)
         Assert.Equal(1L, await ScalarAsync(factory, "SELECT count(*) FROM outbox WHERE published_at IS NOT NULL AND dead_lettered_at IS NULL"));
     }
 
-    private OutboxRelay Relay(ApiFactory factory, FakeSink redpanda, OutboxOptions? options = null, FakeSink? rabbit = null) =>
-        new(factory.Services.GetRequiredService<OutboxStore>(), rabbit is null ? [redpanda] : [redpanda, rabbit],
+    private static OutboxRelay Relay(ApiFactory factory, FakeSink sink, OutboxOptions? options = null) =>
+        new(factory.Services.GetRequiredService<OutboxStore>(), [sink],
             Options.Create(options ?? new OutboxOptions { BackoffBase = TimeSpan.Zero }),
             factory.Services.GetRequiredService<RpgMetrics>(), TimeProvider.System, NullLogger<OutboxRelay>.Instance);
 
-    private OutboxRelay RealRelay(ApiFactory factory, OutboxOptions? options = null)
-    {
-        options ??= new OutboxOptions { BackoffBase = TimeSpan.Zero };
-        var sink = new KafkaOutboxSink(Options.Create(new KafkaOptions { BootstrapServers = stack.RedpandaBootstrap }),
-            Options.Create(options), NullLogger<KafkaOutboxSink>.Instance);
-        return new OutboxRelay(factory.Services.GetRequiredService<OutboxStore>(), [sink], Options.Create(options),
-            factory.Services.GetRequiredService<RpgMetrics>(), TimeProvider.System, NullLogger<OutboxRelay>.Instance);
-    }
+    /// <summary>A step's job, written the way the upload writes one (key <c>{run}/{epoch}/{step}</c>).</summary>
+    private static Task<Guid> InsertJobAsync(ApiFactory factory, Guid run, int step) =>
+        InsertAsync(factory, $"{run:D}/0/{step}", nameof(VerifyStepJob), topic: VerifyTopology.SegmentRoutingKey,
+            payload: System.Text.Json.JsonSerializer.Serialize(new VerifyStepJob(run, 0, step, "test-ruleset", DateTimeOffset.UtcNow),
+                Rpg.Contracts.Serialization.RpgJson.Options));
 
-    /// <summary>A row written the way the worker writes one; the payload is a stand-in the consumer can read back.</summary>
+    /// <summary>A row written the way the API writes one; the payload is a stand-in.</summary>
     private static async Task<Guid> InsertAsync(ApiFactory factory, string key, string type,
-        string destination = OutboxDestination.Redpanda, string? topic = null, string payload = "{}",
+        string destination = OutboxDestination.Rabbit, string? topic = null, string payload = "{}",
         string? traceParent = null, bool clearTrace = false)
     {
         var id = Guid.NewGuid();
@@ -553,7 +462,7 @@ public class OutboxTests(StackFixture stack)
         await using var connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync(Ct);
         await using var transaction = await connection.BeginTransactionAsync(Ct);
         await OutboxWriter.InsertAsync(connection, transaction, new OutboxMessage(id, destination,
-            topic ?? (destination == OutboxDestination.Rabbit ? VerifyTopology.RoutingKey : EventTopics.Battle), key, type,
+            topic ?? VerifyTopology.RoutingKey, key, type,
             payload, traceParent), Ct);
         await transaction.CommitAsync(Ct);
         if (clearTrace)
@@ -583,37 +492,6 @@ public class OutboxTests(StackFixture stack)
                            && labels.All(line.Contains))
             .Select(line => line[(Math.Max(line.LastIndexOf('}'), name.Length - 1) + 1)..].Trim().Split(' ')[0])
             .FirstOrDefault();
-
-    private sealed record Received(Guid EventId, string Key, int N);
-
-    /// <summary>Reads a topic from the start until <paramref name="count"/> messages with this key have arrived.</summary>
-    private async Task<List<Received>> ConsumeAsync(string topic, string key, int count)
-    {
-        using var consumer = new ConsumerBuilder<string, string>(new ConsumerConfig
-        {
-            BootstrapServers = stack.RedpandaBootstrap,
-            GroupId = "test-" + Guid.NewGuid().ToString("N"),
-            AutoOffsetReset = AutoOffsetReset.Earliest,
-            EnableAutoCommit = false,
-        }).Build();
-        consumer.Subscribe(topic);
-        var received = new List<Received>();
-        var deadline = DateTime.UtcNow.AddSeconds(30);
-        while (received.Count < count && DateTime.UtcNow < deadline)
-        {
-            var result = consumer.Consume(TimeSpan.FromMilliseconds(500));
-            if (result is null || result.Message.Key != key)
-            {
-                continue;
-            }
-
-            var id = Guid.Parse(System.Text.Encoding.UTF8.GetString(result.Message.Headers.GetLastBytes("event-id")));
-            using var document = System.Text.Json.JsonDocument.Parse(result.Message.Value);
-            received.Add(new Received(id, result.Message.Key, document.RootElement.TryGetProperty("n", out var n) ? n.GetInt32() : 0));
-        }
-
-        return received;
-    }
 
     private static async Task Docker(string verb, string container)
     {

@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Rpg.Contracts.Battle;
-using Rpg.Contracts.Events;
 using Rpg.Contracts.Serialization;
 using Rpg.Verification;
 using Rpg.VerifierWorker.Tests.Infrastructure;
@@ -9,8 +8,9 @@ using static Rpg.VerifierWorker.Tests.Infrastructure.WorkerHarness;
 namespace Rpg.VerifierWorker.Tests;
 
 /// <summary>
-/// Spec settlement-outbox 2.2 and 4 (F1–F8, F15, F16): the verdict, the completion marks, the gems and the events in one
-/// transaction, exactly once. The fake runner supplies <see cref="BattleFacts"/> as the Godot runner would.
+/// Spec settlement-outbox 2.2 and 4 (F1–F8, F15, F16): the verdict, the completion marks and the gems in one transaction,
+/// exactly once. The fake runner supplies <see cref="BattleFacts"/> as the Godot runner would. Since spec drop-kafka no event
+/// is written: every fact is read from its own table (the outbox stays empty here).
 /// </summary>
 [Collection(StackCollection.Name)]
 public class SettlementTests(Stack stack)
@@ -39,7 +39,7 @@ public class SettlementTests(Stack stack)
     }
 
     [Fact]
-    public async Task ABossVictory_GrantsOneMarkPerCharacter_AndWritesTheLedgerWalletAndEventsTogether()
+    public async Task ABossVictory_GrantsOneMarkPerCharacter_AndWritesTheLedgerAndWalletTogether()
     {
         await using var worker = await CreateAsync(stack);
         WinsAgainstABoss(worker, "warrior", "cleric");
@@ -53,25 +53,14 @@ public class SettlementTests(Stack stack)
         Assert.Equal(20, await worker.ScalarAsync<int>("SELECT gems::int FROM wallets WHERE player_id = $1", battle.PlayerId));
         Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT account_version FROM wallets WHERE player_id = $1", battle.PlayerId));
         Assert.Equal(20, await worker.ScalarAsync<int>("SELECT sum(delta)::int FROM wallet_ledger WHERE player_id = $1", battle.PlayerId));
-        Assert.Equal(["BattleVerified", "RewardPending", "RewardPending", "RewardGranted", "RewardGranted"],
-            await worker.OutboxTypesAsync("redpanda"));
-
-        var rewards = (await worker.OutboxPayloadsAsync("RewardGranted"))
-            .Select(json => JsonSerializer.Deserialize<DomainEvent<RewardGrantedPayload>>(json, RpgJson.Options)!).ToList();
-        Assert.Equal([10, 20], rewards.Select(r => r.Payload.BalanceAfter));
-        Assert.Equal(["warrior", "cleric"], rewards.Select(r => r.Payload.CharacterId));
-        Assert.All(rewards, r =>
-        {
-            Assert.Equal(battle.PlayerId, r.PlayerId);
-            Assert.Equal(battle.RunId, r.RunId);
-            Assert.Equal("boss.lich", r.Payload.BossId);
-            Assert.Equal(EventTypes.RewardGranted, r.Type);
-            Assert.Equal(1, r.SchemaVersion);
-        });
+        Assert.Equal("Verified", await worker.ScalarAsync<string>("SELECT status FROM battle_sessions WHERE battle_id = $1", battle.BattleId));
+        // Each grant, its character, the balance after it (the ledger's order) and its challenge: what RewardGranted repeated.
+        Assert.Equal(["warrior|10|boss/boss.lich|released", "cleric|20|boss/boss.lich|released"], await worker.StringsAsync(
+            "SELECT character_id || '|' || sum(delta) OVER (ORDER BY id) || '|' || challenge_id || '|' || status FROM wallet_ledger WHERE player_id = $1 ORDER BY id",
+            battle.PlayerId));
         Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=granted"));
         Assert.Equal(20, worker.Metrics.Count("rpg.gems_granted", "reason=completion_mark"));
-        Assert.Equal(EventTopics.Economy, await worker.ScalarAsync<string>("SELECT topic FROM outbox WHERE type = 'RewardGranted' LIMIT 1"));
-        Assert.Equal(battle.PlayerId.ToString("D"), await worker.ScalarAsync<string>("SELECT key FROM outbox WHERE type = 'BattleVerified'"));
+        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM outbox"));   // spec drop-kafka: no events
     }
 
     [Fact]
@@ -87,7 +76,7 @@ public class SettlementTests(Stack stack)
         Assert.Equal("duplicate", second.Result);  // F1, scenario 1
         Assert.Equal(10, await worker.ScalarAsync<int>("SELECT gems::int FROM wallets WHERE player_id = $1", battle.PlayerId));
         Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM outbox"));   // verified, pending, granted
+        Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
     }
 
     [Fact]
@@ -105,7 +94,7 @@ public class SettlementTests(Stack stack)
         Assert.Equal("duplicate", redelivered.Result);  // F2, scenario 2 (settlement half)
         Assert.Equal(20, await worker.ScalarAsync<int>("SELECT gems::int FROM wallets WHERE player_id = $1", battle.PlayerId));
         Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(5L, await worker.ScalarAsync<long>("SELECT count(*) FROM outbox"));   // verified, 2 pending, 2 granted
+        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
         Assert.Equal(1, worker.Runner.Calls);
     }
 
@@ -115,7 +104,7 @@ public class SettlementTests(Stack stack)
         await using var worker = await CreateAsync(stack);
         WinsAgainstABoss(worker, "warrior");
         var battle = await worker.SeedAsync();
-        // The wallet write fails inside the transaction, after the verdict update and the first event were written.
+        // The wallet write fails inside the transaction, after the verdict update and the ledger row were written.
         await worker.ExecuteAsync("ALTER TABLE wallets ADD CONSTRAINT never_paid CHECK (gems = 0) NOT VALID");
 
         await Assert.ThrowsAsync<Npgsql.PostgresException>(() => worker.Processor.ProcessAsync(JobOf(battle), Ct));
@@ -149,7 +138,8 @@ public class SettlementTests(Stack stack)
 
         Assert.Equal(2, worker.Runner.Calls);  // F4: both replayed, one transaction won
         Assert.Equal(20, await worker.ScalarAsync<int>("SELECT gems::int FROM wallets WHERE player_id = $1", battle.PlayerId));
-        Assert.Equal(5L, await worker.ScalarAsync<long>("SELECT count(*) FROM outbox"));
+        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
     }
 
     [Fact]
@@ -173,12 +163,12 @@ public class SettlementTests(Stack stack)
 
         Assert.Equal(10, await worker.ScalarAsync<int>("SELECT gems::int FROM wallets WHERE player_id = $1", battle.PlayerId));  // F5: no money moved
         Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Empty(await worker.OutboxPayloadsAsync("RewardGranted"));
+        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE ref_battle_id = $1", battle.BattleId));
         Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=already_marked"));
     }
 
     [Fact]
-    public async Task ARejection_SettlesNothing_AndPublishesBattleRejected()
+    public async Task ARejection_SettlesNothing_AndRecordsTheRejection()
     {
         await using var worker = await CreateAsync(stack);
         worker.Runner.Handler = (request, _) => Task.FromResult(FakeReplayRunner.Rejected(FakeReplayRunner.BattleIdOf(request)));
@@ -186,11 +176,11 @@ public class SettlementTests(Stack stack)
 
         await worker.Processor.ProcessAsync(JobOf(battle), Ct);
 
-        Assert.Equal(["BattleRejected"], await worker.OutboxTypesAsync("redpanda"));  // F6, scenario 5
-        var rejected = JsonSerializer.Deserialize<DomainEvent<BattleRejectedPayload>>(
-            Assert.Single(await worker.OutboxPayloadsAsync("BattleRejected")), RpgJson.Options)!;
-        Assert.Equal(2002, rejected.Payload.ErrorCode);
-        Assert.Equal(MismatchReason.FinalHashMismatch, rejected.Payload.Reason);
+        // F6, scenario 5: the rejection is the session's verdict (BattleRejected repeated it).
+        var rejected = JsonSerializer.Deserialize<BattleVerdict>(await worker.ScalarAsync<string>(
+            "SELECT verdict::text FROM battle_sessions WHERE battle_id = $1 AND status = 'Rejected'", battle.BattleId) ?? "null", RpgJson.Options)!;
+        Assert.Equal(2002, rejected.ErrorCode);
+        Assert.Equal(MismatchReason.FinalHashMismatch, rejected.Mismatch?.Reason);
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallets"));
         Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=rejected"));
@@ -213,7 +203,7 @@ public class SettlementTests(Stack stack)
 
         await worker.Processor.ProcessAsync(JobOf(battle), Ct);
 
-        Assert.Equal(["BattleVerified"], await worker.OutboxTypesAsync("redpanda"));  // F7
+        Assert.Equal("Verified", await worker.ScalarAsync<string>("SELECT status FROM battle_sessions WHERE battle_id = $1", battle.BattleId));  // F7
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
         Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=no_reward"));
     }
@@ -231,7 +221,8 @@ public class SettlementTests(Stack stack)
 
         Assert.Equal(10, await worker.ScalarAsync<int>("SELECT gems::int FROM wallets WHERE player_id = $1", first.PlayerId));  // F8
         Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
-        Assert.Equal(["BattleVerified", "RewardPending", "RewardGranted", "BattleVerified"], await worker.OutboxTypesAsync("redpanda"));
+        Assert.Equal(["released"], await worker.StringsAsync("SELECT status FROM wallet_ledger"));
+        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM battle_sessions WHERE status = 'Verified'"));
         Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=already_marked"));
     }
 
@@ -256,7 +247,7 @@ public class SettlementTests(Stack stack)
     }
 
     [Fact]
-    public async Task SettlementDisabled_StillWritesTheVerdictAndItsEvent()
+    public async Task SettlementDisabled_StillWritesTheVerdict()
     {
         await using var worker = await CreateAsync(stack, new() { ["Settlement:Enabled"] = "false" });
         WinsAgainstABoss(worker, "warrior");
@@ -264,7 +255,7 @@ public class SettlementTests(Stack stack)
 
         await worker.Processor.ProcessAsync(JobOf(battle), Ct);
 
-        Assert.Equal(["BattleVerified"], await worker.OutboxTypesAsync("redpanda"));
+        Assert.Equal("Verified", await worker.ScalarAsync<string>("SELECT status FROM battle_sessions WHERE battle_id = $1", battle.BattleId));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
     }
 
@@ -347,9 +338,8 @@ public class SettlementTests(Stack stack)
             Assert.Equal(marks * 10, gems);
         }
 
-        Assert.Equal(battles.Count, await worker.ScalarAsync<long>("SELECT count(*) FROM outbox WHERE type = 'BattleVerified'"));
         Assert.Equal(await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"),
-            await worker.ScalarAsync<long>("SELECT count(*) FROM outbox WHERE type = 'RewardGranted'"));
+            await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE status = 'released'"));   // one paid row per mark
         Assert.All(battles, b => Assert.Equal("Verified", worker.ScalarAsync<string>(
             "SELECT status FROM battle_sessions WHERE battle_id = $1", b.BattleId).Result));
     }
@@ -357,7 +347,7 @@ public class SettlementTests(Stack stack)
     // ---- Spec economy-rewards: the amount is the rule in force, recorded on every ledger row ----
 
     [Fact]
-    public async Task ARuleOf25_PaysEachPartyCharacter25_AndTheLedgerAndEventRecordTheVersion()
+    public async Task ARuleOf25_PaysEachPartyCharacter25_AndTheLedgerRecordsTheVersion()
     {
         await using var worker = await CreateAsync(stack);
         await worker.PutRuleAsync("boss.lich", 25, version: 2);
@@ -369,9 +359,6 @@ public class SettlementTests(Stack stack)
         Assert.Equal(50, await worker.ScalarAsync<int>("SELECT gems::int FROM wallets WHERE player_id = $1", battle.PlayerId));
         Assert.Equal(2L, await worker.ScalarAsync<long>(
             "SELECT count(*) FROM wallet_ledger WHERE delta = 25 AND rule_version = 2 AND challenge_id = 'boss/boss.lich'"));
-        var rewards = (await worker.OutboxPayloadsAsync("RewardGranted"))
-            .Select(json => JsonSerializer.Deserialize<DomainEvent<RewardGrantedPayload>>(json, RpgJson.Options)!).ToList();
-        Assert.All(rewards, r => Assert.Equal((25, 2), (r.Payload.Amount, r.Payload.RuleVersion)));
         Assert.Equal(1, worker.Metrics.Count("rpg.reward_rule_lookups", "result=found"));
         Assert.Equal(50, worker.Metrics.Count("rpg.gems_granted", "reason=completion_mark"));
     }
@@ -515,33 +502,6 @@ public class SettlementTests(Stack stack)
         Assert.False(Economy.ChallengeIds.IsKeySafe("b:c"));
         Assert.False(Economy.ChallengeIds.IsKeySafe(" "));
         Assert.True(Economy.ChallengeIds.IsKeySafe("boss/boss.lich"));
-    }
-
-    [Fact]
-    public async Task TheEventRowsOfASettlement_CarryTheWorkersTraceParent()
-    {
-        using var listener = new System.Diagnostics.ActivityListener
-        {
-            ShouldListenTo = _ => true,
-            Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
-                System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
-        };
-        System.Diagnostics.ActivitySource.AddActivityListener(listener);
-        await using var worker = await CreateAsync(stack);
-        WinsAgainstABoss(worker, "warrior");
-        var battle = await worker.SeedAsync();
-        using var source = new System.Diagnostics.ActivitySource("test.job");
-        using var job = source.StartActivity("verify.battle")!;
-
-        await worker.Processor.ProcessAsync(JobOf(battle), Ct);
-
-        foreach (var type in new[] { "BattleVerified", "RewardGranted" })
-        {
-            var parent = await worker.ScalarAsync<string>("SELECT traceparent FROM outbox WHERE type = $1", type) ?? "";
-            Assert.True(System.Diagnostics.ActivityContext.TryParse(parent, null, out var context), parent);
-            Assert.Equal(job.TraceId, context.TraceId);  // the worker's trace, continued from the job
-            Assert.NotEqual(job.SpanId, context.SpanId);  // the replay span, a child of the job
-        }
     }
 
     private static Task<WorkerHarness> CreateAsync(Stack stack, Dictionary<string, string?>? settings = null,

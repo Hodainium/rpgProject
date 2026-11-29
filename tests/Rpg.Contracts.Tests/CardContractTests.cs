@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Rpg.Contracts.Cards;
-using Rpg.Contracts.Events;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
 
@@ -92,42 +91,7 @@ public class CardContractTests
         { "card-rate-request.json", new CardRateRequest("legendary", 400, 1600) },
         { "card-rate-response.json", new CardRateResponse("legendary", 400, 1600, 2, At, "designer") },
         { "card-rate-list-response.json", new CardRateListResponse([]) },
-        {
-            "event-pack-opened.json",
-            new DomainEvent<PackOpenedPayload>(EventId, EventTypes.PackOpened, 1, Player, null, At, "economy",
-                new PackOpenedPayload("opening-1", Player.ToString("D"), "descent-pack", 2, 0, Drawn, 20, 2, "-1234567890123456789", 3, 1))
-        },
-        {
-            "event-pack-refunded.json",
-            new DomainEvent<PackRefundedPayload>(EventId, EventTypes.PackRefunded, 1, Player, null, At, "economy",
-                new PackRefundedPayload(Player.ToString("D"), "descent-pack", 3, 4, 340))
-        },
         { "card-pack-type-request-refund.json", PackRequest(retired: true) with { RefundUnopened = true } },
-        {
-            "event-pack-purchased.json",
-            new DomainEvent<PackPurchasedPayload>(EventId, EventTypes.PackPurchased, 1, Player, null, At, "economy",
-                new PackPurchasedPayload(Player.ToString("D"), "descent-pack", 2, 3, 300))
-        },
-        {
-            "event-card-dusted.json",
-            new DomainEvent<CardDustedPayload>(EventId, EventTypes.CardDusted, 1, Player, null, At, "economy",
-                new CardDustedPayload(Player.ToString("D"), "item.hex_charm", "rare", 20, 1))
-        },
-        {
-            "event-card-crafted.json",
-            new DomainEvent<CardCraftedPayload>(EventId, EventTypes.CardCrafted, 1, Player, null, At, "economy",
-                new CardCraftedPayload(Player.ToString("D"), "hero.cryomancer", "mythic", 3200, 1))
-        },
-        {
-            "event-pack-type-changed.json",
-            new DomainEvent<PackTypeChangedPayload>(EventId, EventTypes.PackTypeChanged, 1, Player, null, At, "economy",
-                new PackTypeChangedPayload("descent-pack", 2, 100, false, "designer"))
-        },
-        {
-            "event-card-rates-changed.json",
-            new DomainEvent<CardRatesChangedPayload>(EventId, EventTypes.CardRatesChanged, 1, Player, null, At, "economy",
-                new CardRatesChangedPayload("legendary", 400, 1600, 2, "designer"))
-        },
         {
             "run-start-response-cards.json",
             new RunStartResponse(RunId, 0, "8070450532247928832", new DateTimeOffset(2026, 10, 27, 12, 0, 0, TimeSpan.Zero),

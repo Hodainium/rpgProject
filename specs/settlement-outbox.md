@@ -3,6 +3,10 @@
 Status: ✅ Implemented and synced 2026-11-03 (commit `f3ec811`); reviewed 2026-11-02 (open items 1–3 decided). Builds on `specs/battle-verify.md` (the verdict on `battle_sessions`) and
 `specs/server-authority.md` (runs, the action log). Roadmap entry: "4. `settlement-outbox`". What is still open is in section 9. The gem amount is replaced by per-boss rules in `specs/economy-rewards.md` (slice 4c, next).
 
+> **Superseded in part by `specs/drop-kafka.md` (2026-11-29):** Redpanda, `Confluent.Kafka` and the domain events this spec
+> lists are gone. The outbox carries only RabbitMQ verification jobs (`VerifyStepJob`), the tables are the record (a rollback
+> is a `run_rollbacks` row, a void sets `wallet_ledger.voided_at` / `void_reason`), and acceptance scenario 3 is "RabbitMQ down".
+
 ## 1. Purpose & enterprise mapping
 
 **Purpose.** Three things that slice 3 deliberately left open:

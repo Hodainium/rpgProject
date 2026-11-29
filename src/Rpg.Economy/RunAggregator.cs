@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Npgsql;
-using Rpg.Contracts.Events;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
 using Rpg.Verification;
@@ -46,8 +45,8 @@ public sealed record AggregateResult(string Result, int VerifiedSeq, int FloorsV
 /// </summary>
 public static class RunAggregator
 {
-    private sealed record RunRow(Guid PlayerId, string Status, int Epoch, int VerifiedSeq, int? EndSeq, string? GenesisHash,
-        string Ruleset, int Rollbacks, bool Legacy, int LastSeq);
+    private sealed record RunRow(string Status, int Epoch, int VerifiedSeq, int? EndSeq, string? GenesisHash, int Rollbacks,
+        bool Legacy, int LastSeq);
 
     private sealed record StepRow(int Epoch, int StepNo, int FromSeq, int ToSeq, string Kind, string Status, string? StartHash,
         string? EndHash, string? VerdictJson);
@@ -115,7 +114,7 @@ public static class RunAggregator
                 var (reason, mismatchSeq) = ReasonOf(next.VerdictJson);
                 // What this pass verified before the bad step counts: floors and gems are settled before the rollback.
                 (int Floors, PendingGems.ReleaseResult Release) settled = advanced
-                    ? await SettleAsync(connection, transaction, runId, run, verified, now, ct)
+                    ? await SettleAsync(connection, transaction, runId, verified, now, ct)
                     : (0, new PendingGems.ReleaseResult(0, 0, 0));
                 var rolled = await RollBackAsync(connection, transaction, runId, run, verified, reason, next.StepNo, mismatchSeq,
                     options, now, ct);
@@ -127,7 +126,7 @@ public static class RunAggregator
             if (!string.Equals(previousEnd, next.StartHash, StringComparison.Ordinal))
             {
                 (int Floors, PendingGems.ReleaseResult Release) settled = advanced
-                    ? await SettleAsync(connection, transaction, runId, run, verified, now, ct)
+                    ? await SettleAsync(connection, transaction, runId, verified, now, ct)
                     : (0, new PendingGems.ReleaseResult(0, 0, 0));
                 var rolled = await RollBackAsync(connection, transaction, runId, run, verified, StepMismatchReason.LinkBroken,
                     next.StepNo, next.ToSeq, options, now, ct);
@@ -148,7 +147,7 @@ public static class RunAggregator
 
         if (advanced)
         {
-            (floorsVerified, released) = await SettleAsync(connection, transaction, runId, run, verified, now, ct);
+            (floorsVerified, released) = await SettleAsync(connection, transaction, runId, verified, now, ct);
         }
 
         var result = advanced ? "advanced" : "waiting";
@@ -163,10 +162,7 @@ public static class RunAggregator
             // The last floor is never left by a next_floor: the verified win is what verifies it.
             await ExecuteAsync(connection, transaction,
                 "UPDATE run_floors SET end_seq = $2 WHERE run_id = $1 AND end_seq IS NULL AND verified_at IS NULL", ct, runId, endSeq);
-            floorsVerified += await VerifyFloorsAsync(connection, transaction, runId, run, verified, now, ct);
-            var (steps, floors) = await CountsAsync(connection, transaction, runId, ct);
-            await WriteAsync(connection, transaction, run, runId, EventTypes.RunVerified, EventTopics.Run, now,
-                new RunVerifiedPayload(runId.ToString("D"), RunStatus.Won, steps, floors), ct);
+            floorsVerified += await VerifyFloorsAsync(connection, transaction, runId, verified, now, ct);
             statusChanged = true;
             result = "won";
         }
@@ -177,8 +173,8 @@ public static class RunAggregator
 
     /// <summary>The floors whose log is now inside the verified prefix, and the gems of the battles inside it.</summary>
     private static async Task<(int Floors, PendingGems.ReleaseResult Release)> SettleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        Guid runId, RunRow run, int verified, DateTimeOffset now, CancellationToken ct) =>
-        (await VerifyFloorsAsync(connection, transaction, runId, run, verified, now, ct),
+        Guid runId, int verified, DateTimeOffset now, CancellationToken ct) =>
+        (await VerifyFloorsAsync(connection, transaction, runId, verified, now, ct),
             await PendingGems.ReleaseAsync(connection, transaction, runId, verified, now, ct));
 
     // ---- rollback and rejection (2.4) -----------------------------------------------------------------------------
@@ -202,7 +198,7 @@ public static class RunAggregator
         DateTimeOffset now, CancellationToken ct)
     {
         // Gems first: it reads the battle sessions the next statements delete.
-        var voidedGems = await PendingGems.VoidAsync(connection, transaction, runId, rollbackTo, reason.ToString(), now, ct);
+        var voidedGems = await PendingGems.VoidAsync(connection, transaction, runId, rollbackTo, now, ct);
 
         var voidedSeqs = new List<int>();
         await using (var select = new NpgsqlCommand(
@@ -264,10 +260,16 @@ public static class RunAggregator
                 """, ct, runId, epoch, rollbackTo, CategoryOf(reason));
         }
 
-        await WriteAsync(connection, transaction, run, runId, EventTypes.RunRolledBack, EventTopics.Run, now,
-            new RunRolledBackPayload(runId.ToString("D"), epoch, rollbackTo, stepNo, reason, voidedActions, voidedBattles, terminal), ct);
-        await WriteAsync(connection, transaction, run, runId, EventTypes.AntiCheatAlert, EventTopics.Security, now,
-            new AntiCheatAlertPayload(runId.ToString("D"), CategoryOf(reason), reason.ToString(), seq), ct);
+        // The rollback's record (spec drop-kafka 3.3): one row per rollback, keyed by the epoch it starts. A redelivered step
+        // never gets here twice (its step is no longer Pending, the run row lock orders deciders); the key is the last guard.
+        // The anti-cheat kind is CategoryOf(reason).
+        await ExecuteAsync(connection, transaction,
+            """
+            INSERT INTO run_rollbacks (run_id, epoch, rollback_to_seq, rejected_step_no, reason, voided_actions, voided_battles,
+              terminal, mismatch_seq, rolled_back_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING
+            """, ct, runId, epoch, rollbackTo, stepNo, reason.ToString(), voidedActions, voidedBattles, terminal, seq,
+            now.ToUniversalTime());
         return new AggregateResult(terminal ? "rejected" : "rolled_back", rollbackTo, 0, 0, voidedGems, true, reason, stepNo,
             VoidedBattleSeqs: voidedSeqs);
     }
@@ -291,15 +293,15 @@ public static class RunAggregator
     {
         await using var select = new NpgsqlCommand(
             """
-            SELECT player_id, status, epoch, verified_seq, end_seq, genesis_hash, ruleset_version, rollbacks, legacy, last_seq
+            SELECT status, epoch, verified_seq, end_seq, genesis_hash, rollbacks, legacy, last_seq
             FROM runs WHERE run_id = $1 FOR UPDATE
             """, connection, transaction);
         select.Parameters.Add(new NpgsqlParameter { Value = runId });
         await using var reader = await select.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct)
-            ? new RunRow(reader.GetGuid(0), reader.GetString(1), reader.GetInt32(2), reader.GetInt32(3),
-                reader.IsDBNull(4) ? null : reader.GetInt32(4), reader.IsDBNull(5) ? null : reader.GetString(5),
-                reader.GetString(6), reader.GetInt32(7), reader.GetBoolean(8), reader.GetInt32(9))
+            ? new RunRow(reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2),
+                reader.IsDBNull(3) ? null : reader.GetInt32(3), reader.IsDBNull(4) ? null : reader.GetString(4),
+                reader.GetInt32(5), reader.GetBoolean(6), reader.GetInt32(7))
             : null;
     }
 
@@ -372,49 +374,13 @@ public static class RunAggregator
         return await select.ExecuteScalarAsync(ct) as string;
     }
 
-    private static async Task<int> VerifyFloorsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
-        RunRow run, int verified, DateTimeOffset now, CancellationToken ct)
-    {
-        var floors = new List<(int Floor, int EndSeq)>();
-        await using (var update = new NpgsqlCommand(
+    private static Task<int> VerifyFloorsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
+        int verified, DateTimeOffset now, CancellationToken ct) =>
+        ExecuteCountAsync(connection, transaction,
             """
             UPDATE run_floors SET verified_at = $3
             WHERE run_id = $1 AND end_seq IS NOT NULL AND end_seq <= $2 AND verified_at IS NULL
-            RETURNING floor, end_seq
-            """, connection, transaction))
-        {
-            update.Parameters.Add(new NpgsqlParameter { Value = runId });
-            update.Parameters.Add(new NpgsqlParameter { Value = verified });
-            update.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
-            await using var reader = await update.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
-            {
-                floors.Add((reader.GetInt32(0), reader.GetInt32(1)));
-            }
-        }
-
-        foreach (var (floor, endSeq) in floors.OrderBy(f => f.Floor))
-        {
-            await WriteAsync(connection, transaction, run, runId, EventTypes.FloorVerified, EventTopics.Run, now,
-                new FloorVerifiedPayload(runId.ToString("D"), floor, endSeq, run.Epoch), ct);
-        }
-
-        return floors.Count;
-    }
-
-    private static async Task<(int Steps, int Floors)> CountsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        Guid runId, CancellationToken ct)
-    {
-        await using var select = new NpgsqlCommand(
-            """
-            SELECT (SELECT count(*) FROM run_steps WHERE run_id = $1 AND status = 'Verified'),
-                   (SELECT count(*) FROM run_floors WHERE run_id = $1 AND verified_at IS NOT NULL)
-            """, connection, transaction);
-        select.Parameters.Add(new NpgsqlParameter { Value = runId });
-        await using var reader = await select.ExecuteReaderAsync(ct);
-        await reader.ReadAsync(ct);
-        return ((int)reader.GetInt64(0), (int)reader.GetInt64(1));
-    }
+            """, ct, runId, verified, now.ToUniversalTime());
 
     private static (StepMismatchReason Reason, int Seq) ReasonOf(string? verdictJson)
     {
@@ -456,11 +422,6 @@ public static class RunAggregator
             return null;
         }
     }
-
-    private static Task WriteAsync<TPayload>(NpgsqlConnection connection, NpgsqlTransaction transaction, RunRow run, Guid runId,
-        string type, string topic, DateTimeOffset now, TPayload payload, CancellationToken ct) =>
-        EconomyEvents.WriteAsync(connection, transaction, run.PlayerId, runId, run.Ruleset, type, topic,
-            run.PlayerId.ToString("D"), now, payload, ct);
 
     private static async Task ExecuteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string sql,
         CancellationToken ct, params object[] values) => await ExecuteCountAsync(connection, transaction, sql, ct, values);

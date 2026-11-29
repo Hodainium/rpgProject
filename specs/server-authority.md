@@ -157,7 +157,7 @@ win:   RunController reaches the end → "Verifying run…" (blocking)
                                                  the end is stored as an `end` action (runHash as its stateHash)
                                                  status → Verifying; 202 {status Verifying}
                                                    (Run:AutoApproveWins: Won, ended_at set, 200; Lost: 200)
-       client polls GET /api/v1/runs/{runId} every 2 s (SignalR replaces polling in slice 7)
+       client polls GET /api/v1/runs/{runId} every 2 s (polling stays: SignalR dropped, user 2026-11-28)
          Won      → victory screen (rewards settle in slice 4/4a, in the same step)
          Rejected → rollback to the last valid checkpoint (4a); never a victory
 ```

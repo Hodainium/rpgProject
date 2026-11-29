@@ -1,6 +1,5 @@
 using Npgsql;
 using Rpg.Contracts.Cards;
-using Rpg.Contracts.Events;
 using static Rpg.Economy.Cards.CardSql;
 
 namespace Rpg.Economy.Cards;
@@ -9,7 +8,7 @@ public sealed partial class CardStore
 {
     // ---- rules admin (2.7) -----------------------------------------------------------------------------------------
 
-    /// <summary>A new version of one rarity's rates plus its event, in one transaction under an advisory lock.</summary>
+    /// <summary>A new version of one rarity's rates, in one transaction under an advisory lock.</summary>
     public async Task<CardResult<CardRate>> PutRateAsync(CardRateRequest request, Guid adminId, string adminName, DateTimeOffset now,
         int maxCost, CancellationToken ct, bool onlyIfAbsent = false)
     {
@@ -40,9 +39,6 @@ public sealed partial class CardStore
             effectiveFrom = new DateTimeOffset(DateTime.SpecifyKind((DateTime)(await insert.ExecuteScalarAsync(ct))!, DateTimeKind.Utc));
         }
 
-        await EconomyEvents.WriteAsync(connection, transaction, adminId, null, "economy", EventTypes.CardRatesChanged,
-            EventTopics.Economy, $"rule:rate:{request.Rarity}", now,
-            new CardRatesChangedPayload(request.Rarity, request.DustValue, request.CraftCost, version, adminName), ct);
         await transaction.CommitAsync(ct);
         return CardResult<CardRate>.Ok(new CardRate(request.Rarity, request.DustValue, request.CraftCost, version, effectiveFrom, adminName));
     }
@@ -110,9 +106,6 @@ public sealed partial class CardStore
             effectiveFrom = new DateTimeOffset(DateTime.SpecifyKind((DateTime)(await insert.ExecuteScalarAsync(ct))!, DateTimeKind.Utc));
         }
 
-        await EconomyEvents.WriteAsync(connection, transaction, adminId, null, "economy", EventTypes.PackTypeChanged,
-            EventTopics.Economy, $"rule:pack:{request.PackId}", now,
-            new PackTypeChangedPayload(request.PackId, version, request.PriceGems, request.Retired, adminName), ct);
         await transaction.CommitAsync(ct);
         return CardResult<PackType>.Ok(new PackType(request.PackId, request.Name, version, request.PriceGems, request.CardCount,
             request.OddsPer10000, distinctSets, request.Retired, pity, first, request.MinRarityPerPack, effectiveFrom, adminName, refunding));

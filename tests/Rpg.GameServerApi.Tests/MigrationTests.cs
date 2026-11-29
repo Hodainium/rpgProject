@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Rpg.GameServerApi.Migrations;
@@ -23,7 +24,7 @@ public class MigrationTests(StackFixture stack)
         Assert.Equal(["account_requests", "battle_sessions", "battle_sessions_voided", "card_holdings", "card_ledger", "card_rates",
                 "cards", "catalog_versions", "completion_marks", "outbox", "pack_inventory", "pack_ledger", "pack_openings", "pack_pity",
                 "pack_types", "players",
-                "reward_cycle_resets", "reward_rules", "run_actions", "run_actions_voided", "run_floors", "run_steps", "runs",
+                "reward_cycle_resets", "reward_rules", "run_actions", "run_actions_voided", "run_floors", "run_rollbacks", "run_steps", "runs",
                 "schema_migrations", "wallet_ledger", "wallets"],
             await TablesAsync(dataSource));
     }
@@ -235,6 +236,97 @@ public class MigrationTests(StackFixture stack)
             "SELECT table_name FROM information_schema.columns WHERE table_name = 'run_actions_voided' AND column_name = 'verified_snapshot'"));
     }
 
+    /// <summary>
+    /// Spec drop-kafka 3.3: 0014 applies on a database at 0013 holding events. RunRolledBack becomes run_rollbacks rows with
+    /// every field; RewardVoided fills voided_at / void_reason on its ledger row (the n-th event of a battle, character,
+    /// challenge and cycle the n-th voided row); a voided row with no event gets the fallback; every redpanda row is gone,
+    /// rabbit rows stay, and the outbox refuses a new redpanda row. A second runner changes nothing.
+    /// </summary>
+    [Fact]
+    public async Task Migration0014_MovesTheEventsOnlyFactsIntoTables_AndDropsTheEvents()
+    {
+        await using var dataSource = NpgsqlDataSource.Create(await stack.NewDatabaseAsync());
+        var player = Guid.NewGuid();
+        var run = Guid.NewGuid();
+        var lostRun = Guid.NewGuid();   // an event for a run the table never had: skipped, not a foreign-key failure
+        await using (var connection = await dataSource.OpenConnectionAsync(Ct))
+        {
+            await ExecuteAsync(connection, "CREATE TABLE schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL)");
+            foreach (var (name, sql) in MigrationRunner.Scripts.Where(s => string.CompareOrdinal(s.Name, "0014") < 0))
+            {
+                await ExecuteAsync(connection, sql);
+                await ExecuteAsync(connection, $"INSERT INTO schema_migrations (name, applied_at) VALUES ('{name}', now())");
+            }
+
+            await ExecuteAsync(connection, $"INSERT INTO players (player_id, display_name, created_at) VALUES ('{player}', 'p', now())");
+            await ExecuteAsync(connection,
+                $"INSERT INTO runs (run_id, player_id, ruleset_version, run_structure_id, character_ids, status, started_at) VALUES ('{run}', '{player}', 'r', 'descent', '{{warrior}}', 'Active', now())");
+
+            async Task Event(string type, string payload, string at) => await ExecuteAsync(connection,
+                "INSERT INTO outbox (id, destination, topic, key, type, payload, created_at) VALUES " +
+                $"(gen_random_uuid(), 'redpanda', 't', '{player}', '{type}', '{{\"type\":\"{type}\",\"payload\":{payload}}}', '{at}')");
+            async Task Ledger(string key, string battle, string status, string at) => await ExecuteAsync(connection,
+                "INSERT INTO wallet_ledger (player_id, currency, delta, reason, ref_battle_id, idempotency_key, created_at, challenge_id, cycle_key, character_id, status) " +
+                $"VALUES ('{player}', 'gems', 10, 'completion_mark', '{battle}', '{key}', '{at}', 'boss/lich', 'once', 'warrior', '{status}')");
+
+            await Event("RunRolledBack",
+                $"{{\"runId\":\"{run}\",\"epoch\":1,\"rollbackToSeq\":9,\"rejectedStepNo\":4,\"reason\":\"LinkBroken\",\"voidedActions\":6,\"voidedBattles\":1,\"terminal\":false}}",
+                "2026-11-01T10:00:00Z");
+            await Event("RunRolledBack",
+                $"{{\"runId\":\"{run}\",\"epoch\":2,\"rollbackToSeq\":0,\"rejectedStepNo\":-1,\"reason\":\"GenesisMismatch\",\"voidedActions\":0,\"voidedBattles\":0,\"terminal\":true}}",
+                "2026-11-02T10:00:00Z");
+            await Event("RunRolledBack",
+                $"{{\"runId\":\"{lostRun}\",\"epoch\":1,\"rollbackToSeq\":1,\"rejectedStepNo\":1,\"reason\":\"LinkBroken\",\"voidedActions\":0,\"voidedBattles\":0,\"terminal\":false}}",
+                "2026-11-02T10:00:00Z");
+            // The n-th alert of a run is its n-th rollback's: epoch 1 found at seq 12; epoch 2's is malformed (no seq).
+            await Event("AntiCheatAlert", $"{{\"runId\":\"{run}\",\"kind\":\"Link\",\"reason\":\"LinkBroken\",\"seq\":12}}", "2026-11-01T10:00:00Z");
+            await Event("AntiCheatAlert", $"{{\"runId\":\"{run}\",\"seq\":\"x\"}}", "2026-11-02T10:00:00Z");
+            await Event("RunRolledBack", $"{{\"runId\":\"{run}\",\"epoch\":3}}", "2026-11-05T10:00:00Z");   // malformed: skipped, never a failed upgrade
+            // b1 voided twice under the same four (a replay after a rollback), b2 as already paid, b3 with no event.
+            await Ledger("k1#voided:1", "b1", "voided", "2026-11-01T09:00:00Z");
+            await Ledger("k2#voided:2", "b1", "voided", "2026-11-03T09:00:00Z");
+            await Ledger("k3#voided:3", "b2", "voided", "2026-11-01T09:00:00Z");
+            await Ledger("k4#voided:4", "b3", "voided", "2026-11-04T09:00:00Z");
+            await Ledger("k5", "b4", "released", "2026-11-04T09:00:00Z");
+            const string voided = "\"characterId\":\"warrior\",\"challengeId\":\"boss/lich\",\"cycleKey\":\"once\",\"amount\":10";
+            await Event("RewardVoided", $"{{\"battleId\":\"b1\",{voided},\"reason\":\"LinkBroken\"}}", "2026-11-01T10:00:00Z");
+            await Event("RewardVoided", $"{{\"battleId\":\"b1\",{voided},\"reason\":\"StateHashMismatch\"}}", "2026-11-03T10:00:00Z");
+            await Event("RewardVoided", $"{{\"battleId\":\"b2\",{voided},\"reason\":\"AlreadyPaid\"}}", "2026-11-01T11:00:00Z");
+            await Event("RewardVoided", $"{{\"battleId\":\"b9\",{voided},\"reason\":\"LinkBroken\"}}", "2026-11-01T12:00:00Z");   // no ledger row
+            await ExecuteAsync(connection, "INSERT INTO outbox (id, destination, topic, key, type, payload) VALUES (gen_random_uuid(), 'rabbit', 'segment', 'r/0/0', 'VerifyStepJob', '{}')");
+        }
+
+        var log = new ListLogger<MigrationRunner>();
+        await new MigrationRunner(dataSource, log).EnsureMigratedAsync(Ct);
+        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);   // nothing left to do
+
+        // What did not reach a table is said once in the log: the malformed and the lost-run rollback, the rollback whose alert
+        // has no seq, the void with no ledger row.
+        Assert.Contains(log.Lines, line => line.StartsWith("Warning: Migration notice: 0014_drop_events: 2 RunRolledBack event(s) skipped", StringComparison.Ordinal)
+            && line.Contains("1 rollback(s) without a mismatch seq", StringComparison.Ordinal)
+            && line.Contains("1 RewardVoided event(s) matched no voided ledger row", StringComparison.Ordinal));
+
+        Assert.Equal([$"{run}|1|9|4|LinkBroken|6|1|false|12|2026-11-01", $"{run}|2|0|-1|GenesisMismatch|0|0|true||2026-11-02"],
+            await ListAsync(dataSource,
+                "SELECT run_id || '|' || epoch || '|' || rollback_to_seq || '|' || rejected_step_no || '|' || reason || '|' || voided_actions" +
+                " || '|' || voided_battles || '|' || terminal || '|' || COALESCE(mismatch_seq::text, '') || '|' || to_char(rolled_back_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') FROM run_rollbacks ORDER BY epoch"));
+        Assert.Equal(["k1#voided:1|rollback|2026-11-01T10", "k2#voided:2|rollback|2026-11-03T10", "k3#voided:3|already_marked|2026-11-01T11",
+                      "k4#voided:4|rollback|2026-11-04T09", "k5||"],
+            await ListAsync(dataSource,
+                "SELECT idempotency_key || '|' || COALESCE(void_reason, '') || '|' || COALESCE(to_char(voided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24'), '')" +
+                " FROM wallet_ledger ORDER BY idempotency_key"));
+        Assert.Equal(["rabbit"], await ListAsync(dataSource, "SELECT destination FROM outbox"));
+        await using (var connection = await dataSource.OpenConnectionAsync(Ct))
+        {
+            var redpanda = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(connection,
+                "INSERT INTO outbox (id, destination, topic, key, type, payload) VALUES (gen_random_uuid(), 'redpanda', 't', 'k', 't', '{}')"));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, redpanda.SqlState);
+            var unexplained = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(connection,
+                "UPDATE wallet_ledger SET status = 'voided' WHERE idempotency_key = 'k5'"));   // a void needs its time and reason
+            Assert.Equal(PostgresErrorCodes.CheckViolation, unexplained.SqlState);
+        }
+    }
+
     private static async Task ExecuteAsync(NpgsqlConnection connection, string sql)
     {
         await using var command = new NpgsqlCommand(sql, connection);
@@ -279,5 +371,17 @@ public class MigrationTests(StackFixture stack)
         }
 
         return names;
+    }
+
+    private sealed class ListLogger<T> : ILogger<T>
+    {
+        public List<string> Lines { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Lines.Add($"{logLevel}: {formatter(state, exception)}");
     }
 }

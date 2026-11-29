@@ -18,7 +18,7 @@ public sealed record RedriveResponse(int Rows);
 /// Both need the <c>ops-admin</c> role (only Development dev tokens carry it).
 /// <list type="bullet">
 /// <item><c>POST /api/v1/admin/outbox/redrive</c>: every dead-lettered, unpublished outbox row (of one destination) is
-/// leasable again with its attempts at zero, e.g. after a Redpanda outage longer than <c>Outbox:MaxAttempts</c> allows.
+/// leasable again with its attempts at zero (a permanent failure fixed by hand). Only <c>rabbit</c> exists (spec drop-kafka).
 /// Order still holds: the relay never leases a row while an earlier row of its key is unpublished.</item>
 /// <item><c>POST /api/v1/admin/steps/redrive</c>: every dead-lettered step that is still Pending in its run's current
 /// epoch (of one run) loses its dead letter, its attempts go to zero and a fresh job is written to the outbox, in one
@@ -37,10 +37,10 @@ public static class RedriveEndpoints
                 return Forbidden();
             }
 
-            if (request?.Destination is { } destination && destination is not ("rabbit" or "redpanda"))
+            if (request?.Destination is { } destination && destination is not Rpg.Verification.OutboxDestination.Rabbit)
             {
                 return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Unknown destination",
-                    detail: "destination is rabbit, redpanda or absent (both).");
+                    detail: "destination is rabbit or absent.");
             }
 
             await migrations.EnsureMigratedAsync(ct);

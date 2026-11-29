@@ -7,6 +7,10 @@ wallet and ledger, versioned server-owned rules), `specs/settlement-outbox.md` (
 slice 5b `card-ui`; the numbers (odds, prices, dust rates, which cards are core after the retune) are slice 5c
 `card-balance`. This slice ships the mechanism with **placeholder numbers** in a seed file.
 
+> **Superseded in part by `specs/drop-kafka.md` (2026-11-29):** Redpanda, `Confluent.Kafka` and the domain events this spec
+> lists are gone. The outbox carries only RabbitMQ verification jobs (`VerifyStepJob`), the tables are the record (a rollback
+> is a `run_rollbacks` row, a void sets `wallet_ledger.voided_at` / `void_reason`), and acceptance scenario 3 is "RabbitMQ down".
+
 ## 1. Purpose & enterprise mapping
 
 **Purpose.** Hearthstone-style collecting. **All currency and all card ownership live on the server**: Godot holds neither,

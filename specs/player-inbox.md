@@ -19,8 +19,8 @@ it uploads the run at once ("Uploading your run…") and waits for its verificat
 
 - The inbox **informs**; it never decides money. A reward's gems are in the wallet when the worker releases them; a gift's gems are
   in the wallet when it is sent (Q2). A message that is never shown changes nothing.
-- One general pipeline for later senders: compensation, event gifts, the pack refund notice, the web dashboard (slice 7), a push
-  hint over SignalR ("you have mail", slice 7).
+- One general pipeline for later senders: compensation, event gifts, the pack refund notice, the web dashboard (slice 7). No push
+  hint: the game reads the inbox when it shows the main menu (SignalR dropped, user 2026-11-28).
 
 Backend components used:
 - **PostgreSQL**: a new table `player_inbox` (the source of truth for messages and their read state), written in the transactions
@@ -29,8 +29,7 @@ Backend components used:
 - **Rpg.Economy**: `PendingGems.ReleaseAsync` writes a reward message per released row; a new `Gifts` writes a gift (wallet, ledger,
   message) in one transaction.
 - **Verifier worker**: unchanged code path, one more insert inside its existing settlement transaction (through `Rpg.Economy`).
-- **Outbox → Redpanda**: `InboxMessageCreated` and `InboxMessagesRead` (analytics; slice 7's push will read them), `GiftGranted` on
-  the economy topic. Never published directly.
+- **No events** (spec `drop-kafka`): the inbox and gift tables are the record; analytics reads them.
 - **Not used:** RabbitMQ (no new queue), Redis (3.4).
 
 ## 2. Sequence flow
@@ -215,7 +214,6 @@ bucket `actions` on `read`.
 |---|---|---|
 | Worker killed after commit, before ack (scenario 2) | the redelivered step finds the rows released: no second message, no second payment | `StepProcessorTests` (inbox rows counted), e2e `verify_worker_kill` checks one message per mark |
 | The same step verified twice (scenario 1) | `source_key` unique + the release guard: one message | `StepProcessorTests` |
-| Redpanda down (scenario 3) | messages are written in Postgres; their `InboxMessageCreated` events drain from the outbox later | `OutboxTests` case with the new topic |
 | Redis flushed (scenario 4) | unaffected: nothing here reads Redis | `InboxTests` |
 | A tampered battle (scenario 5) | the 2002 verdict voids its pending rows: no message; the rest of the run is paid and announced | `StepProcessorTests`, e2e `inbox_tampered` |
 | A reward already paid this cycle, or voided by a rollback | no message | `StepProcessorTests` |
@@ -279,7 +277,7 @@ click → acknowledgement on the client → rewards on `GET /runs/{id}` with the
 (2026-11-21: "it allows for communication to the player from support or the devs. It also adds a proper pipeline to have queued
 messages like Isaac rewards once the run finishes on the main menu. We should add this slice before the game analytics as we will
 probably have the web dashboard interact with the player like sending gems or messages"). Written in the paying transaction, not
-through Kafka (a direct write is atomic with the payment; Redpanda carries the events about it). Kept from the earlier drafts: the
+through a broker (a direct write is atomic with the payment; since spec `drop-kafka` no event is written about it). Kept from the earlier drafts: the
 run verified before the menu, Go offline on every wait, the upload of a finished run when back online.
 
 Open questions:

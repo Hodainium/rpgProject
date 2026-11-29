@@ -248,7 +248,7 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Equal(fresh, collection.Owned.Select(o => o.CardId).Order().ToList());
         Assert.Equal(opened.Cards.Sum(c => c.DustGained), collection.Dust);
         Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM pack_openings"));
-        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM outbox WHERE type = 'PackOpened'"));
+        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM pack_ledger WHERE reason = 'open'"));
         Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM wallet_ledger WHERE reason = 'pack_buy' AND delta = -100"));
         Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM wallet_ledger WHERE currency = 'gems'"));
         Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM pack_ledger WHERE reason = 'open' AND delta = -1 AND opening_id IS NOT NULL"));
@@ -301,7 +301,7 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Equal(50, collection.Gems);
         Assert.Equal([new OwnedPackDto(StarterPack, 1)], collection.OwnedPacks);   // one pack spent, not two
         Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM pack_openings"));
-        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM outbox WHERE type = 'PackOpened'"));
+        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM pack_ledger WHERE reason = 'open'"));
     }
 
     [Fact]
@@ -607,7 +607,7 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Equal([new OwnedPackDto(StarterPack, 3)], collection.OwnedPacks);
         Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM wallet_ledger WHERE reason = 'pack_buy' AND delta = -300"));
         Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM pack_ledger WHERE reason = 'buy' AND delta = 3"));
-        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM outbox WHERE type = 'PackPurchased'"));
+        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM account_requests WHERE kind = 'pack_buy'"));
         // The same key with another count is another request.
         var other = await RefusedAsync(() => BuyAsync(client, count: 2, key: key));
         Assert.Equal((HttpStatusCode.Conflict, ApiErrors.RequestKeyReused), (other.StatusCode, other.ErrorCode));
@@ -639,7 +639,7 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Equal(committed.Value, retried);
         Assert.Equal(50, (await retrying.GetCollectionAsync(Ct)).Gems);
         Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM wallet_ledger WHERE reason = 'pack_buy'"));
-        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM outbox WHERE type = 'PackPurchased'"));
+        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM account_requests WHERE kind = 'pack_buy'"));
     }
 
     [Fact]
@@ -682,7 +682,7 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Empty(collection.OwnedPacks);
         Assert.Equal(0L, await CountAsync(factory,
             "SELECT (SELECT count(*) FROM pack_ledger) + (SELECT count(*) FROM pack_inventory) + (SELECT count(*) FROM account_requests)" +
-            " + (SELECT count(*) FROM wallet_ledger) + (SELECT count(*) FROM outbox WHERE type = 'PackPurchased')"));
+            " + (SELECT count(*) FROM wallet_ledger)"));
     }
 
     [Fact]
@@ -882,8 +882,6 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Equal(2L, await CountAsync(factory, "SELECT count(*) FROM pack_ledger WHERE reason = 'refund' AND pack_version = 3"));
         Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM wallet_ledger WHERE reason = 'pack_refund' AND delta = 80"));
         Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM wallet_ledger WHERE reason = 'pack_refund' AND delta = 30"));
-        Assert.Equal(2L, await CountAsync(factory,
-            "SELECT count(*) FROM outbox WHERE type = 'PackRefunded' AND (payload->'payload'->>'gemsRefunded')::int IN (80, 30)"));
         await AssertPackLedgerAsync(factory);
         var metrics = await factory.CreateClient().GetStringAsync("/metrics", Ct);
         Assert.Equal("5", Series(metrics, "rpg_packs_refunded_total", "pack=\"old\""));
@@ -923,7 +921,7 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Empty(again.Refunded);
         Assert.Equal(100, (await client.GetCollectionAsync(Ct)).Gems);
         Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM wallet_ledger WHERE reason = 'pack_refund'"));
-        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM outbox WHERE type = 'PackRefunded'"));
+        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM pack_ledger WHERE reason = 'refund'"));
         await AssertPackLedgerAsync(factory);
     }
 
@@ -1136,7 +1134,7 @@ public class CardCollectionTests(StackFixture stack)
         var collection = await client.GetCollectionAsync(Ct);
         Assert.Empty(collection.Owned);
         Assert.Equal(100, collection.Dust);
-        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM outbox WHERE type = 'CardDusted'"));
+        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM card_ledger WHERE reason = 'dust'"));
         await AssertCardLedgerAsync(factory);
         await AssertDustLedgerAsync(factory);
     }
@@ -1438,7 +1436,6 @@ public class CardCollectionTests(StackFixture stack)
 
         Assert.Equal((5, 1, 1), await store.SeedEconomyAsync(seed, 100_000, 100_000, DateTimeOffset.UtcNow, Ct));
         Assert.Equal(0L, await CountAsync(factory, $"SELECT count(*) FROM pack_types WHERE pack_id = '{BloodMoonPack}'"));
-        Assert.Equal(0L, await CountAsync(factory, $"SELECT count(*) FROM outbox WHERE key = 'rule:pack:{BloodMoonPack}'"));
 
         await store.SeedCatalogAsync(CatalogWithBloodMoon(), DateTimeOffset.UtcNow, Ct);   // the next deploy brings the whole set
 
@@ -1447,7 +1444,6 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Equal((0, 0, 0), await store.SeedEconomyAsync(seed, 100_000, 100_000, DateTimeOffset.UtcNow, Ct));
         Assert.Equal(1L, await CountAsync(factory, $"SELECT count(*) FROM pack_types WHERE pack_id = '{BloodMoonPack}'"));
         Assert.Equal(1L, await CountAsync(factory, $"SELECT count(*) FROM pack_types WHERE pack_id = '{StarterPack}'"));
-        Assert.Equal(1L, await CountAsync(factory, $"SELECT count(*) FROM outbox WHERE key = 'rule:pack:{BloodMoonPack}'"));
     }
 
     [Fact]
@@ -1562,7 +1558,7 @@ public class CardCollectionTests(StackFixture stack)
         var collection = await client.GetCollectionAsync(Ct);
         Assert.Equal("craft", Assert.Single(collection.Owned).Source);
         Assert.Equal(100, collection.Dust);
-        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM outbox WHERE type = 'CardCrafted'"));
+        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM card_ledger WHERE reason = 'craft'"));
         await AssertCardLedgerAsync(factory);
     }
 
@@ -1725,7 +1721,7 @@ public class CardCollectionTests(StackFixture stack)
         Assert.All([badSum, badSet, badFirst, badMin, .. badSizes], e => Assert.Equal((HttpStatusCode.BadRequest, ApiErrors.CardRuleInvalid), (e.StatusCode, e.ErrorCode)));
         Assert.Equal(3L, await CountAsync(factory, "SELECT count(*) FROM pack_types WHERE pack_id = 'p' OR pack_id = 'descent-pack'"));
         Assert.Equal(20, (await admin.ListPackTypesAsync(Ct)).PackTypes.Single(p => p.PackId == "p").PriceGems);
-        Assert.Equal(2L, await CountAsync(factory, "SELECT count(*) FROM outbox WHERE type = 'PackTypeChanged' AND payload->'payload'->>'packId' = 'p'"));
+        Assert.Equal(2L, await CountAsync(factory, "SELECT count(*) FROM pack_types WHERE pack_id = 'p' AND created_by <> ''"));
     }
 
     [Fact]
