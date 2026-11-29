@@ -70,6 +70,20 @@ Statuses: ⬜ Not started · ⏭️ Next · 📝 Spec written · 🔨 Implementi
 **Claude keeps this table current:** update it whenever `/spec`, `/implement` or `/sync-spec` moves a slice, and
 include the change in that slice's commit.
 
+## Open issues
+Small known problems outside any slice, parked until there is a reason to fix them (none affects play, rewards or
+verification). Fix one when its code is next touched, or batch them in a `fix/` branch; remove the line when it is fixed.
+- **`tools/e2e.sh` with no arguments always fails** (found 2026-11-29, drop-kafka review): the run-alone guard counts
+  `outbox_rabbit_down` (it stops the shared RabbitMQ) as a problem whenever more than one scenario is picked, so the default
+  "every scenario" run exits 1 before starting. Naming the scenarios works. Fix: run the parallel batch, then the run-alone
+  scenarios one at a time.
+- **The e2e harness writes its answer file non-atomically** (found 2026-11-29): `printf '%s' "$answer" > "$control/done"`
+  creates the file before writing it, so `e2e.gd` can read an empty answer and fail a fault step (seen once in about 60
+  scenario runs, `verify_fabricated_conditions`). Fix: write `done.tmp`, then `mv` it to `done`.
+- **`RunAggregator`'s `kind` argument is unused** (found 2026-11-29): `EndRunAsync` and `RollBackCoreAsync` take `kind`
+  ("Step" / "Genesis") and nothing reads it; `run_rollbacks.rejected_step_no = -1` is what marks a failed start. Fix: drop
+  the parameter, or store it in `run_rollbacks` if a reader needs it.
+
 ## Changing the roadmap
 The roadmap is a living plan. Slices can be reordered, split, merged, added or dropped whenever the user decides.
 - Edit the slice list and the table together, so they never disagree.
@@ -249,6 +263,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   Redpanda and the 18 domain events go, the tables are the record, the outbox carries only verification jobs. 7b gains the
   rule that no history is purged before 4b's aggregates or an archive cover it. The 4b, Redis-plan, 6, 7 and 4e texts that
   still name Redpanda are updated by the drop-kafka PR.
+- 2026-11-29: an "Open issues" section for small known problems outside any slice (user: park them, they are small and
+  affect nothing); the first three come from the drop-kafka review.
 
 
 ## Design tuning: any time, not just in breaks
