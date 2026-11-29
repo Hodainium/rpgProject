@@ -1,0 +1,52 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://combat/battle_ability.gd" id="1_l7q23"]
+[ext_resource type="Script" path="res://combat/execution_row.gd" id="2_dbno8"]
+[ext_resource type="Resource" path="res://content/demo/effects/damage.tres" id="3_b2lx0"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_bloom_heal_3.tres" id="4_m4dtw"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_bloom_atk.tres" id="5_7cyd7"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_lash_heal.tres" id="6_7a224"]
+[ext_resource type="Animation" path="res://content/demo/animations/lb_bloom.tres" id="7_h307i"]
+[ext_resource type="Resource" path="res://content/demo/queries/not_controlled.tres" id="8_qyn8m"]
+
+[sub_resource type="Resource" id="Resource_8xdlr"]
+script = ExtResource("2_dbno8")
+id = &"lash"
+effect = ExtResource("3_b2lx0")
+damage_mode = 2
+tags = Array[StringName]([&"Damage.Type.Physical"])
+aim = 4
+multiplier_x100 = 7500
+toughness_x100 = 2000
+
+[sub_resource type="Resource" id="Resource_otbf2"]
+script = ExtResource("2_dbno8")
+id = &"bless"
+effect = ExtResource("4_m4dtw")
+aim = 2
+
+[sub_resource type="Resource" id="Resource_ymyhd"]
+script = ExtResource("2_dbno8")
+id = &"rally"
+effect = ExtResource("5_7cyd7")
+aim = 2
+
+[sub_resource type="Resource" id="Resource_5orse"]
+script = ExtResource("2_dbno8")
+id = &"mend"
+effect = ExtResource("6_7a224")
+aim = 3
+
+[node name="LbBloom3" type="Node" unique_id=145769403]
+script = ExtResource("1_l7q23")
+targeting = 5
+asset_tags = Array[StringName]([&"Ability.Role.Damage", &"Ability.Role.Heal", &"Ability.Role.Buff", &"Ability.Type.FollowUp"])
+meter_attribute = "energy"
+meter_threshold_of = "max_energy"
+meter_threshold_percent_x100 = 10000
+executions = Array[ExtResource("2_dbno8")]([SubResource("Resource_8xdlr"), SubResource("Resource_otbf2"), SubResource("Resource_ymyhd"), SubResource("Resource_5orse")])
+animation = ExtResource("7_h307i")
+description = "Casts itself when the ult bar is full: Verdant Lash, 75% ATK Physical to every enemy; every ally heals 35% of their max HP and gets +20% ATK for 2 turns; the most hurt ally heals 8% more."
+ability_name = "Bloom III"
+ability_tag = &"Ability.Ult.Bloom3"
+activation_query = ExtResource("8_qyn8m")

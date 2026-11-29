@@ -1,0 +1,28 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://combat/battle_ability.gd" id="1_sd0c5"]
+[ext_resource type="Script" path="res://combat/execution_row.gd" id="2_yligh"]
+[ext_resource type="Resource" path="res://tests/fixtures/effects/damage.tres" id="3_vg0ko"]
+[ext_resource type="Resource" path="res://tests/fixtures/effects/heal.tres" id="4_wj3dl"]
+[ext_resource type="Animation" path="res://tests/fixtures/animations/vd_mend.tres" id="5_w1yn6"]
+
+[sub_resource type="Resource" id="Resource_2ebng"]
+script = ExtResource("2_yligh")
+id = &"hit"
+effect = ExtResource("3_vg0ko")
+damage_mode = 1
+tags = Array[StringName]([&"Damage.Type.Physical"])
+flat_damage_x100 = 2000
+
+[sub_resource type="Resource" id="Resource_ocj1n"]
+script = ExtResource("2_yligh")
+id = &"mend"
+effect = ExtResource("4_wj3dl")
+aim = 3
+
+[node name="VdMend" type="Node" unique_id=1156372017]
+script = ExtResource("1_sd0c5")
+asset_tags = Array[StringName]([&"Ability.Role.Damage", &"Ability.Role.Heal"])
+executions = Array[ExtResource("2_yligh")]([SubResource("Resource_2ebng"), SubResource("Resource_ocj1n")])
+animation = ExtResource("5_w1yn6")
+ability_tag = &"Fixture.Ability.VdMend"

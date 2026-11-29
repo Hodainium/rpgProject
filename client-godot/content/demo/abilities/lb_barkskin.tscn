@@ -1,0 +1,21 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://combat/battle_ability.gd" id="1_xst6y"]
+[ext_resource type="Script" path="res://combat/execution_row.gd" id="2_5nk75"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_barkskin.tres" id="3_kbt30"]
+[ext_resource type="Animation" path="res://content/demo/animations/rally_horn.tres" id="4_5h6j3"]
+
+[sub_resource type="Resource" id="Resource_vjbr1"]
+script = ExtResource("2_5nk75")
+id = &"rally"
+effect = ExtResource("3_kbt30")
+
+[node name="LbBarkskin" type="Node" unique_id=227170327]
+script = ExtResource("1_xst6y")
+targeting = 4
+executions = Array[ExtResource("2_5nk75")]([SubResource("Resource_vjbr1")])
+animation = ExtResource("4_5h6j3")
+description = "The party: +10% DEF."
+ability_name = "Barkskin"
+ability_tag = &"Ability.Passive.Barkskin"
+trigger_event_tag = &"Event.Battle.Start"

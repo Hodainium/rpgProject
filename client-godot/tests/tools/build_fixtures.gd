@@ -60,6 +60,7 @@ func _ready() -> void:
 	_build_level_cap()
 	_build_auto_support()
 	_build_second_pack()
+	_build_lifebinder()
 	_build_views()
 	print("Fixtures under %s: %d file(s) written" % [ROOT, _written])
 	get_tree().quit(0)
@@ -944,6 +945,40 @@ func _build_second_pack() -> void:
 	bleeder.tags.assign([&"Fixture.Character.Bleeder"])
 	_save_world("characters", "bleeder", bleeder)
 	_build_second_pack_items()
+
+
+## Spec descent-lifebinder 6 and D5: the verdant, a fixture Lifebinder on FixtureBloodAttributeSet, built on row aims. Its basic
+## hits an enemy and heals the most hurt ally (a row aimed LOWEST_ALLY); every heal the party receives (Event.Heal.Received /
+## Event.Ally.Heal.Received) fills its `meter`; at 20% of its max HP the meter fires the bloom, one self-cast follow-up whose
+## rows strike a random enemy (RANDOM_ENEMY) and heal the party (ALL_ALLIES); a meter ability's heals carry Hit.Meter, so the
+## bloom never refills the meter. No pool, run or older encounter names it, so no older golden changes.
+func _build_lifebinder() -> void:
+	var D := ExecutionRow.DamageMode
+	var T := ExecutionRow.Targets
+	var B := BattleAbility.Targeting
+	var physical := [&"Damage.Type.Physical"]
+	var mend := _row("mend", "heal", D.USE_EFFECT, 0, T.ALL)
+	mend.aim = ExecutionRow.Aim.LOWEST_ALLY
+	_ability("vd_mend", "Fixture.Ability.VdMend", B.SINGLE_ENEMY, [_row("hit", "damage", D.FLAT, 20, T.ALL, physical), mend],
+		[[0.1, "hit"], [0.2, "mend"]])
+	for fill in [["vd_grace", "VdGrace", Battle.EVENT_HEAL_RECEIVED], ["vd_grace_ally", "VdGraceAlly", Battle.EVENT_ALLY_HEAL_RECEIVED]]:
+		var row := _row("fill", "bp_meter_fill", D.EVENT_AMOUNT, 0, T.ALL)
+		row.multiplier_x100 = Fixed.from_typed(100)
+		_ability(fill[0], "Fixture.Ability." + fill[1], B.SELF, [row], [[0.0, "fill"]], [], null, {"trigger": fill[2]})
+	var lash := _row("lash", "damage", D.FLAT, 40, T.ALL, physical)
+	lash.aim = ExecutionRow.Aim.RANDOM_ENEMY
+	var bloom := _row("bloom", "heal", D.USE_EFFECT, 0, T.ALL)
+	bloom.aim = ExecutionRow.Aim.ALL_ALLIES
+	_ability("vd_bloom", "Fixture.Ability.VdBloom", B.SELF, [lash, bloom], [[0.1, "lash"], [0.2, "bloom"]], [], null,
+		{"meter": "meter", "meter_of": "max_hp", "meter_percent": 20, "asset_tags": [BattleAbility.FOLLOW_UP_TAG]})
+	var stats := {"crit_rate": 0, "crit_dmg": 50, "max_mp": 60, "mp": 60, "energy": 0, "sp_basic": 0, "max_toughness": 0,
+		"toughness": 0, "weakness_dmg": 150, "toughness_dmg": 0, "broken_dmg": 0}
+	var verdant := CharacterDefinition.new()
+	_fill_unit(verdant, "fixture.character.verdant", {"max_hp": 1000, "hp": 1000, "atk": 300, "def": 250, "spd": 125}, stats,
+		["vd_mend", "vd_grace", "vd_grace_ally", "vd_bloom"], Color.SEA_GREEN, BLOOD_ATTRIBUTE_SET)
+	verdant.tags.assign([&"Fixture.Character.Verdant"])
+	verdant.selectable = false  # a unit for the kernel hooks only: never in a drawn party
+	_save_world("characters", "verdant", verdant)
 
 
 ## Spec second-pack step 3: the item hooks on one unit, the binder (FixtureBlood2AttributeSet): a flurry of RANDOM rows, a

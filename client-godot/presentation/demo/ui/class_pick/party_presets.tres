@@ -69,6 +69,12 @@ id = &"open_veins"
 display_name = "Open Veins"
 members = Array[StringName]([&"demo.character.bloodletter", &"demo.character.plaguewright", &"demo.character.bulwark", &"demo.character.cleric"])
 
+[sub_resource type="Resource" id="verdant_grove"]
+script = ExtResource("1_preset")
+id = &"verdant_grove"
+display_name = "Verdant Grove"
+members = Array[StringName]([&"demo.character.lifebinder", &"demo.character.ranger", &"demo.character.ember_knight", &"demo.character.bulwark"])
+
 [resource]
 script = ExtResource("2_list")
-presets = Array[ExtResource("1_preset")]([SubResource("classic_four"), SubResource("iron_wall"), SubResource("break_squad"), SubResource("firestorm"), SubResource("deep_freeze"), SubResource("plague_house"), SubResource("night_court"), SubResource("silver_hunt"), SubResource("blood_rite"), SubResource("full_moon"), SubResource("open_veins")])
+presets = Array[ExtResource("1_preset")]([SubResource("classic_four"), SubResource("iron_wall"), SubResource("break_squad"), SubResource("firestorm"), SubResource("deep_freeze"), SubResource("plague_house"), SubResource("night_court"), SubResource("silver_hunt"), SubResource("blood_rite"), SubResource("full_moon"), SubResource("open_veins"), SubResource("verdant_grove")])

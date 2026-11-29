@@ -65,7 +65,7 @@ static func roles_of(ability: BattleAbility) -> Array[StringName]:
 		if row == null:
 			continue
 		var effect := row.effect
-		if ability.targets_enemies():
+		if row.aims_enemies(ability):  # spec descent-lifebinder D5: a row's own aim (else the ability's side)
 			if row.damage_mode != ExecutionRow.DamageMode.USE_EFFECT \
 					or effect != null and effect.policy == GameplayEffect.DurationPolicy.INSTANT and not effect.executions.is_empty():
 				found[AutoPolicy.ROLE_DAMAGE] = true

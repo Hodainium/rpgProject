@@ -1,0 +1,41 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://combat/battle_ability.gd" id="1_lqtvg"]
+[ext_resource type="Script" path="res://combat/execution_row.gd" id="2_1yjlv"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_seedburst_heal.tres" id="3_d287y"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_seedburst_regen.tres" id="4_jefk2"]
+[ext_resource type="Animation" path="res://content/demo/animations/lb_seedburst.tres" id="5_my3bb"]
+[ext_resource type="Resource" path="res://content/demo/effects/sp_cost_53.tres" id="6_sqodg"]
+
+[sub_resource type="Resource" id="Resource_d0dqf"]
+script = ExtResource("2_1yjlv")
+id = &"bless"
+effect = ExtResource("3_d287y")
+
+[sub_resource type="Resource" id="Resource_rlqvj"]
+script = ExtResource("2_1yjlv")
+id = &"regen"
+effect = ExtResource("4_jefk2")
+
+[sub_resource type="Resource" id="Resource_145cp"]
+script = ExtResource("2_1yjlv")
+id = &"bless2"
+effect = ExtResource("3_d287y")
+aim = 3
+
+[sub_resource type="Resource" id="Resource_hqq1k"]
+script = ExtResource("2_1yjlv")
+id = &"regen2"
+effect = ExtResource("4_jefk2")
+aim = 3
+
+[node name="LbSeedburst" type="Node" unique_id=339188228]
+script = ExtResource("1_lqtvg")
+targeting = 3
+asset_tags = Array[StringName]([&"Ability.Role.Heal", &"Ability.Role.Buff", &"Ability.Usage.Battle"])
+executions = Array[ExtResource("2_1yjlv")]([SubResource("Resource_d0dqf"), SubResource("Resource_rlqvj"), SubResource("Resource_145cp"), SubResource("Resource_hqq1k")])
+animation = ExtResource("5_my3bb")
+description = "One ally, then the most hurt ally (the same one twice when it is both), heals 18% of their max HP and gets Regen for 2 turns."
+ability_name = "Seedburst"
+ability_tag = &"Ability.Seedburst"
+cost_effect = ExtResource("6_sqodg")

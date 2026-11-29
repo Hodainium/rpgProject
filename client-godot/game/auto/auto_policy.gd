@@ -30,6 +30,9 @@ const SPREAD_HURT: int = 2      # allies under SPREAD_BELOW that make the party 
 const BUFF_LACKING: int = 2     # living allies that must lack a party buff's status (spec auto-support 3.3)
 const BUFF_SKIP_BELOW: int = 25 # % of max HP: no party buff when every enemy is under it
 const HEAL_BELOW: int = 45      # % of max HP
+## % of max HP: an ally under it makes healing urgent, and the heal step ranks by healing alone, a move's hit only breaking
+## ties (spec descent-lifebinder final review, option 2, the user's pick 2026-11-28: 35, under HEAL_BELOW)
+const HEAL_URGENT_BELOW: int = 35
 const MP_RESERVE: int = 30      # % of max MP
 const CLEANSE_AT: int = 2       # debuffs on one ally
 const SPEND_RATIO: int = 150    # % of the best basic's score a costed move must reach (spec skill-points 3.4)
@@ -181,15 +184,20 @@ func _choose(battle: Battle, unit: BattleUnit) -> Dictionary:
 	var basic := {}
 	var basic_score := -1
 	for ability in actions:
-		if not ability.targets_enemies():
+		# Spec descent-lifebinder (final review): a move for its own side that strikes through an aimed row (World Tree)
+		# competes here too, untargeted ones only (the pick has no ally to name).
+		if not ability.targets_enemies() and not (strikes_through_aims(ability) and not ability.needs_target()):
 			continue
 		var is_basic := ability.asset_tags.has(BASIC_TAG)
 		if rhythm and not is_basic and not affordable_above(unit, ability, reserve):
 			continue
 		if not rhythm and _saving_mp(unit, ability):
 			continue
+		var healing := party_healing(battle, unit, ability)  # what it also heals, the same on every target
 		for target in _targets(battle, unit, ability):
 			var score := score_of(battle, unit, ability, target)
+			if score > 0:
+				score += healing  # review fix: only on a hit worth making, so a drained hit is never cast for its heal
 			var choice := {"ability": ability.ability_tag, "target": target.unit_id if ability.needs_target() else &""}
 			if rhythm and is_basic:
 				if score > basic_score:
@@ -282,9 +290,14 @@ static func has_role(ability: BattleAbility, role: StringName) -> bool:
 
 # --- Scoring ---------------------------------------------------------------------------------------------------------------
 
-## The estimated value of `ability` aimed at `target` (whole numbers; higher is better, 0 = useless).
+## The estimated value of `ability` aimed at `target` against the enemies (whole numbers; higher is better, 0 = useless):
+## its unaimed rows on the move's own enemy targets, plus (spec descent-lifebinder D5, final review) its rows aimed at the
+## enemies on the units they reach (`_aimed_value`). A move aimed at its own side scores only its aimed rows.
 @warning_ignore("integer_division")
 static func score_of(battle: Battle, unit: BattleUnit, ability: BattleAbility, target: BattleUnit) -> int:
+	var total := _aimed_value(battle, unit, ability)
+	if not ability.targets_enemies() or target == null:
+		return total
 	var hit: Array[BattleUnit] = [target]
 	if ability.targeting == BattleAbility.Targeting.ALL_ENEMIES:
 		hit = _enemies_of(battle, unit)
@@ -292,7 +305,6 @@ static func score_of(battle: Battle, unit: BattleUnit, ability: BattleAbility, t
 	if ability.targeting == BattleAbility.Targeting.BLAST_ENEMY:
 		neighbours = _neighbours(battle, unit, target)
 	var pool := maxi(hit.size() + neighbours.size(), 1)  # spec second-pack: a RANDOM row lands on one of these
-	var total := 0
 	for index in hit.size():
 		var other := hit[index]
 		var value := _value_on(unit, ability, other, pool)
@@ -304,14 +316,104 @@ static func score_of(battle: Battle, unit: BattleUnit, ability: BattleAbility, t
 	return total
 
 
+## Spec descent-lifebinder D5 (final review): what the rows aimed at the enemies are worth: an ALL_ENEMIES row on every enemy
+## that is up, a RANDOM_ENEMY row the average over them (one draw).
+@warning_ignore("integer_division")
+static func _aimed_value(battle: Battle, unit: BattleUnit, ability: BattleAbility) -> int:
+	if not strikes_through_aims(ability):
+		return 0
+	var total := 0
+	for row in ability.executions:
+		if row == null or not row.aim in [ExecutionRow.Aim.ALL_ENEMIES, ExecutionRow.Aim.RANDOM_ENEMY]:
+			continue
+		var spread := _aimed_spread(battle, unit, row)
+		var sum := 0
+		for enemy in spread["units"]:
+			sum += _value_on(unit, ability, enemy, spread["pool"], row)
+		total += sum / int(spread["divisor"])
+	return total
+
+
+## Review fix: the enemies a row aimed at the enemies is scored on, as Battle resolves it: {"units", "pool" (a RANDOM
+## narrowing's draw: each counts 1/pool), "divisor" (the average for a one-unit draw)}. ALL_ENEMIES on every enemy that is
+## up (PRIMARY: only the first living enemy, the list's first, since the aim has no primary); RANDOM_ENEMY the average over
+## them (one unit: a RANDOM or PRIMARY narrowing changes nothing, an ADJACENT one never lands).
+static func _aimed_spread(battle: Battle, unit: BattleUnit, row: ExecutionRow) -> Dictionary:
+	var alive := _enemies_of(battle, unit)
+	var up: Array[BattleUnit] = []
+	for enemy in alive:
+		if enemy.is_up():
+			up.append(enemy)
+	var none := {"units": [] as Array[BattleUnit], "pool": 1, "divisor": 1}
+	if up.is_empty():
+		return none
+	if row.aim == ExecutionRow.Aim.RANDOM_ENEMY:
+		return none if row.targets == ExecutionRow.Targets.ADJACENT else {"units": up, "pool": 1, "divisor": up.size()}
+	if row.targets == ExecutionRow.Targets.PRIMARY:
+		var first: Array[BattleUnit] = []
+		if alive[0].is_up():
+			first.append(alive[0])
+		return {"units": first, "pool": 1, "divisor": 1}
+	return {"units": up, "pool": up.size(), "divisor": 1}
+
+
+## Spec descent-lifebinder D5: whether some row aims at the enemies on its own (Bloom's and World Tree's Lash).
+static func strikes_through_aims(ability: BattleAbility) -> bool:
+	return ability.executions.any(func(row: ExecutionRow) -> bool:
+		return row != null and row.aim in [ExecutionRow.Aim.ALL_ENEMIES, ExecutionRow.Aim.RANDOM_ENEMY])
+
+
+## Spec descent-lifebinder (final review, the user's call 2026-11-28): a move that strikes and heals is worth both. The
+## effective healing (Σ min(RestoreReader HP, HP missing), as the heal step counts it) its rows give the living allies that
+## are up, when cast at `target`: its rows aimed at allies, and on a move aimed at its own side its own rows too.
+static func party_healing(battle: Battle, unit: BattleUnit, ability: BattleAbility, target: BattleUnit = null) -> int:
+	var lowest := battle.lowest_ally(unit)
+	var own: Array[BattleUnit] = []
+	if not ability.targets_enemies():
+		if not ability.needs_target():
+			for ally in _reached(battle, unit, ability):
+				if ally.is_up():
+					own.append(ally)
+		elif target != null:
+			own.append(target)
+	var reach := _heal_reach(battle, unit, ability, own)
+	var has_primary := ability.needs_target() or ability.targeting == BattleAbility.Targeting.SELF
+	var healing := 0
+	for index in reach.size():
+		var ally := reach[index]
+		var missing := maxi(ally.stat(BattleUnit.MAX_HP) - ally.stat(BattleUnit.HP), 0)
+		healing += mini(RestoreReader.hp_restore(ability, unit, ally, index == 0, has_primary, lowest, index >= own.size()),
+			missing)
+	return healing
+
+
+## Review fix: the allies a heal reaches: its own targets (`own`) first, then, for a row aimed at allies on its own, every
+## other ally it reaches that is up (ALL_ALLIES or LOWEST_ALLY: the party; SELF: the caster). Those extra allies count
+## only the aimed rows (RestoreReader's aimed_only).
+static func _heal_reach(battle: Battle, unit: BattleUnit, ability: BattleAbility, own: Array[BattleUnit]) -> Array[BattleUnit]:
+	var reach: Array[BattleUnit] = own.duplicate()
+	var party_aim := false
+	var self_aim := false
+	for row in ability.executions:
+		if row != null:
+			party_aim = party_aim or row.aim in [ExecutionRow.Aim.ALL_ALLIES, ExecutionRow.Aim.LOWEST_ALLY]
+			self_aim = self_aim or row.aim == ExecutionRow.Aim.SELF
+	for ally in _party(battle):
+		if ally.is_up() and not reach.has(ally) and (party_aim or (self_aim and ally == unit)):
+			reach.append(ally)
+	return reach
+
+
 @warning_ignore("integer_division")
 ## `pool`: how many units the score is summed over; a RANDOM row (spec second-pack: one draw among them) counts 1/pool on each.
-static func _value_on(unit: BattleUnit, ability: BattleAbility, target: BattleUnit, pool: int = 1) -> int:
+## `only`: score that row alone (an aimed one); else every unaimed row (the move's own targets).
+static func _value_on(unit: BattleUnit, ability: BattleAbility, target: BattleUnit, pool: int = 1,
+		only: ExecutionRow = null) -> int:
 	var damage := 0
 	var breaks := false
 	var status_value := 0
 	for row in ability.executions:
-		if row == null:
+		if row == null or (row != only if only != null else row.aim != ExecutionRow.Aim.ABILITY):
 			continue
 		var base := 0
 		if row.damage_mode == ExecutionRow.DamageMode.SCALED:
@@ -427,13 +529,19 @@ func _party_buff(battle: Battle, unit: BattleUnit, actions: Array[BattleAbility]
 	var best_lacking := 0
 	var best_cost := 0
 	for ability in actions:
-		if not has_role(ability, ROLE_BUFF) or has_role(ability, ROLE_HEAL) \
-				or ability.targeting != BattleAbility.Targeting.ALL_ALLIES or ability.is_ultimate():
+		# Spec descent-lifebinder D5 (final review): a strike whose ALL_ALLIES row buffs the party counts too, aimed at the
+		# enemy it scores best.
+		var striking := ability.targets_enemies()
+		if not has_role(ability, ROLE_BUFF) or has_role(ability, ROLE_HEAL) or ability.is_ultimate() \
+				or not (ability.targeting == BattleAbility.Targeting.ALL_ALLIES or striking):
 			continue
 		if not affordable_above(unit, ability, reserve):
 			continue
 		var tags := _buff_tags(ability, true)
 		if tags.is_empty():
+			continue
+		var aimed: BattleUnit = _best_scored_target(battle, unit, ability) if striking else null
+		if striking and aimed == null:
 			continue
 		var lacking := 0
 		for ally in party:
@@ -443,7 +551,7 @@ func _party_buff(battle: Battle, unit: BattleUnit, actions: Array[BattleAbility]
 			continue
 		var cost := CostReader.sp_cost(ability, unit.asc)
 		if best.is_empty() or lacking > best_lacking or (lacking == best_lacking and cost > best_cost):
-			best = {"ability": ability.ability_tag, "target": &""}
+			best = {"ability": ability.ability_tag, "target": aimed.unit_id if aimed != null and ability.needs_target() else &""}
 			best_lacking = lacking
 			best_cost = cost
 	return best
@@ -463,31 +571,54 @@ static func _nearly_won(battle: Battle, unit: BattleUnit) -> bool:
 ## Spec auto-support 3.2: the heal with the most effective healing (Σ min(restored HP, HP missing) over the living allies
 ## it reaches); a costlier heal must reach HEAL_STEP% of every cheaper one's (the most of them), or (D6) only match it when it also
 ## cleanses an afflicted ally it reaches. Ties: the lower SP cost, the most hurt target, grant order, slot. Sets
-## last_detail to "E=<whole HP>"; {} when no heal restores anything.
+## last_detail to "E=<whole HP>"; {} when no heal restores anything. Spec descent-lifebinder (final review, the user's call):
+## the comparison is on "value", the effective healing plus what the move also hits (score_of), so a move that heals and
+## strikes is worth both; a pure heal's value is its healing, as before. While healing is urgent (an ally under
+## HEAL_URGENT_BELOW%) the value is the healing alone and the hit only breaks ties (option 2, the user's pick).
 @warning_ignore("integer_division")
 func _heal(battle: Battle, unit: BattleUnit, actions: Array[BattleAbility]) -> Dictionary:
 	var candidates: Array[Dictionary] = []
+	var lowest := battle.lowest_ally(unit)  # spec descent-lifebinder D5: where a LOWEST_ALLY heal row lands
 	for order in actions.size():
 		var ability := actions[order]
-		if not has_role(ability, ROLE_HEAL) or ability.targets_enemies() or ability.targets_dead():
+		if not has_role(ability, ROLE_HEAL) or ability.targets_dead():
 			continue
 		var cost := heal_cost(ability, unit)
 		var cleanses := has_role(ability, ROLE_CLEANSE)
-		if ability.needs_target():
+		if ability.targets_enemies():
+			# Spec descent-lifebinder D5 (final review): a move that strikes and heals through an aimed row (Mending Strike).
+			# It heals the same allies whatever enemy it hits, so it is aimed where Auto would score the hit best.
+			if not RestoreReader.reads_hp(ability):
+				continue
+			var aimed := _best_scored_target(battle, unit, ability)
+			if aimed == null:
+				continue  # review fix: no enemy worth hitting (every one drains it): never cast for its heal
+			var allies := _heal_reach(battle, unit, ability, [] as Array[BattleUnit])
+			if not allies.is_empty():
+				_add_heal(candidates, unit, ability, order, cost, cleanses, allies, aimed if ability.needs_target() else null,
+					false, lowest, score_of(battle, unit, ability, aimed), 0)
+		elif ability.needs_target():
+			var strike := _aimed_value(battle, unit, ability)  # final review: what it also hits (the user's call)
 			for target in battle.target_candidates(unit, ability):
 				if target.alive:
 					var single: Array[BattleUnit] = [target]
-					_add_heal(candidates, unit, ability, order, cost, cleanses, single, target, true)
+					# Review fix: plus the other allies a party-aimed row of it reaches (only that row counts on them).
+					_add_heal(candidates, unit, ability, order, cost, cleanses, _heal_reach(battle, unit, ability, single),
+						target, true, lowest, strike, 1)
 		else:
 			var reached: Array[BattleUnit] = []
 			for ally in _reached(battle, unit, ability):
 				if ally.is_up():  # as Battle applies rows: a unit at 0 HP whose death isn't settled gets nothing
 					reached.append(ally)
-			if not reached.is_empty():
-				_add_heal(candidates, unit, ability, order, cost, cleanses, reached, null,
-					ability.targeting == BattleAbility.Targeting.SELF)
+			var reach := _heal_reach(battle, unit, ability, reached)
+			if not reach.is_empty():
+				_add_heal(candidates, unit, ability, order, cost, cleanses, reach, null,
+					ability.targeting == BattleAbility.Targeting.SELF, lowest, _aimed_value(battle, unit, ability), reached.size())
 	if candidates.is_empty():
 		return {}
+	if _heal_urgent(battle):
+		for candidate in candidates:
+			candidate["value"] = candidate["healing"]  # urgent: the most real healing wins; the hit only breaks ties
 	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:  # ints only: SP cost, grant order, slot
 		if a["cost"] != b["cost"]:
 			return a["cost"] < b["cost"]
@@ -495,29 +626,31 @@ func _heal(battle: Battle, unit: BattleUnit, actions: Array[BattleAbility]) -> D
 			return a["order"] < b["order"]
 		return a["slot"] < b["slot"])
 	var best: Dictionary = candidates[0]
-	var cheaper := 0  # the most healing among the candidates cheaper than the one being compared
+	var cheaper := 0  # the most value (healing plus what it also hits) among the candidates cheaper than the one being compared
 	var level_cost: int = candidates[0]["cost"]
-	var level_most: int = candidates[0]["healing"]
+	var level_most: int = candidates[0]["value"]
 	for index in range(1, candidates.size()):
 		var other: Dictionary = candidates[index]
 		if other["cost"] != level_cost:
 			cheaper = maxi(cheaper, level_most)
 			level_cost = other["cost"]
 			level_most = 0
-		level_most = maxi(level_most, other["healing"])
+		level_most = maxi(level_most, other["value"])
 		# Spec auto-support 3.2: a heal costlier than others must reach HEAL_STEP% of every cheaper heal (their best), or
 		# (D6) only match it when it also cleanses; one that doesn't may not win, even against a pick at its own cost.
-		var qualifies: bool = other["healing"] * 100 >= cheaper * HEAL_STEP \
-			or (other["cleanses"] and other["afflicted"] and other["healing"] >= cheaper)
+		var qualifies: bool = other["value"] * 100 >= cheaper * HEAL_STEP \
+			or (other["cleanses"] and other["afflicted"] and other["value"] >= cheaper)
 		var wins := false
 		if not qualifies:
 			wins = false
 		elif other["cost"] > best["cost"]:
 			wins = true
-		elif other["healing"] != best["healing"]:
-			wins = other["healing"] > best["healing"]
+		elif other["value"] != best["value"]:
+			wins = other["value"] > best["value"]
+		elif other["strike"] != best["strike"]:
+			wins = other["strike"] > best["strike"]  # same cost and value: the one that also hits more
 		else:
-			wins = other["hurt"] < best["hurt"]  # same cost and healing: the most hurt target (then grant order, slot)
+			wins = other["hurt"] < best["hurt"]  # same cost and value: the most hurt target (then grant order, slot)
 		if wins:
 			best = other
 	last_healing = int(best["healing"])
@@ -541,23 +674,32 @@ static func heal_cost(ability: BattleAbility, unit: BattleUnit) -> int:
 
 
 ## One heal candidate: `reached` the living allies it heals (the first is its primary, or its first target), `target` its
-## target (null when untargeted), `has_primary` as RestoreReader.restore_of. Dropped when it heals nothing.
+## target (null when untargeted), `has_primary` as RestoreReader.restore_of, `own_count` how many of `reached` are its own
+## targets (the rest only an aimed row reaches; -1 = all), `strike` what it also hits (score_of; spec
+## descent-lifebinder final review: a move that strikes and heals is ranked by both, as "value"). Dropped when it heals nothing.
 static func _add_heal(candidates: Array[Dictionary], unit: BattleUnit, ability: BattleAbility, order: int, cost: int,
-		cleanses: bool, reached: Array[BattleUnit], target: BattleUnit, has_primary: bool) -> void:
+		cleanses: bool, reached: Array[BattleUnit], target: BattleUnit, has_primary: bool, lowest: BattleUnit = null,
+		strike: int = 0, own_count: int = -1) -> void:
 	var healing := 0
 	var hurt := 100
 	var afflicted := false
+	var own := reached.size() if own_count < 0 else own_count  # review fix: the rest are reached by an aimed row only
 	for index in reached.size():
 		var ally := reached[index]
 		var missing := maxi(ally.stat(BattleUnit.MAX_HP) - ally.stat(BattleUnit.HP), 0)
-		healing += mini(RestoreReader.hp_restore(ability, unit, ally, index == 0, has_primary), missing)
+		healing += mini(RestoreReader.hp_restore(ability, unit, ally, index == 0, has_primary, lowest, index >= own), missing)
 		hurt = mini(hurt, _hp_percent(ally))
-		afflicted = afflicted or _afflicted(ally)
+		afflicted = afflicted or (index < own and _afflicted(ally))
 	if healing <= 0:
 		return
 	candidates.append({"ability": ability.ability_tag, "target": target.unit_id if target != null else &"",
-		"healing": healing, "cost": cost, "order": order, "slot": target.slot if target != null else 0, "hurt": hurt,
+		"healing": healing, "value": healing + maxi(strike, 0), "strike": maxi(strike, 0), "cost": cost, "order": order, "slot": target.slot if target != null else 0, "hurt": hurt,
 		"cleanses": cleanses, "afflicted": afflicted})
+
+
+## Spec descent-lifebinder (final review): some living ally under HEAL_URGENT_BELOW% of its max HP.
+static func _heal_urgent(battle: Battle) -> bool:
+	return _party(battle).any(func(ally: BattleUnit) -> bool: return _hp_percent(ally) < HEAL_URGENT_BELOW)
 
 
 ## Spec auto-support D2: SPREAD_HURT or more living allies under SPREAD_BELOW% of their max HP.
@@ -571,10 +713,15 @@ static func _spread_hurt(battle: Battle) -> bool:
 
 ## `party_wide`: only rows that reach every target (not a PRIMARY-only row, no chance, no application query), so a party
 ## buff never counts a status that cannot land on the whole party (spec auto-support 3.3, review fix).
+## Spec descent-lifebinder D5 (final review): only rows that land on the caster's side (an unaimed row of a move for its own
+## side, or a row aimed at allies), and for `party_wide` only those reaching the whole party (an unaimed row, or ALL_ALLIES).
 static func _buff_tags(ability: BattleAbility, party_wide: bool = false) -> Array[StringName]:
 	var tags: Array[StringName] = []
 	for row in ability.executions:
-		if row == null or row.effect == null:
+		if row == null or row.effect == null or row.aims_enemies(ability):
+			continue
+		if party_wide and (row.aim in [ExecutionRow.Aim.SELF, ExecutionRow.Aim.LOWEST_ALLY]
+				or row.targets == ExecutionRow.Targets.RANDOM):  # review fix: a RANDOM row reaches one ally
 			continue
 		if party_wide and (row.targets == ExecutionRow.Targets.PRIMARY
 				or (row.chance_x100 > 0 and row.chance_x100 < Fixed.ONE_HUNDRED_PERCENT)
@@ -679,7 +826,7 @@ static func hp_cost_survivable(battle: Battle, unit: BattleUnit, ability: Battle
 	var after := unit.stat(BattleUnit.HP) - cost
 	if after >= line:
 		return true
-	if not ability.targets_enemies() or not unit.asc.has_attribute("lifesteal"):
+	if not (ability.targets_enemies() or strikes_through_aims(ability)) or not unit.asc.has_attribute("lifesteal"):
 		return false
 	var lifesteal := maxi(unit.stat("lifesteal"), 0)
 	if lifesteal == 0 or battle == null:
@@ -693,40 +840,56 @@ static func hp_cost_survivable(battle: Battle, unit: BattleUnit, ability: Battle
 ## Review fix (spec second-pack 2.7): the damage a move is expected to deal aimed at `target`, for its lifesteal: its damage
 ## rows only (no debuff value, break or kill bonus), weakness ×2 and resist ÷2, a RANDOM row once over its pool, each target's
 ## share capped at its HP (no overkill), blast neighbours at half. Before defence, so still an upper bound.
+## Spec descent-lifebinder D5 (final review): unaimed rows on the move's own enemy targets, rows aimed at the enemies on the
+## units they reach (every one, or the average for a random one), rows aimed at allies none.
 @warning_ignore("integer_division")
 static func damage_estimate(battle: Battle, unit: BattleUnit, ability: BattleAbility, target: BattleUnit) -> int:
-	var hit: Array[BattleUnit] = [target]
-	if ability.targeting == BattleAbility.Targeting.ALL_ENEMIES:
-		hit = _enemies_of(battle, unit)
-	var neighbours: Array[BattleUnit] = []
-	if ability.targeting == BattleAbility.Targeting.BLAST_ENEMY:
-		neighbours = _neighbours(battle, unit, target)
-	var pool := maxi(hit.size() + neighbours.size(), 1)
 	var total := 0
-	for other in hit + neighbours:
-		var damage := 0
-		for row in ability.executions:
-			if row == null:
-				continue
-			var base := 0
-			if row.damage_mode == ExecutionRow.DamageMode.SCALED:
-				base = unit.stat("atk") * row.multiplier_x100 / 10000
-			elif row.damage_mode == ExecutionRow.DamageMode.FLAT:
-				base = row.flat_damage_x100
-			if row.targets == ExecutionRow.Targets.RANDOM:
-				base /= pool
-			var kind := damage_type(row)
-			if kind != "" and other.asc.has_tag_exact(StringName("Drain." + kind)):
-				base = 0
-			elif kind != "" and other.asc.has_tag_exact(StringName("Weakness." + kind)):
-				base *= 2
-			elif kind != "" and other.asc.has_tag_exact(StringName("Resist." + kind)):
-				base /= 2
-			damage += base
-		if neighbours.has(other):
-			damage /= 2
-		total += mini(damage, other.stat(BattleUnit.HP))
+	if ability.targets_enemies() and target != null:
+		var hit: Array[BattleUnit] = [target]
+		if ability.targeting == BattleAbility.Targeting.ALL_ENEMIES:
+			hit = _enemies_of(battle, unit)
+		var neighbours: Array[BattleUnit] = []
+		if ability.targeting == BattleAbility.Targeting.BLAST_ENEMY:
+			neighbours = _neighbours(battle, unit, target)
+		var pool := maxi(hit.size() + neighbours.size(), 1)
+		for other in hit + neighbours:
+			var damage := 0
+			for row in ability.executions:
+				if row != null and row.aim == ExecutionRow.Aim.ABILITY:
+					damage += _row_damage(unit, row, other, pool)
+			if neighbours.has(other):
+				damage /= 2
+			total += mini(damage, other.stat(BattleUnit.HP))
+	for row in ability.executions:
+		if row == null or not row.aim in [ExecutionRow.Aim.ALL_ENEMIES, ExecutionRow.Aim.RANDOM_ENEMY]:
+			continue
+		var spread := _aimed_spread(battle, unit, row)  # review fix: narrowed rows as Battle resolves them
+		var sum := 0
+		for enemy in spread["units"]:
+			sum += mini(_row_damage(unit, row, enemy, spread["pool"]), enemy.stat(BattleUnit.HP))
+		total += sum / int(spread["divisor"])
 	return total
+
+
+## One damage row's expected damage on `other` for damage_estimate (weakness ×2, resist ÷2, a drain 0, RANDOM over `pool`).
+@warning_ignore("integer_division")
+static func _row_damage(unit: BattleUnit, row: ExecutionRow, other: BattleUnit, pool: int) -> int:
+	var base := 0
+	if row.damage_mode == ExecutionRow.DamageMode.SCALED:
+		base = unit.stat("atk") * row.multiplier_x100 / 10000
+	elif row.damage_mode == ExecutionRow.DamageMode.FLAT:
+		base = row.flat_damage_x100
+	if row.targets == ExecutionRow.Targets.RANDOM:
+		base /= maxi(pool, 1)
+	var kind := damage_type(row)
+	if kind != "" and other.asc.has_tag_exact(StringName("Drain." + kind)):
+		return 0
+	if kind != "" and other.asc.has_tag_exact(StringName("Weakness." + kind)):
+		return base * 2
+	if kind != "" and other.asc.has_tag_exact(StringName("Resist." + kind)):
+		return base / 2
+	return base
 
 
 ## False for a CONSUMABLE item's ability unless Options.consumables (spec auto-battle A4).
@@ -810,6 +973,19 @@ static func _targets(battle: Battle, unit: BattleUnit, ability: BattleAbility) -
 	if not enemies.is_empty():
 		first.append(enemies[0])  # an untargeted area move is scored once, from its first target
 	return first
+
+
+## The enemy target `ability` scores best on (`score_of`; ties to the first in slot order), or null when none scores above 0
+## (review fix: never a target that drains the hit, so a strike is never cast at one for what it also heals or buffs).
+static func _best_scored_target(battle: Battle, unit: BattleUnit, ability: BattleAbility) -> BattleUnit:
+	var best: BattleUnit = null
+	var best_score := 0
+	for target in _targets(battle, unit, ability):
+		var score := score_of(battle, unit, ability, target)
+		if score > best_score:
+			best = target
+			best_score = score
+	return best
 
 
 static func _first_legal(battle: Battle, unit: BattleUnit, actions: Array[BattleAbility]) -> Dictionary:

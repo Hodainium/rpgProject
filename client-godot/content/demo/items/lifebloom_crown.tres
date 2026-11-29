@@ -1,0 +1,22 @@
+[gd_resource type="Resource" script_class="ItemDefinition" format=3]
+
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_i_crown_fill.tscn" id="1_nyu2q"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_i_crown_fill_ally.tscn" id="2_l53dr"]
+[ext_resource type="PackedScene" path="res://content/demo/abilities/lb_i_lifebloom.tscn" id="3_fk6sq"]
+[ext_resource type="Script" path="res://addons/GodotGAS/effects/gameplay_effect.gd" id="4_4qljj"]
+[ext_resource type="Script" path="res://combat/ability_set.gd" id="5_7pqjp"]
+[ext_resource type="Script" path="res://game/defs/outcomes/run_outcome.gd" id="6_mug71"]
+[ext_resource type="Script" path="res://game/defs/item_definition.gd" id="7_hpui6"]
+
+[sub_resource type="Resource" id="Resource_afak6"]
+script = ExtResource("5_7pqjp")
+abilities = Array[PackedScene]([ExtResource("1_nyu2q"), ExtResource("2_l53dr"), ExtResource("3_fk6sq")])
+
+[resource]
+script = ExtResource("7_hpui6")
+id = &"demo.item.lifebloom_crown"
+display_name = "Lifebloom Crown"
+description = "Every 100% of your max HP the party is healed: strike every enemy for 100% ATK, then the party heals 15% of their max HP."
+tags = Array[StringName]([&"Pool.Boss", &"Item.Rarity.Legendary", &"Card.Set.Descent", &"Item.Fit.Healing", &"Item.Fit.FollowUp", &"Item.Fit.Party", &"Item.Grants.FollowUp", &"Item.Fit.Break", &"Item.Fit.Survival"])
+price = 12
+grants = SubResource("Resource_afak6")

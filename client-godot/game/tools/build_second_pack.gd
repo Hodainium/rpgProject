@@ -71,7 +71,9 @@ func _shared() -> void:
 		rules.health_low_x100 = Fixed.from_typed(50)
 		rules.health_critical_x100 = Fixed.from_typed(25)
 		_write(rules_path, rules)
-	_fx("bm_pool_fill", _event_amount_into("energy"))
+	var pool_fill := _event_amount_into("energy")
+	pool_fill.executions[0].set("target_bonus", "energy_regen")  # ult charge reads energy_regen like every other charge (Deep Pool)
+	_fx("bm_pool_fill", pool_fill)
 
 
 ## An instant effect adding the triggering event's amount (Data.Event.Amount, an EVENT_AMOUNT row) to `attribute`.
@@ -936,7 +938,12 @@ func _items() -> void:
 
 ## A tag segment without this pass's file prefix (bm_blood_lance_2 -> Bloodlance2), like the other classes' tags.
 func _dashboard(name: String) -> String:
-	return super(name.trim_prefix("bm_"))
+	return super(String(TAG_RENAMES.get(name, name)).trim_prefix("bm_"))
+
+
+## Spec descent-lifebinder review (ability_tag_shared, the user's pick 2026-11-28): names whose plain tag older content already
+## had (the Vein Weaver's Ability.Hemorrhage).
+const TAG_RENAMES: Dictionary = {"bm_hemorrhage": "bm_bloodhemorrhage"}
 
 
 ## The level rows of `name` (filled by _add while _class is that name), as LevelSkill resources.

@@ -1,0 +1,29 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://combat/battle_ability.gd" id="1_h56ji"]
+[ext_resource type="Script" path="res://combat/execution_row.gd" id="2_ir7i7"]
+[ext_resource type="Resource" path="res://content/demo/effects/cleanse.tres" id="3_6sxjx"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_lifeline_heal_2.tres" id="4_uh3m4"]
+[ext_resource type="Animation" path="res://content/demo/animations/purify.tres" id="5_45hl7"]
+[ext_resource type="Resource" path="res://content/demo/effects/sp_cost_43.tres" id="6_kxy4q"]
+
+[sub_resource type="Resource" id="Resource_p8tyd"]
+script = ExtResource("2_ir7i7")
+id = &"cleanse"
+effect = ExtResource("3_6sxjx")
+
+[sub_resource type="Resource" id="Resource_6xfs4"]
+script = ExtResource("2_ir7i7")
+id = &"regen"
+effect = ExtResource("4_uh3m4")
+
+[node name="LbLifeline2" type="Node" unique_id=1939603893]
+script = ExtResource("1_h56ji")
+targeting = 3
+asset_tags = Array[StringName]([&"Ability.Role.Heal", &"Ability.Role.Cleanse", &"Ability.Usage.Battle"])
+executions = Array[ExtResource("2_ir7i7")]([SubResource("Resource_p8tyd"), SubResource("Resource_6xfs4")])
+animation = ExtResource("5_45hl7")
+description = "One ally heals 31% of their max HP and is cleansed of its debuffs."
+ability_name = "Lifeline II"
+ability_tag = &"Ability.Lifeline2"
+cost_effect = ExtResource("6_kxy4q")

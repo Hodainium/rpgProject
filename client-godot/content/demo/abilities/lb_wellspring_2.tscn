@@ -1,0 +1,29 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://combat/battle_ability.gd" id="1_jr5vw"]
+[ext_resource type="Script" path="res://combat/execution_row.gd" id="2_kq52k"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_wellspring_heal_2.tres" id="3_d503v"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_wellspring_regen.tres" id="4_ur2xb"]
+[ext_resource type="Animation" path="res://content/demo/animations/lb_wellspring.tres" id="5_30ve0"]
+[ext_resource type="Resource" path="res://content/demo/effects/sp_cost_53.tres" id="6_a6g3i"]
+
+[sub_resource type="Resource" id="Resource_bp4r8"]
+script = ExtResource("2_kq52k")
+id = &"bless"
+effect = ExtResource("3_d503v")
+
+[sub_resource type="Resource" id="Resource_37onj"]
+script = ExtResource("2_kq52k")
+id = &"regen"
+effect = ExtResource("4_ur2xb")
+
+[node name="LbWellspring2" type="Node" unique_id=730334604]
+script = ExtResource("1_jr5vw")
+targeting = 4
+asset_tags = Array[StringName]([&"Ability.Role.Heal", &"Ability.Role.Buff", &"Ability.Usage.Battle"])
+executions = Array[ExtResource("2_kq52k")]([SubResource("Resource_bp4r8"), SubResource("Resource_37onj")])
+animation = ExtResource("5_30ve0")
+description = "Every ally heals 15% of their max HP and gets Regen for 2 turns."
+ability_name = "Wellspring II"
+ability_tag = &"Ability.Wellspring2"
+cost_effect = ExtResource("6_a6g3i")

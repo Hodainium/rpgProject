@@ -1,0 +1,31 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://combat/battle_ability.gd" id="1_jwah2"]
+[ext_resource type="Script" path="res://combat/execution_row.gd" id="2_6edl3"]
+[ext_resource type="Resource" path="res://content/demo/effects/damage.tres" id="3_vthdc"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_mending_heal.tres" id="4_alauf"]
+[ext_resource type="Animation" path="res://content/demo/animations/lb_mending_strike.tres" id="5_7wvjb"]
+
+[sub_resource type="Resource" id="Resource_qvxsm"]
+script = ExtResource("2_6edl3")
+id = &"hit"
+effect = ExtResource("3_vthdc")
+damage_mode = 2
+tags = Array[StringName]([&"Damage.Type.Physical"])
+multiplier_x100 = 8000
+toughness_x100 = 3000
+
+[sub_resource type="Resource" id="Resource_5ydbw"]
+script = ExtResource("2_6edl3")
+id = &"mend"
+effect = ExtResource("4_alauf")
+aim = 3
+
+[node name="LbMendingStrike" type="Node" unique_id=757667238]
+script = ExtResource("1_jwah2")
+asset_tags = Array[StringName]([&"Ability.Role.Damage", &"Ability.Role.Heal", &"Ability.Usage.Battle", &"Ability.Type.Basic"])
+executions = Array[ExtResource("2_6edl3")]([SubResource("Resource_qvxsm"), SubResource("Resource_5ydbw")])
+animation = ExtResource("5_7wvjb")
+description = "80% ATK Physical to one enemy; the most hurt ally heals 5% of their max HP."
+ability_name = "Mending Strike"
+ability_tag = &"Ability.Mendingstrike"

@@ -65,9 +65,10 @@ public class BattleGoldenTests
         // (SP gained on basics, scaled costs, level skills) with two tampered copies (an unaffordable and an unlearned
         // ability: IllegalAbility), and item-power's four kernel-hook battles (procs, dying, echo, copies), each with a tampered copy,
         // and second-pack's five (meter, bleed, hpcost, health, crit: HP costs, heal events, meters, low-HP states, Bleed,
-        // lifesteal, Focus and Silvered), each with a tampered copy.
-        Assert.Equal(36, Requests().Count);
-        Assert.Equal(36, Results().Count);
+        // lifesteal, Focus and Silvered), each with a tampered copy, and descent-lifebinder's row aims (a hit with an aimed
+        // heal, a meter follow-up striking a random enemy and healing the party) with its tampered copy.
+        Assert.Equal(38, Requests().Count);
+        Assert.Equal(38, Results().Count);
     }
 
     private static TheoryData<string> Files(Func<string, bool> filter)

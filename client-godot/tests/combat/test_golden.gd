@@ -11,6 +11,7 @@ const TRACE_SCENE: String = "res://combat/headless/trace_main.tscn"
 const SkillPoints := preload("res://tests/combat/test_skill_points.gd")
 const ItemPower := preload("res://tests/combat/test_item_power.gd")
 const SecondPack := preload("res://tests/combat/test_second_pack.gd")
+const Lifebinder := preload("res://tests/combat/test_lifebinder.gd")
 
 
 static func _scenarios() -> Dictionary:
@@ -46,6 +47,9 @@ static func _scenarios() -> Dictionary:
 		"hpcost-seed-41": SecondPack.hpcost_golden(),
 		"health-seed-43": SecondPack.health_golden(),
 		"crit-seed-47": SecondPack.crit_golden(),
+		# Spec descent-lifebinder 6 and D5: heals fill a meter; the meter fires a self-cast follow-up whose rows aim at a random
+		# enemy (RANDOM_ENEMY) and at the party (ALL_ALLIES); a basic hits and heals the most hurt ally (LOWEST_ALLY).
+		"lifebinder-seed-53": Lifebinder.lifebinder_golden(),
 	}
 
 
@@ -83,7 +87,8 @@ func test_golden_replays() -> void:
 		"boss-seed-5", "break-seed-11", "copies-seed-29",
 		"copies-seed-29-tampered-target", "crit-seed-47", "crit-seed-47-tampered-target", "duel-seed-1", "dying-seed-21",
 		"dying-seed-21-tampered-target", "echo-seed-23", "echo-seed-23-tampered-target", "health-seed-43",
-		"health-seed-43-tampered-target", "hpcost-seed-41", "hpcost-seed-41-tampered-target", "meter-seed-31", "meter-seed-31-tampered-target", "mirror-seed-9", "proc-seed-17",
+		"health-seed-43-tampered-target", "hpcost-seed-41", "hpcost-seed-41-tampered-target", "lifebinder-seed-53",
+		"lifebinder-seed-53-tampered-target", "meter-seed-31", "meter-seed-31-tampered-target", "mirror-seed-9", "proc-seed-17",
 		"proc-seed-17-tampered-target", "run-v2-seed-7",
 		"sp-seed-13", "sp-seed-13-tampered-cost", "sp-seed-13-tampered-unlearned", "squad-seed-42",
 		"squad-seed-42-tampered-final", "squad-seed-42-tampered-target", "status-seed-3", "status-seed-3-tampered-skip",
@@ -266,7 +271,7 @@ func _write_goldens() -> void:
 	# Spec item-power 4: procs are re-simulated, never logged, so a tampered battle is one where another enemy was hit: every
 	# later roll and proc differs (2002).
 	for name in ["proc-seed-17", "dying-seed-21", "echo-seed-23", "copies-seed-29", "meter-seed-31", "bleed-seed-37",
-			"hpcost-seed-41", "health-seed-43", "crit-seed-47"]:
+			"hpcost-seed-41", "health-seed-43", "crit-seed-47", "lifebinder-seed-53"]:
 		requests[name + "-tampered-target"] = await _retargeted(requests[name])
 	for name in requests:
 		_write(GOLDEN + name + ".json", WireJson.stringify(requests[name]))

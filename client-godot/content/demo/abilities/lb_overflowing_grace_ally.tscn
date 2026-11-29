@@ -1,0 +1,23 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://combat/battle_ability.gd" id="1_6ethe"]
+[ext_resource type="Script" path="res://combat/execution_row.gd" id="2_s5d64"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_grace_fill.tres" id="3_jvgl5"]
+[ext_resource type="Animation" path="res://content/demo/animations/siphon_sigil.tres" id="4_5ysha"]
+
+[sub_resource type="Resource" id="Resource_4u58m"]
+script = ExtResource("2_s5d64")
+id = &"charge"
+effect = ExtResource("3_jvgl5")
+damage_mode = 3
+multiplier_x100 = 500
+
+[node name="LbOverflowingGraceAlly" type="Node" unique_id=853895626]
+script = ExtResource("1_6ethe")
+targeting = 5
+executions = Array[ExtResource("2_s5d64")]([SubResource("Resource_4u58m")])
+animation = ExtResource("4_5ysha")
+description = "Every heal the party receives fills the ult bar (5% of the HP restored as ult charge)."
+ability_name = "Overflowing Grace"
+ability_tag = &"Ability.Passive.Overflowinggraceally"
+trigger_event_tag = &"Event.Ally.Heal.Received"

@@ -1,0 +1,42 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://combat/battle_ability.gd" id="1_ellsb"]
+[ext_resource type="Script" path="res://combat/execution_row.gd" id="2_qural"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_world_tree_heal_2.tres" id="3_2d12j"]
+[ext_resource type="Resource" path="res://content/demo/effects/damage.tres" id="4_527no"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_lash_heal.tres" id="5_vr3mg"]
+[ext_resource type="Animation" path="res://content/demo/animations/lb_world_tree.tres" id="6_vajqn"]
+[ext_resource type="Resource" path="res://content/demo/effects/sp_cost_63.tres" id="7_u2n8e"]
+
+[sub_resource type="Resource" id="Resource_5qomm"]
+script = ExtResource("2_qural")
+id = &"bless"
+effect = ExtResource("3_2d12j")
+
+[sub_resource type="Resource" id="Resource_h2yin"]
+script = ExtResource("2_qural")
+id = &"lash"
+effect = ExtResource("4_527no")
+damage_mode = 2
+tags = Array[StringName]([&"Damage.Type.Physical"])
+aim = 5
+multiplier_x100 = 12000
+toughness_x100 = 3000
+
+[sub_resource type="Resource" id="Resource_i71hh"]
+script = ExtResource("2_qural")
+id = &"mend"
+effect = ExtResource("5_vr3mg")
+tags = Array[StringName]([&"Hit.Meter"])
+aim = 3
+
+[node name="LbWorldTree2" type="Node" unique_id=1805931761]
+script = ExtResource("1_ellsb")
+targeting = 4
+asset_tags = Array[StringName]([&"Ability.Role.Damage", &"Ability.Role.Heal", &"Ability.Usage.Battle"])
+executions = Array[ExtResource("2_qural")]([SubResource("Resource_5qomm"), SubResource("Resource_h2yin"), SubResource("Resource_i71hh")])
+animation = ExtResource("6_vajqn")
+description = "Every ally heals 36% of their max HP; then a free Verdant Lash: 120% ATK Physical to a random enemy, and the most hurt ally heals 8%."
+ability_name = "World Tree II"
+ability_tag = &"Ability.Worldtree2"
+cost_effect = ExtResource("7_u2n8e")

@@ -1,0 +1,14 @@
+[gd_resource type="Resource" script_class="GameplayEffect" format=3]
+
+[ext_resource type="Script" path="res://addons/GodotGAS/effects/gameplay_execution_calculation.gd" id="1_l5qlh"]
+[ext_resource type="Script" path="res://content/demo/exec_calcs/exec_calc_event_amount.gd" id="2_34t33"]
+[ext_resource type="Script" path="res://addons/GodotGAS/effects/gameplay_effect_modifier.gd" id="3_b3bm2"]
+[ext_resource type="Script" path="res://addons/GodotGAS/effects/gameplay_effect.gd" id="4_1ax2d"]
+
+[sub_resource type="Resource" id="Resource_874yf"]
+script = ExtResource("2_34t33")
+attribute = "bloom_meter"
+
+[resource]
+script = ExtResource("4_1ax2d")
+executions = Array[ExtResource("1_l5qlh")]([SubResource("Resource_874yf")])

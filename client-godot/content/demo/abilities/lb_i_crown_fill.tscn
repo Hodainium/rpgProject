@@ -1,0 +1,22 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://combat/battle_ability.gd" id="1_1nffg"]
+[ext_resource type="Script" path="res://combat/execution_row.gd" id="2_tyn7o"]
+[ext_resource type="Resource" path="res://content/demo/effects/lb_i_crown_fill.tres" id="3_bk2d0"]
+[ext_resource type="Animation" path="res://content/demo/animations/siphon_sigil.tres" id="4_ibdnu"]
+
+[sub_resource type="Resource" id="Resource_qr5le"]
+script = ExtResource("2_tyn7o")
+id = &"charge"
+effect = ExtResource("3_bk2d0")
+damage_mode = 3
+
+[node name="LbICrownFill" type="Node" unique_id=1182276660]
+script = ExtResource("1_1nffg")
+targeting = 5
+executions = Array[ExtResource("2_tyn7o")]([SubResource("Resource_qr5le")])
+animation = ExtResource("4_ibdnu")
+description = "Every HP the party is healed fills the Crown."
+ability_name = "Lifebloom Crown"
+ability_tag = &"Ability.Passive.Icrownfill"
+trigger_event_tag = &"Event.Heal.Received"

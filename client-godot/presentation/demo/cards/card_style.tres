@@ -184,7 +184,7 @@ elements = Dictionary[StringName, ExtResource("6_element")]({
 element_rules = Array[ExtResource("7_rule")]([SubResource("rule_corrupted"), SubResource("rule_food"), SubResource("rule_fire"), SubResource("rule_ice"), SubResource("rule_physical")])
 default_element = &"neutral"
 default_icon = ExtResource("15_bag")
-art_set_paths = Array[String](["res://presentation/demo/cards/card_icons.tres", "res://presentation/demo/cards/card_icons_bloodmoon.tres", "res://presentation/demo/cards/card_portraits.tres"])
+art_set_paths = Array[String](["res://presentation/demo/cards/card_icons.tres", "res://presentation/demo/cards/card_icons_bloodmoon.tres", "res://presentation/demo/cards/card_icons_lifebinder.tres", "res://presentation/demo/cards/card_portraits.tres"])
 set_marks = Dictionary[StringName, Texture2D]({
 &"bloodmoon": ExtResource("16_moon_bats"),
 &"core": ExtResource("13_cube"),

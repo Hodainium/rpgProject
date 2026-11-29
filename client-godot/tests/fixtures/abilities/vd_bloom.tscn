@@ -1,0 +1,33 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://combat/battle_ability.gd" id="1_twh5n"]
+[ext_resource type="Script" path="res://combat/execution_row.gd" id="2_hvi0g"]
+[ext_resource type="Resource" path="res://tests/fixtures/effects/damage.tres" id="3_1iogk"]
+[ext_resource type="Resource" path="res://tests/fixtures/effects/heal.tres" id="4_q4jno"]
+[ext_resource type="Animation" path="res://tests/fixtures/animations/vd_bloom.tres" id="5_xq63s"]
+
+[sub_resource type="Resource" id="Resource_1njhl"]
+script = ExtResource("2_hvi0g")
+id = &"lash"
+effect = ExtResource("3_1iogk")
+damage_mode = 1
+tags = Array[StringName]([&"Damage.Type.Physical"])
+aim = 5
+flat_damage_x100 = 4000
+
+[sub_resource type="Resource" id="Resource_br8sg"]
+script = ExtResource("2_hvi0g")
+id = &"bloom"
+effect = ExtResource("4_q4jno")
+aim = 2
+
+[node name="VdBloom" type="Node" unique_id=1041858465]
+script = ExtResource("1_twh5n")
+targeting = 5
+asset_tags = Array[StringName]([&"Ability.Type.FollowUp"])
+meter_attribute = "meter"
+meter_threshold_of = "max_hp"
+meter_threshold_percent_x100 = 2000
+executions = Array[ExtResource("2_hvi0g")]([SubResource("Resource_1njhl"), SubResource("Resource_br8sg")])
+animation = ExtResource("5_xq63s")
+ability_tag = &"Fixture.Ability.VdBloom"

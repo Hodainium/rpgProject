@@ -86,6 +86,22 @@ const ECHO_SCALE_TAG: StringName = &"Data.Echo.Scale"
 ## its damage values and types) instead of `effect`; an event without one applies `effect`.
 @export var event_effect: bool = false
 
+## Spec descent-lifebinder D5: who a row works on. ABILITY (the default) is the ability's own target list, as always. Any
+## other value builds the row's own list when the row resolves, with the rules of the ability targeting of that name: SELF
+## the caster; ALL_ALLIES every living unit on the caster's side; LOWEST_ALLY the living ally with the lowest HP share (ties
+## to the lowest slot, no draw); ALL_ENEMIES every living opposing unit; RANDOM_ENEMY one opposing unit that is up, drawn on
+## the battle RNG then. `targets` (ALL, PRIMARY, ADJACENT, RANDOM) then narrows that list. So one ability can hit an enemy
+## and heal the party. Never logged: rows are re-simulated.
+enum Aim {
+	ABILITY,
+	SELF,
+	ALL_ALLIES,
+	LOWEST_ALLY,
+	ALL_ENEMIES,
+	RANDOM_ENEMY,
+}
+@export var aim: Aim = Aim.ABILITY
+
 ## Saved forms (×100 whole numbers).
 @export_storage var flat_damage_x100: int = 0
 @export_storage var multiplier_x100: int = 10000
@@ -118,6 +134,13 @@ func apply_override(spec: GameplayEffectSpec, event: Variant = null, echo_scale:
 		spec.set_set_by_caller_magnitude(TOUGHNESS_TAG, float(Fixed.pct(toughness_x100, scale)))
 	for tag in tags:
 		spec.inject_tag(tag)
+
+
+## Spec descent-lifebinder D5: whether this row of `ability` works on the opposing side (its aim, else the ability's).
+func aims_enemies(ability: BattleAbility) -> bool:
+	if aim == Aim.ABILITY:
+		return ability.targets_enemies()
+	return aim in [Aim.ALL_ENEMIES, Aim.RANDOM_ENEMY]
 
 
 ## Damage types on this row (Physical, Fire… from Damage.Type.<X> tags), in row order.
