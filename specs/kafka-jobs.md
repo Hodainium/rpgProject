@@ -13,10 +13,10 @@ local mode with no broker, so it is no transport baseline).
 | K1 | Broker | **Redpanda** (Kafka API; version pinned at implement time), one broker locally (user, 2026-11-29: Redpanda for now, Apache Kafka possible later) | One light binary, fast container start in tests (`Testcontainers.Redpanda`), its config already in git history from before `drop-kafka`, Redpanda Console for inspecting topics and the DLQ. Everything this slice uses is plain Kafka protocol (idempotent producer, `acks=all`, consumer groups, cooperative rebalancing, which is client side, the admin API); nothing in K3-K8 needs Apache Kafka. Given up: saying "Apache Kafka" (the story is "the Kafka API on Redpanda"), Kafka-only features such as share groups (KIP-932, Apache Kafka 4.x; not verified on Redpanda, treat as missing), and the `kafka-*.sh` tools (`rpk` instead). **Kept switchable:** all topic administration goes through the .NET admin client, and the e2e script's broker commands sit in one helper, so a later switch touches the compose service, the test container module and that helper. |
 | K2 | Partitions | **`verify.steps` 64** (`Kafka:Partitions`, the count used when the topic is created); **retry and dead-letter topics 8 each** | In one consumer group a partition is worked by one member at a time, and K3 adds one job per partition, so replays at once = min(partitions, total slots). Today 1 worker x 2 slots = 2; 64 leaves room for 64 parallel replays (about 64 cores). More partitions also means a slow job blocks a smaller share of the jobs (F8), at little memory cost. **Growing later is safe for this topic:** jobs need no per-key order (the guarded step update makes a duplicate harmless even when two copies run at once on different partitions), so adding partitions only moves where keys land. Per-player fact topics (4b) are different: there order matters and the count is fixed up front. The count belongs to the topic, so each group reads all of it independently; the retry group only holds and re-produces, so 8 partitions each are enough. |
 | K3 | Consumer shape | **One consumer per worker process, `Verifier:Segment:Concurrency` slots, one job at a time per partition** (the partition is paused while its job runs). **One poll loop owns the consumer:** slots never call it; they hand their result back to the loop, which does the commit, the seek and the resume | The standard Kafka pattern for long jobs (pause, keep polling, commit, resume). An idle slot takes the next job from any partition, so head-of-line blocking stays per partition, not per consumer. Polling continues during a replay, so a 90 s job never trips `max.poll.interval.ms`. The consumer must not be called from several threads, hence the single owner. All client side: works the same on Redpanda and Apache Kafka. **Stronger option, not built now:** several jobs per partition at once, committing only up to the oldest job still running (what Confluent's Java-only Parallel Consumer does); it removes most of F8, at the cost of more code and finished jobs re-run after a crash (harmless, K6). Built only if the measured F8 tail (5.4) calls for it. |
-| K4 | Delayed retries | **Retry topics** `verify.steps.retry.5s`, `.30s`, `.120s`; a tier consumer holds a message until its due time, then re-produces it to `verify.steps` | Kafka has no message TTL or delayed delivery. One delay per topic keeps due times in order within a partition, so the consumer only ever waits on the head. This is today's RabbitMQ TTL-queue pattern rebuilt. |
+| K4 | Delayed retries | **Retry topics** `verify.steps.retry.5s`, `.30s`, `.120s`; **one retry consumer per worker process**, subscribed to all three, in the group `rpg-verifier-retry` with dynamic membership, holds each message until its due time, then re-produces it to `verify.steps` (user, 2026-11-29) | The battle-tested Kafka pattern for non-blocking retries (Uber's retry and dead-letter topics, Spring Kafka's retryable topics). Kafka has no message TTL or delayed delivery; one delay per topic keeps due times in order within a partition, so the consumer only ever waits on the head, and pausing is per partition, so the tiers never block each other. The retry consumer runs no Godot (a read, a wait, a send, a commit), so one per worker is plenty and the group still spreads the retry partitions over every worker. Static membership buys it nothing (no long jobs), so it uses dynamic membership: a graceful stop hands over at once, a crash delays some retries by the 10 s session timeout. **Responsibility (user):** the outbox exists only to hand the first job to Kafka in the step's transaction; from then on delivery, retries and dead letters are Kafka's. The attempt count stays on the step row, because the dead-letter mark, the stairs gate and the redrive read it there. **Considered and not chosen: retries in the outbox** (a delayed outbox row written with the attempt, in one transaction). Simpler and transactional, but it hands the queue's job back to the database; retry topics keep it in Kafka, and the step guard already makes every duplicate harmless. |
 | K5 | Dead letters | **`verify.steps.dlq`**, written only by the worker; Postgres stays the record (`run_steps.dead_lettered_at`) and the ops redrive stays a fresh outbox row | The redrive already works from Postgres, not from the DLQ. The topic is for inspection and the alert. |
 | K6 | Exactly once | **Unchanged**: the guarded step update in the worker's transaction; the offset is committed after the Postgres commit | Kafka transactions cover Kafka to Kafka only. Keying by step puts every copy of one step's job in one partition, so duplicates of a step are processed one after another, never side by side. **Manual commit, not auto commit:** auto commit (`enable.auto.commit=true` alone) commits whatever was polled on a timer, finished or not, so a crash mid-replay would lose the job: at-most-once, wrong for a work queue. Manual commit after the decision is at-least-once, the Kafka form of today's `autoAck: false` on RabbitMQ. One synchronous commit per job is cheap at seconds per job; the librdkafka hybrid (`enable.auto.offset.store=false` plus `StoreOffset` after the decision, committed in the background) is equally safe and would only matter at far higher job rates. |
-| K7 | Rebalancing and crash recovery | `partition.assignment.strategy=cooperative-sticky`; **static membership** (`group.instance.id` = `Verifier:InstanceId`, default the machine name, unique per worker); `session.timeout.ms=10000`, `heartbeat.interval.ms=3000`; the verifier container restarts on failure (`restart: unless-stopped`) | Only moved partitions stop; a joining worker does not pause the others. A crashed worker that restarts takes back its own partitions at once, with no rebalance; one that does not come back loses them after 10 s instead of 45 s. Heartbeats come from the client's background thread, so a long replay never looks dead. The cost: a static member does not leave the group when it stops, so a stop or scale-down that does not come back waits the 10 s too (F18). |
+| K7 | Rebalancing and crash recovery | `partition.assignment.strategy=cooperative-sticky`; **static membership on the main consumer** (the retry consumer is dynamic, K4) (`group.instance.id` = `Verifier:InstanceId`, default the machine name, unique per worker); `session.timeout.ms=10000`, `heartbeat.interval.ms=3000`; the verifier container restarts on failure (`restart: unless-stopped`) | Only moved partitions stop; a joining worker does not pause the others. A crashed worker that restarts takes back its own partitions at once, with no rebalance; one that does not come back loses them after 10 s instead of 45 s. Heartbeats come from the client's background thread, so a long replay never looks dead. The cost: a static member does not leave the group when it stops, so a stop or scale-down that does not come back waits the 10 s too (F18). |
 | K8 | The dead `verify.battle` topology | **Removed with RabbitMQ**, and `VerifyBattleJob` with it if `/implement` confirms nothing produces or consumes it | Since `run-verify` every battle verifies inside its step; only tests still build battle jobs. Porting a dead queue to Kafka is waste. Code cleanup, independent of the broker. |
 | K9 | Lag metric | **Computed by the API's monitor** with the admin client (end offsets minus the group's committed offsets), no exporter container | One container fewer; the API already polls RabbitMQ queue depth the same way (`BattleVerifyMonitor`). |
 | K10 | Baseline first | The first commit of the branch adds the workload tool and one new metric **on RabbitMQ**, and records the numbers here (5.4) before any transport code changes | Every later step of the target architecture is compared against measured numbers. |
@@ -80,9 +80,25 @@ and the game, `Rpg.Economy`. Removed: RabbitMQ (compose service, `RabbitMQ.Clien
    - **Retry**: produce to the tier's topic (same key and `message-id`, `x-attempt` = n, `x-not-before` = now + delay in
      Unix ms), wait for the delivery report, commit.
    - **Dead letter**: produce to `verify.steps.dlq` with `x-reason`, wait for the delivery report, commit.
-7. **Retry tiers.** In the same worker process, one consumer per tier (group `rpg-verifier-retry`) reads the tier topics.
-   For the head message of a partition: if `x-not-before` is still ahead, pause the partition and resume it at that time;
-   once due, produce it unchanged to `verify.steps`, wait for the report, commit. It never runs Godot.
+7. **Retry tiers.** In the same worker process, **one retry consumer** (group `rpg-verifier-retry`, dynamic membership)
+   is subscribed to all three tier topics; every worker runs one, so the group spreads the retry partitions over all
+   workers. For the head message of a partition: if `x-not-before` is still ahead, pause that partition and resume it at
+   that time (the other partitions, of any tier, keep moving); once due, produce it unchanged to `verify.steps` (same key,
+   so the same partition as the first attempt), wait for the report, commit. It never runs Godot.
+
+**Poll-loop rules** (the main consumer; the retry consumer follows the same rules where they apply). The poll loop is the
+only caller of the consumer:
+- **A message from a partition that already has a job running** (fetched before the pause took effect) is dropped; the
+  seek on resume fetches it again.
+- **A message that finds every slot busy:** seek its partition back to that message's offset and keep the partition
+  paused; resume it when a slot frees.
+- **A retry or dead-letter produce that fails:** no commit; seek the partition back to the message's own offset and
+  resume it after a short pause (1 s), so it is read again. This is what "read again" means in F4.
+- **Partitions assigned while every slot is busy** are paused as they arrive: a rebalance does not keep pause state.
+- **A job that finishes on a partition this worker no longer owns** skips its commit: a late commit could move the
+  group's offset backwards (only repeats, but wrong).
+- **Commit, then seek, then resume,** in that order, always to `message.offset + 1`, so a message fetched before the
+  pause is neither skipped nor read twice.
 8. The client reads verdicts as today: `GET /runs/{id}/battles/{seq}`, the stairs gate (1107), resume. Unchanged.
 
 **A broker outage.** Uploads keep committing (Postgres decides); the relay's produce fails within `message.timeout.ms`
@@ -106,7 +122,7 @@ knows only membership and committed offsets; everything about a job is the worke
 | Heartbeats / `session.timeout.ms` (3 s / 10 s) | The process | Sent by librdkafka's thread, timed by the broker | The partitions move |
 | `restart: unless-stopped` | The process exiting | Docker | A restart; the static member takes its partitions back |
 | `VerifyLagGrowing` | The whole pipeline, from Postgres | Prometheus | An alert for a human |
-| **Stale-step sweeper** | Steps no job reached | The API | A fresh outbox job (F20) |
+| **Stale-step sweeper** | Steps whose job is gone from Kafka | The API | A fresh outbox job (F20, 4.1) |
 
 Docker restarts a container whose process exits, not one whose health check fails (Kubernetes would, with a liveness
 probe), so the watchdog exits instead of only reporting unhealthy. A hung .NET task cannot be force-stopped; a process
@@ -183,15 +199,20 @@ Replication factor `Kafka:ReplicationFactor`, 1 locally (one broker); a producti
   `max.poll.interval.ms=300000` (default; never reached, K3), `session.timeout.ms=10000` and
   `heartbeat.interval.ms=3000` (how long a crashed worker's partitions wait before moving, K7, measured in 5.3 C),
   `group.instance.id` from `Verifier:InstanceId` (static membership, K7).
-- Retry consumer: the same, its own group.
+- Retry consumer: the same settings, its own group `rpg-verifier-retry`, **without** `group.instance.id` (dynamic
+  membership, K4).
+- Producer partitioner set explicitly to `murmur2_random` (the Java client's default) everywhere, so the stale-step
+  sweeper can compute which partition a step's key lands on (F20).
+- Fetch: `fetch.min.bytes=1` (the broker answers as soon as one job exists) and `fetch.wait.max.ms=100`, so pickup on a
+  pull-based consumer is compared fairly with RabbitMQ's push (5.3).
 
 **Configuration.** `Kafka:BootstrapServers` (replaces `RabbitMq:Uri` in the API and the worker), `Kafka:TopicPrefix`,
 `Kafka:Partitions`, `Kafka:ReplicationFactor`. `Verifier:Segment:Concurrency` keeps its meaning (slots per worker).
 `infra/.env.example` loses the RabbitMQ user and password.
 
 **Cutover.** Jobs published to RabbitMQ but not consumed when the branch deploys are not carried over; the sweeper
-(F20) writes them again once they are older than `Verify:StaleStepAfter`. Locally, draining the worker before the switch
-avoids the wait.
+(F20, 4.1) writes them again: their Kafka partitions are quiet because the jobs were never there. Locally, draining the
+worker before the switch avoids the wait.
 
 **Message evolution.** The value stays `VerifyStepJob` JSON read by a tolerant reader (unknown fields ignored, as
 `RpgJson` does today); a change that is not additive gets a new topic, never a new meaning on the old one. The contract
@@ -201,7 +222,8 @@ golden test (6) pins the shape.
 SASL/SCRAM or mTLS and ACLs (the relay may only write `verify.steps`, the worker may read it and write the retry and
 dead-letter topics); written as a compose comment, not built.
 
-**Postgres.** No new table or column. Migration `0015_outbox_kafka.sql`: the destination check becomes
+**Postgres.** Two columns on `run_steps` for the sweeper's backoff: `requeued_at timestamptz` and `requeues int NOT NULL
+DEFAULT 0` (4.1). No new table. Migration `0015_outbox_kafka.sql` adds them, and: the destination check becomes
 `destination = 'kafka'`; unpublished rows move (`destination 'rabbit' → 'kafka'`, topic `segment → verify.steps`), published
 rows keep their history under a relaxed check (`destination IN ('rabbit','kafka')`, `'rabbit'` allowed only with
 `published_at` or `dead_lettered_at` set). `OutboxDestination.Rabbit` becomes `OutboxDestination.Kafka`; the outbox redrive
@@ -234,8 +256,31 @@ Replay mismatches are untouched: a verdict with `errorCode` 2002 in Postgres, ne
 | F17 | Unpublished `rabbit` rows at deploy | Migration 0015 moves them to `kafka`; they are published after the deploy | `MigrationTests.UnpublishedRabbitRows_MoveToKafka` |
 | F18 | Graceful stop | No new fetches; running jobs finish within `Verifier:ShutdownGrace`; their offsets are committed; the consumer closes. As a static member it does not leave the group: a restart takes its partitions back at once, a stop that does not come back hands them over after the 10 s session timeout (K7) | `KafkaJobTests.AGracefulStop_FinishesAndCommits` |
 | F19 | A slot stuck outside Godot (a call that never returns) while the poll loop and heartbeats stay healthy | The poll loop's watchdog sees the slot past its deadline: kills its Godot tree if any, marks the worker unready, lets the other slots finish, commits their offsets and exits non-zero; the restart takes the partitions back and the stuck job runs again (the step guard makes it harmless). RabbitMQ's equivalent is `consumer_timeout` (30 min default) | `KafkaJobTests.AStuckSlot_TripsTheWatchdog_AndTheJobRunsAgain` (a fake runner that never returns) |
-| F20 | A job that never reaches a worker: retention expired while workers were down (7 days), the broker lost data (one replica locally), or jobs left in RabbitMQ at the cutover | **Postgres is the record, not the topic.** The API's stale-step sweeper (a BackgroundService with a lease, every minute) finds steps still Pending, not dead-lettered, in their run's current epoch, older than `Verify:StaleStepAfter` (30 min) and with no unpublished outbox row, and writes a fresh job for each, capped per pass; it is the step redrive done automatically. A duplicate of a job still in the backlog is harmless (K6) | `StaleStepTests.ALostJob_IsWrittenAgain_AndVerifiedOnce`, `StaleStepTests.AStepWithAnUnpublishedJob_IsLeftAlone` |
+| F20 | A job that never reaches a worker: retention expired while workers were down (7 days), the broker lost data (one replica locally), or jobs left in RabbitMQ at the cutover | **Postgres is the record, not the topic.** The sweeper is not a queue: it acts only when a job is provably gone from Kafka, never because a backlog is long. Rule in 4.1 | `StaleStepTests` (6) |
 | F21 | The verifier group sits idle long enough for the broker to forget its committed offsets | Not a loss and not F20's case: `auto.offset.reset=earliest` sends the group back to the oldest message still kept, so jobs are read again and the step guard makes the repeats harmless. (`latest` would skip every unread job, which is why it is not used.) F20 is needed only where a job is gone from everywhere: retention, broker data loss, the cutover. RabbitMQ never needed F20 because it keeps a message until it is acknowledged; Kafka deletes by time | `KafkaJobTests.ExpiredGroupOffsets_RereadFromEarliest_Harmlessly` (offsets deleted with the admin client, the group restarted) |
+
+### 4.1 The stale-step sweeper (F20)
+
+A BackgroundService in the API with a lease (one sweeper at a time), every minute. A step is **written again** only when
+all of these hold:
+1. It is Pending, not dead-lettered, in its run's current epoch, and the run is Active or Verifying.
+2. It is older than `Verify:StaleStepMinAge` (10 min: longer than a full retry hop, 120 s, plus a replay, 90 s, with
+   room to spare), and no unpublished outbox row exists for it.
+3. **Every partition that could hold a copy of its job is quiet, on two sweeps in a row.** The sweeper computes, from the
+   step's key and the producer's partitioner (`murmur2_random`), its partition in `verify.steps` and in each retry topic.
+   Each must have no work: end offset minus `max(committed offset, oldest kept offset)` is 0 for its group. A job that is
+   waiting, running (not yet committed), or held in a retry tier always leaves its partition non-quiet, so a backlog of any
+   size is never mistaken for a loss. A job moving between topics leaves both quiet only for milliseconds, which two
+   sweeps a minute apart cannot both see.
+4. Its last rewrite (`run_steps.requeued_at`) is older than its backoff: 10 min, doubling per rewrite
+   (`run_steps.requeues`), capped at 6 h. A guard against a bug in rule 3, not part of the normal path.
+
+The rewrite is the step redrive done automatically: a fresh job in the outbox, in one transaction under the run row lock,
+counted in `rpg_stale_steps_requeued_total`, capped per pass. It covers retention loss (the oldest kept offset moved past
+the job), broker data loss or a recreated topic (offsets out of range), and the cutover (the job is in RabbitMQ, which is
+gone). **Known property:** under sustained saturation a busy partition may stay non-quiet for a long time, so a lost job
+there is recovered only once its partition drains; the stairs gate slows uploads when verification falls behind, so it
+does drain.
 
 **Acceptance scenarios** (root `CLAUDE.md`). 1, 2 and 3 are moved to Kafka as above, and their wording in `CLAUDE.md`
 changes: scenario 2 "worker killed after the DB commit, before the offset commit", scenario 3 "Kafka down during uploads".
@@ -318,6 +363,14 @@ for both transports and written into 5.4):
   static member takes its partitions back (F7). Variant **C2** does not restart it and runs a second worker instead: its
   partitions move after the 10 s session timeout.
 
+**Fairness rules (F).**
+- Each profile runs **3 times** on each transport; 5.4 reports the median and the range.
+- The bot count is kept low enough that the **worker slots are the bottleneck**, not the machine: in profile B the slots
+  are busy most of the time while the bots are not starved for CPU (both recorded).
+- The machine is recorded (CPU, cores, RAM, Docker's limits), and both transports run on it with nothing else running.
+- Kafka's fetch settings are named (3: `fetch.min.bytes=1`, `fetch.wait.max.ms=100`) so the pull-based pickup is not
+  penalised by a default.
+
 The bot is excluded from the player build (memory: bots play the real build headless), so this runs from the editor
 project, as e2e does.
 
@@ -326,7 +379,7 @@ project, as e2e does.
 To be filled by `/implement`: the baseline row in the first commit (on RabbitMQ, the commit hash noted), the Kafka row
 after the swap, and two sentences on the difference.
 
-| Transport | Profile | Runs | Steps | Pickup p50 / p95 / p99 | Verdict p50 / p95 / p99 | Steps/min | Backlog peak / drain | Crash recovery | Run wall-clock p50 / p95 |
+| Transport | Profile (median of 3, range) | Runs | Steps | Pickup p50 / p95 / p99 | Verdict p50 / p95 / p99 | Steps/min | Backlog peak / drain | Crash recovery | Run wall-clock p50 / p95 |
 |---|---|---|---|---|---|---|---|---|---|
 | RabbitMQ (`main` @ …) | A / B / C | | | | | | | | |
 | Kafka | A / B / C | | | | | | | | |
@@ -346,7 +399,12 @@ after the swap, and two sentences on the difference.
 - `KafkaTopologyTests`: F14, F15; topics created with the configured counts; startup twice is a no-op.
 - `MigrationTests`: F17; the 0015 check constraint refuses a new `rabbit` row.
 - `RedriveTests`: the outbox redrive with `destination=kafka`; `rabbit` is refused (400).
-- `StaleStepTests`: F20 (a step whose job was deleted from the topic is written again and verified once; a step with an unpublished outbox row, a dead-lettered step and a step of a voided epoch are left alone).
+- `StaleStepTests` (F20, 4.1): a step whose job was deleted from the topic is written again and verified once; a step
+  whose job is waiting in a long backlog, running in a slot, or held in a retry tier is left alone however old it is; a
+  quiet partition seen on one sweep only is not enough; a step with an unpublished outbox row, a dead-lettered step and a
+  step of a voided epoch are left alone; a second rewrite waits for the backoff.
+- `PartitionerTests`: the sweeper's computed partition equals the partition the broker reported for the same key, for
+  every job topic (the producer and the sweeper must agree).
 - `HealthTests`: readiness reports Kafka (the `RabbitMqConnection` health check becomes a Kafka metadata check).
 - `RunVerifyTests`, `WalletTests`, `CardCollectionTests`, `AccountSessionTests`: their RabbitMQ fixtures move to the
   Kafka fixture; assertions unchanged.
@@ -364,6 +422,14 @@ topic prefix and consumer group (`e2e_<stamp>_<name>.`), its topics created at s
 `rabbit-start` become `kafka-stop` and `kafka-start` (a scenario that stops the shared broker runs alone, as today);
 `outbox_rabbit_down` becomes `outbox_kafka_down`. The "unacknowledged" check before a worker stop reads the group's lag
 instead of `rabbitmqctl list_queues`. All e2e scenarios pass.
+
+**First step of `/implement`: the Redpanda probe (E).** Before any design leans on them, a short test against the
+pinned Redpanda image checks: static membership (a restarted member with the same `group.instance.id` gets its
+partitions back without a rebalance), cooperative-sticky with `Confluent.Kafka`, that a 10 s `session.timeout.ms` is
+inside the broker's allowed range, and that `Testcontainers.Redpanda` exists for .NET at the pinned version. Results go
+into this spec. If static membership is not supported, K7 falls back to the 10 s session timeout alone (a restarted
+worker's partitions then wait up to 10 s) and F7's tests change with it; anything else unsupported stops the slice for a
+decision.
 
 **Godot.** No Godot code changes; `tools/godot_tests.sh` still runs and passes (the slice counts as done only with both
 suites green). No golden changes are expected; if one changes, the slice stops and asks.
@@ -401,8 +467,7 @@ tools/load_baseline.sh, tools/load_report.py     new (first commit, on RabbitMQ)
 ## 7. Open questions
 
 - Whether Redpanda Console joins the compose file (under the `observability` profile) or stays out.
-- F20's threshold: 30 min is far above a normal backlog's age (seconds to minutes) and far below retention; to confirm
-  against the baseline's backlog peak.
+- F20's minimum age (10 min) and backoff: to confirm against the baseline's retry and backlog timings.
 - Whether to lower `max.poll.interval.ms` to about 60 s (the loop polls constantly, so a stuck loop would be caught
   sooner); to check against static membership's behaviour on the pinned client first.
 - R and P of the workload: calibrated on the first measurement and written into 5.4 (expected a few dozen runs, a handful
