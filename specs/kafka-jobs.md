@@ -22,9 +22,38 @@ local mode with no broker, so it is no transport baseline).
 | K10 | Baseline first | The first commit of the branch adds the workload tool and one new metric **on RabbitMQ**, and records the numbers here (5.4) before any transport code changes | Every later step of the target architecture is compared against measured numbers. |
 
 **Not in this slice:** stateless verifiers and `verify.verdicts` (4h), any fact topic (`run.actions`, run facts: 4b),
-Kafka share groups (KIP-932: a queue-like consumer that would remove most of the costs below, but its support in the .NET
-client is not verified, so it stays a noted future option), Locust and the full chaos runs (slice 8), routing by ruleset
-(slice 9), retention (7b).
+Kafka share groups (0.1), Locust and the full chaos runs (slice 8), routing by ruleset (slice 9), retention (7b).
+
+### 0.1 Share groups (KIP-932): the future path, not usable yet
+
+Researched 2026-11-29 (web sources, not yet tried on a broker). Share groups are Kafka's queue semantics: several
+consumers read one partition, each message is locked to one consumer and acknowledged on its own (accept, release,
+reject), an expired lock redelivers it, and the broker counts deliveries (5 by default).
+
+**What they would give this design:** no head-of-line blocking (F8), parallelism beyond the partition count, per-message
+acks in place of the poll-loop rules (C), redelivery on lock expiry in place of the session-timeout and static-membership
+tuning (F7), no job re-run when a worker joins (F6), and a stuck slot's job moving on when it stops renewing its lock
+(F19's watchdog would still free the slot). **What they would not change:** delayed retries (a released message comes
+back at once, so the retry topics stay), the outbox, at-least-once delivery plus the step guard, the sweeper (retention
+and data loss still exist), the Postgres attempt count. They simplify; they fix nothing that is broken here.
+
+**Status found:**
+- **Apache Kafka:** early access in 4.0, preview in 4.1, **production-ready in 4.2** (Confluent's GA announcement, the
+  Thoughtworks Radar). Lock renewal for long jobs exists (KIP-1222, the `RENEW` acknowledgement); a dead-letter topic for
+  share groups (KIP-1191) is accepted, but sources disagree on whether it has shipped.
+- **Redpanda:** no support found. Its compatibility page does not mention them, and it does not implement KIP-848 yet,
+  whose own request lists share groups as out of scope. Treated as unsupported; the probe (6) checks whether the broker
+  advertises the share-group APIs.
+- **Our .NET client:** none. Confluent documents share groups for the Java clients only; librdkafka 2.15.0 has a preview
+  share consumer (C API only, broker 4.2 or later, "should not be used in production"); Confluent.Kafka exposes nothing.
+  Using it now would mean our own P/Invoke bindings to a preview C API, in the verification path, on Apache Kafka
+  instead of Redpanda.
+
+**Conditions for adopting them:** Confluent.Kafka ships a production-ready share consumer, and the 5.4 numbers show F7 or
+F8 costs worth removing. The broker then moves to Apache Kafka 4.2 or later in the same step (K1 is kept switchable for
+it). Only the worker's consumer changes. **Before that, optionally:** a separate `share-groups-spike` after this slice
+(Apache Kafka 4.2 in a test container, a minimal P/Invoke wrapper over the preview, checking explicit acks, renewal and the
+delivery count, measured against 5.4's F7 and F8), never in production code.
 
 ## 1. Purpose & enterprise mapping
 
@@ -426,7 +455,8 @@ instead of `rabbitmqctl list_queues`. All e2e scenarios pass.
 **First step of `/implement`: the Redpanda probe (E).** Before any design leans on them, a short test against the
 pinned Redpanda image checks: static membership (a restarted member with the same `group.instance.id` gets its
 partitions back without a rebalance), cooperative-sticky with `Confluent.Kafka`, that a 10 s `session.timeout.ms` is
-inside the broker's allowed range, and that `Testcontainers.Redpanda` exists for .NET at the pinned version. Results go
+inside the broker's allowed range, that `Testcontainers.Redpanda` exists for .NET at the pinned version, and whether the
+broker advertises the share-group APIs (`ShareGroupHeartbeat`; recorded only, 0.1). Results go
 into this spec. If static membership is not supported, K7 falls back to the 10 s session timeout alone (a restarted
 worker's partitions then wait up to 10 s) and F7's tests change with it; anything else unsupported stops the slice for a
 decision.
