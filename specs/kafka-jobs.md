@@ -1,6 +1,6 @@
 # Spec: kafka-jobs: verification jobs move from RabbitMQ to Kafka, measured
 
-Status: **draft 2026-11-29, awaiting the user's review.** Roadmap slice 4i. Design intent:
+Status: **built 2026-11-29**; the baseline measured 2026-11-30 and checked 2026-12-01 (results: 5.4). Roadmap slice 4i. Design intent:
 `specs/design/target-architecture.md` section 6 and `specs/design/kafka-decision.md` ("RabbitMQ leaves too"). Changes the
 transport sections of `specs/run-verify.md` (3.4), `specs/battle-verify.md` (3.3, 3.6) and `specs/settlement-outbox.md`
 (2.1, scenario 3). Includes the load-test baseline (user, 2026-11-29: no separate slice; the 600-seed balance gate runs in
