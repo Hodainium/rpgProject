@@ -296,6 +296,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   workload is measured on RabbitMQ as the first part of 4i `kafka-jobs`, then again on Kafka (`specs/kafka-jobs.md` 5).
 - 2026-12-01: slice 8 gains "scaling the verifiers on demand" (user): Kubernetes or dynamic worker slots, explored
   together with warm Godot processes. The 4i baseline numbers are in (spec `kafka-jobs` 5.4).
+- 2026-12-01: slice 8 gains the verifier capacity measurements (user): a slot sweep (2 to 16 slots), a split test
+  (workers x slots at a fixed total) and the crash test at higher slot counts.
 
 
 ## Design tuning: any time, not just in breaks
@@ -962,7 +964,20 @@ RabbitMQ and on Kafka, measured 2026-11-30 (spec `kafka-jobs` 5.4). Locust and t
   most the partition count, 64), with what that costs (a static member's 10 s handover on every scale-down, F18; pod
   start time against a burst); and **dynamic slots**, a worker that grows and shrinks its own slot count with the backlog
   and the CPU it has. Questions to settle first: one slot per pod or several (spec `kafka-jobs` 5.4: slots share the .NET
-  host and consumer, never a Godot process), and the slot ceiling on one machine (2 / 4 / 8 / 16 slots).
+  host and consumer, never a Godot process), and the slot ceiling on one machine (the slot sweep below).
+- **Verifier capacity measurements (user, 2026-12-01)**, with `tools/load_baseline.sh` on Kafka, before any scaling work:
+  - **Slot sweep:** the same load at 2, 4, 8, 12 and 16 slots per worker, 3 passes each, recording CPU (host and
+    containers), Postgres load (transactions/s, active connections, lock waits), slot utilization (busy slots, and the
+    worker's `step_outside_godot` / `slot_handback` / `slot_idle` timers), throughput and time to verdict. The point
+    where throughput stops rising is the machine's capacity. **The workload must grow with the slots** (more parallel
+    bots): it is closed-loop, so at 4 slots and R=4 / P=2 the slots already sat half idle (C2 in 5.4); a plateau caused
+    by too few bots would read as the machine's limit. Check each pass that a backlog stood (slots, not bots, were the
+    bottleneck).
+  - **Split test:** at a fixed total of slots, compare layouts such as 1 worker x 12 slots against 2 x 6 (and 3 x 4),
+    to show what each extra worker costs (its .NET host, consumer and group member).
+  - **Crash test at higher slot counts:** spec 5.4's recovery (5.8 s with a restart, 1.6 s with a second worker) was
+    measured with 2 slots, where a kill loses at most 2 jobs. Repeat profiles C and C2 at the larger counts, and record
+    beside the first verdict the time until every step that was running at the kill has its verdict (full recovery).
 
 ### 9. `ruleset-versioning` (later milestone)
 Multiple verifier versions; jobs routed by `ruleset_version`. **Scenario 6** (ruleset changes while a battle is open).
