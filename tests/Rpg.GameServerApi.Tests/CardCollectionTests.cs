@@ -15,7 +15,7 @@ namespace Rpg.GameServerApi.Tests;
 
 /// <summary>
 /// Spec card-collection (slice 5): the catalog, pack opening with pity, dust and the run lock, craft, the rules admin, the run's
-/// pool, idempotency and the ledger invariants. Real Postgres, Redis and RabbitMQ; the card fixtures, never the demo content.
+/// pool, idempotency and the ledger invariants. Real Postgres, Redis and Kafka (Redpanda); the card fixtures, never the demo content.
 /// </summary>
 [Collection(StackCollection.Name)]
 public class CardCollectionTests(StackFixture stack)
@@ -892,7 +892,7 @@ public class CardCollectionTests(StackFixture stack)
     [Fact]
     public async Task Login_WithPostgresUnreachable_Is503()
     {
-        await using var factory = new ApiFactory(StackFixture.Unreachable.Postgres, stack.RedisConnectionString, stack.RabbitMqUri,
+        await using var factory = new ApiFactory(StackFixture.Unreachable.Postgres, stack.RedisConnectionString, stack.KafkaBootstrap,
             "Development", Cards);
         var client = new GameServerClient(factory.CreateClient());
 
@@ -1806,7 +1806,7 @@ public class CardCollectionTests(StackFixture stack)
     [Fact]
     public async Task AccountActions_WithPostgresUnreachable_Answer503()
     {
-        await using var factory = new ApiFactory(StackFixture.Unreachable.Postgres, stack.RedisConnectionString, stack.RabbitMqUri,
+        await using var factory = new ApiFactory(StackFixture.Unreachable.Postgres, stack.RedisConnectionString, stack.KafkaBootstrap,
             "Development", Cards);
         var client = new GameServerClient(factory.CreateClient(), Token(factory, "alice"));
 
@@ -1826,7 +1826,7 @@ public class CardCollectionTests(StackFixture stack)
     public async Task EveryOtherCardEndpoint_WithPostgresUnreachable_Answers503_NeverA500()
     {
         // The catalogs fall back to Postgres on a Redis miss, and the admin calls reach it after the role check.
-        await using var factory = new ApiFactory(StackFixture.Unreachable.Postgres, stack.RedisConnectionString, stack.RabbitMqUri,
+        await using var factory = new ApiFactory(StackFixture.Unreachable.Postgres, stack.RedisConnectionString, stack.KafkaBootstrap,
             "Development", Cards);
         var player = new GameServerClient(factory.CreateClient(), Token(factory, "alice"));
         var admin = new GameServerClient(factory.CreateClient(), Token(factory, "designer"));

@@ -44,7 +44,7 @@ Godot client ── POST /api/v1/runs/{id}/actions (a `battle` action)          
         one shared confirm channel; the 5 s budget starts at the publish gate; confirm received →
         UPDATE battle_sessions SET enqueued_at = now(); any failure is left to the sweeper (2.4)
 
-Verifier worker (N consumers, prefetch 1 each; N = Verifier:Concurrency):
+Verifier worker (N consumers, prefetch 1 each; N = the slot count, today `Verifier:Segment:Concurrency`):
   receive job (header x-attempt, traceparent)
   1. SELECT status, ruleset_version, conditions, action_log FROM battle_sessions WHERE battle_id = @id
        no such battle               → publish to verify.battle.dlq (reason "poison: unknown battle"), ack
@@ -113,7 +113,8 @@ drain, then polls until every wanted battle is Verified or Rejected, asking agai
 - Startup: read the project's ruleset version once (`print_ruleset_version.tscn`, 2.5; retried every 2 s if Godot cannot
   print it, never fatal) and keep it; wait until the migration history lists `0003_battle_verdicts`; connect to
   RabbitMQ (retried); declare the topology (3.3); attach the consumers; connect Redis lazily (optional).
-- `Verifier:Concurrency` consumers, each prefetch 1, so one process runs at most one Godot at a time per consumer.
+- `Verifier:Segment:Concurrency` slots (`Verifier:Concurrency` consumers until spec `kafka-jobs` removed that unread
+  setting), one job each, so one process runs at most one Godot at a time per slot.
 - Readiness (`/health/ready`) follows the work: true once the consumers are attached; false when the broker connection
   is lost or a consumer channel is closed by the broker; after a recovery it is true again only if every consumer
   channel is open.
@@ -195,6 +196,8 @@ Also in `Rpg.Contracts`, as data only: `VerifyTopology` (exchange, queue and hea
 records with their delays). Behaviour is in the new shared project `src/Rpg.Verification/` (referenced by the API and the
 worker): `VerifyMessaging` (declares the topology, builds and parses jobs, publishes with confirm, attempt and trace
 headers), `VerifyPolicy` (`TierForAttempt`, the Redis key formats) and `StoredBattle` (the cached session with its owner).
+Since spec `kafka-jobs`, `VerifyTopics` replaces `VerifyTopology`, `VerifyKafka` replaces `VerifyMessaging`, and
+`VerifyBattleJob` is deleted.
 
 ### 3.2 PostgreSQL: `Migrations/0003_battle_verdicts.sql`
 
@@ -220,6 +223,12 @@ idempotency key is the primary key `battle_id` plus the guard `AND status = 'Sub
 Redelivery or a second worker updates zero rows.
 
 ### 3.3 RabbitMQ topology (declared by both API and worker, idempotently)
+
+> **Changed by spec `kafka-jobs` (2026-11-29):** this topology is gone. The `verify.battle` queues were already unused
+> since `run-verify` (every battle verifies inside its step), and RabbitMQ itself has left the system. Verification jobs
+> are Kafka messages on `verify.steps` (Redpanda), with the retry topics `verify.steps.retry.5s` / `.30s` / `.120s` and the
+> dead-letter topic `verify.steps.dlq`; the API and the worker both create the topics at startup. Delivery is at least
+> once with a manual offset commit after the Postgres commit, in place of manual acks. Authority: `specs/kafka-jobs.md` 3.
 
 | Object | Kind | Arguments |
 |---|---|---|
@@ -252,7 +261,11 @@ No new ApiErrors codes. 2002 appears only in `BattleVerdict`.
 
 ### 3.6 Configuration
 
-`RabbitMq:Uri` (exists). Section `Verifier`, worker: `Concurrency` (2), `ProcessTimeout` (60 s), `MaxAttempts` (5),
+> **Changed by spec `kafka-jobs` (2026-11-29):** `RabbitMq:Uri` is gone. The API and the worker read `Kafka:BootstrapServers`,
+> `Kafka:TopicPrefix`, `Kafka:Partitions` and `Kafka:ReplicationFactor`; the worker also has `Verifier:InstanceId` (its
+> static group member id). The `Verifier` settings below are otherwise as later specs left them.
+
+`RabbitMq:Uri` (exists). Section `Verifier`, worker: `Segment:Concurrency` (2), `ProcessTimeout` (60 s), `MaxAttempts` (5),
 `GodotPath`, `ProjectPath`, `ContentRoot` (empty = the runner's `res://content/`; e2e on fixtures sets
 `res://tests/fixtures/`), `QuitAfterFrames` (200000, the headless safeguard), `AcceptedRulesets` (default: own),
 `RulesetVersion` (empty = ask Godot at startup; tests and e2e set it), `LockTtl` (120 s), `ShutdownGrace` (70 s),

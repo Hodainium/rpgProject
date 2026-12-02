@@ -12,6 +12,10 @@ cycle). Roadmap entry: "4a. `run-verify`". Design intent: `specs/roadmap.md` "Ru
 > lists are gone. The outbox carries only RabbitMQ verification jobs (`VerifyStepJob`), the tables are the record (a rollback
 > is a `run_rollbacks` row, a void sets `wallet_ledger.voided_at` / `void_reason`), and acceptance scenario 3 is "RabbitMQ down".
 
+> **Changed by spec `kafka-jobs` (2026-11-29):** the step jobs no longer travel on RabbitMQ. The outbox relay produces each
+> `VerifyStepJob` to the Kafka topic `verify.steps` (Redpanda, key `runId:stepNo`); retries go through the retry topics and
+> dead letters to `verify.steps.dlq` (section 3.4). RabbitMQ is gone, and acceptance scenario 3 is "Kafka down".
+
 ## 1. Purpose & enterprise mapping
 
 **Purpose.** Slice 3 verifies each *battle*. Nothing yet verifies the rest of a run: entering rooms, picks, purchases,
@@ -40,7 +44,7 @@ that point. Slice 4a verifies **whole runs** from the action log:
 
 | Component | Role in this slice | Enterprise analogue |
 |---|---|---|
-| RabbitMQ | `verify.segment` work queue (retry tiers, DLQ); the one worker pool (the `verify.battle` queue of slice 3 is no longer used) | Work queue per workload class, pools sized separately |
+| RabbitMQ (Kafka since spec `kafka-jobs`) | `verify.segment` work queue (retry tiers, DLQ); the one worker pool (the `verify.battle` queue of slice 3 is no longer used). Now the topic `verify.steps` with retry and dead-letter topics | Work queue per workload class, pools sized separately |
 | Verifier worker (`Rpg.VerifierWorker`) | Replays a step in headless Godot; commits the verdict and runs the aggregator in the same transaction. Its only consumer (the per-battle role was removed) | Versioned calculation worker |
 | Headless Godot 4.7.2 .NET | New `game/verify/step_main.tscn` (a `RunController` with no screens, the same `RunWire.apply` the resume tail uses) | The calculation engine the worker hosts |
 | PostgreSQL | `run_steps`, `runs.verified_seq` / `epoch`, voided-action archive, `wallet_ledger.status`; the aggregator's state and its transactional guard | Process-manager state, idempotent consumer |
@@ -309,7 +313,7 @@ public sealed record RunResumeResponse(/* existing */ string RunId, RunStatus St
     IReadOnlyList<FloorSeedResponse> FloorSeeds, int CheckpointSeq, JsonElement Snapshot,
     IReadOnlyList<RunActionRequest> Tail, int Epoch = 0, int VerifiedSeq = 0);
 
-/// <summary>RabbitMQ message on verify.segment. Small: the worker reads everything from Postgres.</summary>
+/// <summary>RabbitMQ message on verify.segment (since spec kafka-jobs a Kafka message on verify.steps). Small: the worker reads everything from Postgres.</summary>
 public sealed record VerifyStepJob(Guid RunId, int Epoch, int StepNo, string RulesetVersion, DateTimeOffset CreatedAt);
 
 public enum StepKind { Genesis, Segment, Battle, End }
@@ -416,6 +420,13 @@ log, which is why a floor's end is the `next_floor` seq, not the last action tag
 | Start snapshot, actions, hashes | `run_actions` (claimed, checked by replay) | These are the claims being verified |
 
 ### 3.4 RabbitMQ
+
+> **Changed by spec `kafka-jobs` (2026-11-29):** the queues below are gone with RabbitMQ. Step jobs go to the Kafka topic
+> `verify.steps` (64 partitions, key `runId:stepNo`, group `rpg-verifier`); runner errors wait in `verify.steps.retry.5s`,
+> `.30s`, `.120s` and are produced back by the worker's retry consumer; dead letters go to `verify.steps.dlq`. The names
+> live in `VerifyTopics` (replacing `VerifyTopology`), the client code in `VerifyKafka` (replacing `VerifyMessaging`), and
+> outbox rows have `destination = 'kafka'`, `topic = 'verify.steps'`. The `Verifier:*` and `Verify:*` settings below are
+> unchanged. Authority: `specs/kafka-jobs.md` sections 2 and 3.
 
 Same exchange and DLX as battle-verify 3.3 (`rpg.verify`, `rpg.verify.dlx`). New:
 
@@ -531,7 +542,7 @@ player, item, character or encounter ids.
 | `rpg_step_queue_wait_seconds` | histogram | (verdict time − `created_at`: how far behind verification is) |
 | `rpg_steps_pending` | gauge | (undecided, not dead-lettered; every `Monitors:Interval`) |
 | `rpg_step_oldest_pending_age_seconds` | gauge | |
-| `rpg_verify_queue_depth{queue="verify.segment"}` (also `segment_retry`, `segment_dlq`) | gauge | (management API; the existing gauge) |
+| `rpg_verify_queue_depth{queue="verify.segment"}` (also `segment_retry`, `segment_dlq`) | gauge | (management API; the existing gauge). Removed by spec `kafka-jobs`: `rpg_verify_consumer_lag{topic}` and `rpg_verify_dlq_messages` replace it |
 | `rpg_step_mismatches_total` | counter | `reason` = `StepMismatchReason` (fixed enum) |
 | `rpg_fanin_total` (worker) | counter | `result` = advanced \| waiting \| rolled_back \| link_broken \| won |
 | `rpg_floor_verified_total` | counter | |
@@ -543,9 +554,9 @@ player, item, character or encounter ids.
 | `rpg_anticheat_events_total` | counter | `kind` |
 
 Traces: the step job inherits the upload's `traceparent` through the outbox row (slice 4c), so one trace follows an
-action upload → outbox relay → RabbitMQ → worker → Godot process → verdict commit → events. The Godot span is the
+action upload → outbox relay → RabbitMQ (Kafka since spec `kafka-jobs`) → worker → Godot process → verdict commit → events. The Godot span is the
 worker's child. The Grafana dashboard "Run verification" (`infra/grafana/provisioning/dashboards/run_verification.json`) shows
-step jobs by result, step queue wait, step duration by kind, undecided steps and their age, step queue depths and the DLQ,
+step jobs by result, step queue wait, step duration by kind, undecided steps and their age, step queue depths and the DLQ (since spec `kafka-jobs` the consumer lag, the dead-letter count, rebalances and paused partitions),
 steps created, mismatches by reason, rollbacks, fan-in results, floors and run verdicts, the stairs gate, genesis claims,
 pending gems and ledger transitions, anti-cheat alerts. The older dashboard, now "Verification workers and settlement",
 lost its battle-job panels. The Prometheus names are the instruments' dotted names with underscores (`rpg.step_jobs` →

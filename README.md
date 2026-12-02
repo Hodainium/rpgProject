@@ -40,10 +40,10 @@ The game is both the frontend and the traffic generator for the backend.
 |---|---|
 | Game client | Godot 4.7.2 (.NET), GDScript, GodotGAS 1.1.2 (gameplay ability system), C# bridge |
 | Backend services | .NET 10, ASP.NET Core 10 (REST, JWT bearer auth), .NET Worker services |
-| Verification | Headless Godot workers (also as a Linux Docker image) consuming jobs from RabbitMQ |
+| Verification | Headless Godot workers (also as a Linux Docker image) consuming jobs from Kafka |
 | Database | PostgreSQL 16 (source of truth: runs, action logs, verdicts, ledgers, outbox) |
 | Cache / coordination | Redis 7 (cache-aside with Postgres fallback, presence, Lua token-bucket rate limiting) |
-| Work queues | RabbitMQ 4 (acks, retry tiers, dead-letter queues) |
+| Job transport | Kafka API on Redpanda (keyed partitions, offsets committed after the database commit, retry and dead-letter topics) |
 | Observability | OpenTelemetry .NET, Prometheus, Grafana |
 | Testing | Microsoft.Testing.Platform, Testcontainers, an in-house GDScript test runner, end-to-end scripts driving the real game headless |
 | Infrastructure | Docker Compose |
@@ -57,7 +57,7 @@ flowchart LR
     API --> PG[(PostgreSQL)]
     API <--> R[(Redis)]
     API -- outbox --> RELAY[Outbox relay]
-    RELAY --> MQ[[RabbitMQ]]
+    RELAY --> MQ[[Kafka / Redpanda]]
     MQ --> W[Verifier workers<br/>headless Godot]
     W -- verdict + settlement<br/>in one transaction --> PG
     API & W --> PROM[Prometheus / Grafana]
@@ -73,16 +73,16 @@ Measured against the goals above, not against internal slices. Percentages are r
 |---|---|---|
 | 1. Data-driven game | Playable ten-floor run (The Descent) with branching routes, 11 classes, 30+ enemies and bosses, 100+ items, gear, keys and chests, statuses and boss phases, auto battle, an FF7-style UI, a VFX framework with a full effects pass, Windows exports. Still to do: card screens, card balance, unique events, polish and balance tuning. | ~80% |
 | 2. Server authority | Done: HMAC floor seeds, JWT auth, ordered idempotent action batches with checkpoints, local saves and resume, stairs and win gates, step-by-step run verification by headless Godot with rollback. Still to do: routing jobs by ruleset version. | ~90% |
-| 3. Correct under failure | 5 of the 7 acceptance scenarios pass automated end-to-end tests (duplicate request, worker killed mid-job, RabbitMQ down, Redis flushed, tampered log). Still to do: ruleset change during an open battle, load spike with recovery; data retention. | ~70% |
+| 3. Correct under failure | 5 of the 7 acceptance scenarios pass automated end-to-end tests (duplicate request, worker killed mid-job, Kafka down, Redis flushed, tampered log). Still to do: ruleset change during an open battle, load spike with recovery; data retention. | ~70% |
 | 4. Account economy | Server side done: gem ledger with pending/released/voided rewards, versioned reward rules, weekly challenges, card catalog, packs with pity, dust and craft, the run's item pool as a verified input. Still to do: the card screens and the economy numbers. | ~70% |
 | 5. Player analytics | Every player action, battle, reward and card change is recorded in Postgres tables. The analytics views and read API are not built yet. | ~10% |
 | 6. Observability and dashboard | Prometheus metrics on every service, OpenTelemetry traces through the outbox, provisioned Grafana dashboards for verification and settlement. Still to do: the full trace and dashboard pass, the React dashboard. | ~30% |
-| 7. Load and chaos | Not started. | 0% |
+| 7. Load and chaos | A fixed bot workload that measures the verification transport is built; its numbers are pending. Still to do: Locust load profiles, chaos runs, the Grafana demo. | ~5% |
 
 **Overall: roughly 60% of the way to the project's goals.** The hardest part, correct verified runs and rewards, is
 in place; what remains is mostly the read side (analytics, dashboards) and the demonstration under load.
 
-Test suites today: about 560 .NET tests (many against real Postgres, Redis and RabbitMQ via Testcontainers),
+Test suites today: about 560 .NET tests (many against real Postgres, Redis and Kafka via Testcontainers),
 about 760 Godot tests, and a set of end-to-end scenarios that run the real game headless against the real server and
 workers. The detailed build order is in [`specs/roadmap.md`](specs/roadmap.md).
 
@@ -98,7 +98,7 @@ workers. The detailed build order is in [`specs/roadmap.md`](specs/roadmap.md).
 | `src/Rpg.Economy/` | Rewards, challenges, wallet ledger, cards |
 | `src/Rpg.Verification/` | Messaging and outbox code shared by the API and the worker |
 | `tests/` | .NET test projects |
-| `infra/` | Docker Compose for Postgres, Redis, RabbitMQ, Prometheus, Grafana and the verifier |
+| `infra/` | Docker Compose for Postgres, Redis, Redpanda (Kafka), Prometheus, Grafana and the verifier |
 | `specs/` | Specifications (spec-driven development: every feature has a spec before code) and the roadmap |
 | `tools/` | Test runners, exports, the local dev stack and end-to-end scripts |
 
@@ -111,7 +111,7 @@ dotnet build && dotnet test                  # build and test the .NET side
 
 cd infra
 cp .env.example .env                         # then edit
-docker compose up -d                         # Postgres, Redis, RabbitMQ
+docker compose up -d                         # Postgres, Redis, Redpanda
 docker compose --profile observability up -d # + Prometheus (9090) and Grafana (3000)
 ```
 

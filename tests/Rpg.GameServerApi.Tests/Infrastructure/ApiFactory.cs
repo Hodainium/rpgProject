@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Rpg.Contracts.Serialization;
 
 namespace Rpg.GameServerApi.Tests.Infrastructure;
@@ -14,20 +15,53 @@ namespace Rpg.GameServerApi.Tests.Infrastructure;
 /// "Development", where dev tokens are issued, with every setting they rely on given here (rate limits far above
 /// what a test does, unless the test sets its own).
 /// </summary>
-public sealed class ApiFactory(string postgres, string redis, string rabbitMq, string environment = "Testing",
+public sealed class ApiFactory(string postgres, string redis, string kafka, string environment = "Testing",
     IReadOnlyDictionary<string, string?>? settings = null) : WebApplicationFactory<Program>
 {
+    /// <summary>
+    /// Spec kafka-jobs 6: every factory has topics and groups of its own (a prefix), so tests never read each other's jobs.
+    /// A test can set its own with the <c>Kafka:TopicPrefix</c> setting.
+    /// </summary>
+    public string TopicPrefix { get; } = settings?.GetValueOrDefault("Kafka:TopicPrefix") ?? $"t{Guid.NewGuid():N}.";
+
+    public string KafkaBootstrap => kafka;
+
+    /// <summary>
+    /// Deletes this factory's topics after the host stopped: the shared broker caps partitions by memory, and a full run starts
+    /// hundreds of factories (12 partitions each).
+    /// </summary>
+    public override async ValueTask DisposeAsync()
+    {
+        await base.DisposeAsync();
+        if (settings?.ContainsKey("Kafka:TopicPrefix") != true)
+        {
+            await KafkaCleanup.DeleteTopicsAsync(kafka, TopicPrefix);   // a prefix the test chose may be shared: kept
+        }
+    }
+
+    /// <summary>Waits until the server has created its job topics (KafkaConnection runs in the background).</summary>
+    public async Task KafkaReadyAsync(TimeSpan? limit = null)
+    {
+        var connection = Services.GetRequiredService<Rpg.GameServerApi.Infrastructure.KafkaConnection>();
+        var deadline = DateTime.UtcNow + (limit ?? TimeSpan.FromSeconds(30));
+        while (!connection.IsHealthy)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the server's Kafka topics were not ready in time");
+            await Task.Delay(100);
+        }
+    }
+
     public const string TestSeedSecret = "test-floor-seed-secret-0123456789abcdef";
     public const string TestRuleset = "4.7.2.stable.mono+0123456789abcdef";
     public const string TestSigningKey = "test-jwt-signing-key-0123456789abcdef";
 
     public static ApiFactory AllUp(StackFixture stack) =>
-        new(stack.PostgresConnectionString, stack.RedisConnectionString, stack.RabbitMqUri);
+        new(stack.PostgresConnectionString, stack.RedisConnectionString, stack.KafkaBootstrap);
 
     /// <summary>The whole stack, a database of its own, Development, accepting only <see cref="TestRuleset"/>.</summary>
     public static async Task<ApiFactory> RunsAsync(StackFixture stack, string? redis = null,
         string environment = "Development", IReadOnlyDictionary<string, string?>? settings = null) =>
-        new(await stack.NewDatabaseAsync(), redis ?? stack.RedisConnectionString, stack.RabbitMqUri, environment,
+        new(await stack.NewDatabaseAsync(), redis ?? stack.RedisConnectionString, stack.KafkaBootstrap, environment,
             settings);
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -39,7 +73,11 @@ public sealed class ApiFactory(string postgres, string redis, string rabbitMq, s
             {
                 ["ConnectionStrings:Postgres"] = postgres,
                 ["ConnectionStrings:Redis"] = redis,
-                ["RabbitMq:Uri"] = rabbitMq,
+                ["Kafka:BootstrapServers"] = kafka,
+                ["Kafka:TopicPrefix"] = TopicPrefix,
+                ["Kafka:Partitions"] = "4",
+                ["Kafka:RetryPartitions"] = "2",
+                ["Verify:StaleStepSweeperEnabled"] = "false",   // StaleStepTests drive the sweeper themselves
                 ["Seeds:Secret"] = TestSeedSecret,
                 ["Ruleset:AcceptAny"] = "false",
                 ["Ruleset:Accepted:0"] = TestRuleset,
@@ -101,6 +139,31 @@ public static class ReadyProbe
             }
 
             await Task.Delay(250, TestContext.Current.CancellationToken);
+        }
+    }
+}
+
+/// <summary>Best-effort removal of one test's prefixed topics (an unreachable broker is simply skipped).</summary>
+public static class KafkaCleanup
+{
+    public static async Task DeleteTopicsAsync(string bootstrap, string prefix)
+    {
+        try
+        {
+            using var admin = new Confluent.Kafka.AdminClientBuilder(new Confluent.Kafka.AdminClientConfig
+            {
+                BootstrapServers = bootstrap, SocketTimeoutMs = 3000,
+            }).SetLogHandler((_, _) => { }).Build();
+            var topics = admin.GetMetadata(TimeSpan.FromSeconds(3)).Topics.Select(t => t.Topic)
+                .Where(t => t.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+            if (topics.Count > 0)
+            {
+                await admin.DeleteTopicsAsync(topics);
+            }
+        }
+        catch (Exception)
+        {
+            // Unreachable, or already gone: nothing to free.
         }
     }
 }

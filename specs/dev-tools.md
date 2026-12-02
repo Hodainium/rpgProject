@@ -12,6 +12,13 @@ refused on server runs, while play commands play a server run the way the screen
 > is a `run_rollbacks` row, a void sets `wallet_ledger.voided_at` / `void_reason`), and acceptance scenario 3 is "RabbitMQ down":
 > the e2e faults `redpanda-stop` / `-start` / `-check` became `rabbit-stop` / `rabbit-start`.
 
+> **Changed by spec `kafka-jobs` (2026-11-29):** the verification jobs travel on Kafka (Redpanda) and RabbitMQ is gone. The
+> e2e faults `rabbit-stop` / `rabbit-start` became `kafka-stop` / `kafka-start` (they stop and start the shared Redpanda
+> container, so a scenario using them runs alone), the scenario `outbox_rabbit_down` became `outbox_kafka_down`, and each
+> scenario gets a Kafka topic prefix and consumer groups of its own (`e2e_<stamp>_<scenario>.`, `Kafka__Partitions=4`,
+> `Kafka__RetryPartitions=2`, topics created at setup and deleted at teardown) in place of a RabbitMQ vhost. The check
+> before a worker stop reads the worker's paused partitions instead of `rabbitmqctl list_queues`.
+
 ## 1. Purpose & enterprise mapping
 Make content iteration fast, **only for mechanics that already exist**: build a room and play it in seconds, jump to
 any run state, see what a seed generates without playing it, and catch broken content the moment it's saved.
@@ -667,6 +674,7 @@ independent work uses the machine's cores.
 | **Parallel tests** | `run_tests.tscn -- --shard i/n` (test files whose sorted index is i mod n); `tools/godot_tests.sh [-j N] [-- runner args]` | Runs N watched shards (default 8), merges the `ok`/`FAIL` lines and totals, exits 1 on any failure or stall. `--update-goldens` always runs as one shard (goldens are written once) |
 | **Parallel reports** | `game/tools/play_sharded.sh` (2.3d) | Shards go through `tools/watch.sh`; exits with the merged report's code (0, or 3 on a stopped run, a violation or an error), or a shard's own code (124, 71, 70, 1) naming its log (until 2026-10-26 it always exited 0) |
 | **No silent errors** (2026-10-26, user) | `ScriptErrorLog` (`game/dev/script_error_log.gd`, a Godot `Logger`) in `run_tests`, `PlayReport.many`, `seed_report.tscn`, `dev_run.tscn` and the Watchdog | A GDScript runtime error only aborts its function (callers go on with null), so a run could look fine. Every script or engine error (not `push_error`, not warnings) now fails it: the test (spec combat-replay-core "Test runner"), the play report (`"errors"` per seed, exit 3), any `seed_report` mode (exit 3), the `dev_run` line it happened on (`"errors"`, exit 2; `"startupErrors"`) |
+| **Load baseline** (spec `kafka-jobs` 5.3, 2026-11-29) | `tools/load_baseline.sh --profile A\|B\|C\|C2 [--runs R] [--parallel P] [--repeat N]`, `tools/load_report.py`, the bot command `tools/load_commands/loadplay.gd` | Starts the local stack with `tools/dev_stack.sh` and runs bots (`dev_run --server --commands tools/load_commands`, `loadplay`: `autorun policy=smart` across the stairs waits) through the watcher; `load_report.py` writes the numbers of spec `kafka-jobs` 5.2 to `build/load/` from Postgres and the worker's `/metrics`. `DEV_STACK_DB=<name>` gives the stack a database of its own (created when missing) and topics and groups of its own (`Kafka:TopicPrefix=<name>.`); `DEV_STACK=<copy of dev_stack.sh>` runs another build (then `--transport` is required); each bot copies the commands into its own folder (`RPG_DEV_COMMANDS_DIR`). A measurement, nothing asserted; the results are in spec `kafka-jobs` 5.4 |
 | **.NET** | `tools/dotnet_test.sh [args]` | `dotnet test` through the watcher (the test platform already runs projects and classes in parallel) |
 | **Clean exit** (2026-10-26) | `Watchdog.quit(code)` frees the current scene (its sounds stop, nothing can start one), waits 3 frames and 0.1 s, then quits | A sound still playing at quit leaks its playback at exit; `dev_run` quits through it (spec `playable-demo` F6) |
 | **Silent runs** (2026-10-26, user) | `tools/watch.sh` exports `RPG_MUTE=1` (unless set); `Watchdog._ready` mutes the Master bus when `RPG_MUTE=1` or the user arg `--mute` | Window runs Claude starts make no noise. Sounds still play and mix into the muted bus, so audio errors still show; `RPG_MUTE=0 tools/watch.sh ...` keeps the sound |
@@ -701,7 +709,7 @@ server comes back" can't be shown by a unit test.
 | `Rpg.GameServerApi` | ✅ | Started per scenario (`dotnet <dll>`, a free port), stopped and restarted by fault steps |
 | PostgreSQL | ✅ | A database `e2e_<stamp>_<scenario>` per scenario, created and dropped by the harness (`--keep` keeps it) |
 | Redis | ✅ | A database index per scenario (1–15, never 0), flushed before the scenario and by the `redis-flush` fault |
-| RabbitMQ | ✅ (readiness only) | The server needs it to report ready; no queues until slice 3 |
+| RabbitMQ | ✅ (readiness only) | The server needs it to report ready; no queues until slice 3. Since spec `kafka-jobs`: Redpanda (Kafka), a topic prefix and consumer groups per scenario |
 | Redpanda, outbox | ❌ | N/A until slice 4 |
 | `Rpg.Contracts`, `Rpg.Client` | ✅ (unchanged) | Through `ServerBridge` |
 | `client-godot` | ✅ | `dev_run.tscn` headless; new console commands and runner flags (E3) |
@@ -709,7 +717,8 @@ server comes back" can't be shown by a unit test.
 ### E2. Sequence flow
 ```
 tools/e2e.sh [scenario ...] [--keep] [-j N]            (default: every client-godot/tests/e2e/*.txt, in parallel)
-  once: infra up? (pg_isready, redis-cli ping, rabbitmq ping in the compose containers) → else exit 1 "run
+  once: infra up? (pg_isready, redis-cli ping, rabbitmq ping in the compose containers; since spec kafka-jobs
+        rpk cluster health on redpanda) → else exit 1 "run
         cd infra && docker compose up -d"; credentials from infra/.env
   once: dotnet build src/Rpg.GameServerApi (watched); ruleset version = print_ruleset_version.tscn (watched)
   per scenario (parallel, each with its own port, database, Redis index, control folder, output folder):
@@ -717,7 +726,8 @@ tools/e2e.sh [scenario ...] [--keep] [-j N]            (default: every client-go
     start the server (dotnet <dll>, not watched: see below), env: ASPNETCORE_ENVIRONMENT=Development,
         ASPNETCORE_URLS=http://127.0.0.1:<port>,
         ConnectionStrings__Postgres (the e2e database), ConnectionStrings__Redis (…,defaultDatabase=<i>),
-        RabbitMq__Uri, Seeds__Secret=<test secret>, Ruleset__AcceptAny=false, Ruleset__Accepted__0=<live version>
+        RabbitMq__Uri (since spec kafka-jobs Kafka__BootstrapServers, Kafka__TopicPrefix=e2e_<stamp>_<scenario>.,
+        Kafka__Partitions=4, Kafka__RetryPartitions=2), Seeds__Secret=<test secret>, Ruleset__AcceptAny=false, Ruleset__Accepted__0=<live version>
         (plus the scenario's own "#! env KEY=VALUE" lines, e.g. a wrong ruleset)
     poll /health/ready until 200 (about 60 tries, else fail with the server log)
     dev_run.tscn -- --script <scenario>.txt --out state.json --content-root res://tests/fixtures/
@@ -791,8 +801,8 @@ knight and medic; the losses are on floor 1), which matters because server seeds
 
 Acceptance scenarios (root `CLAUDE.md`): **4** (Redis flushed) gets its end-to-end proof in `redis_flush`. Later
 slices add theirs as scenarios: **5** (tamper → a 2002 verdict) and **1**, **2** (duplicate and redelivered
-settlement) in slices 3–4, **3** (Redpanda down) with the `redpanda-stop`/`-start` actions in slice 4, **7** (load)
-stays Locust's (slice 8).
+settlement) in slices 3–4, **3** (Redpanda down) with the `redpanda-stop`/`-start` actions in slice 4 (since spec `kafka-jobs`: Kafka down, with
+`kafka-stop`/`kafka-start` in `outbox_kafka_down`), **7** (load) stays Locust's (slice 8).
 
 ### E5. Observability
 No new instruments. The harness scrapes `/metrics` once per scenario (saved as `metrics.txt`) and checks the

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The whole local backend for playing the game in server mode, started and stopped in one command:
-#   docker infra (Postgres, Redis, RabbitMQ)  +  Rpg.GameServerApi on :5000  +  the verifier worker on :5100
+#   docker infra (Postgres, Redis, Redpanda: the Kafka API)  +  Rpg.GameServerApi on :5000  +  the verifier worker on :5100
 #
 #   tools/dev_stack.sh start [--no-worker] [--observability] [--no-build]
 #   tools/dev_stack.sh stop  [--keep-infra]
@@ -18,6 +18,7 @@
 #
 # The worker only verifies a build whose ruleset version is its own: the version is computed from the project's source, so
 # re-export the full build (tools/build_tools/build_full.bat) after any source change before testing server mode with it.
+# DEV_STACK_DB: optional, a database of its own for the server and the worker (the load baseline, spec kafka-jobs 5.3).
 # State and logs: build/dev-stack/ (api.log, worker.log, *.pid). Secrets come from infra/.env and user-secrets and are never
 # printed. Never touches the e2e harness's throwaway databases.
 set -uo pipefail
@@ -26,7 +27,10 @@ state="$root/build/dev-stack"
 godot=${GODOT:-/h/Godot/Godot_v4.7.2-stable_mono_win64_console.exe}
 compose=(docker compose -f "$root/infra/docker-compose.yml")
 api_url="http://localhost:5000"
-worker_url="http://127.0.0.1:5100"
+# A second worker for the load baseline's profile C2 (spec kafka-jobs 5.3): WORKER_NAME=worker2 WORKER_PORT=5101
+# WORKER_INSTANCE=dev-worker-2 tools/dev_stack.sh start --no-build (its own pid and log files; the same database and broker).
+worker_name=${WORKER_NAME:-worker}
+worker_url="http://127.0.0.1:${WORKER_PORT:-5100}"
 server_dir="$root/src/Rpg.GameServerApi/bin/Debug/net10.0"
 worker_dir="$root/src/Rpg.VerifierWorker/bin/Debug/net10.0"
 
@@ -75,12 +79,24 @@ stop_one() {  # <name>
 	rm -f "$file"
 }
 
+ensure_db() {  # DEV_STACK_DB: create the database when it does not exist yet
+	[[ -n ${DEV_STACK_DB:-} ]] || return 0
+	[[ $DEV_STACK_DB =~ ^[a-z_][a-z0-9_]*$ ]] || die "DEV_STACK_DB is lower-case letters, digits and _ only"
+	local found
+	found=$("${compose[@]}" exec -T postgres psql -U "$POSTGRES_USER" -d postgres -tAc \
+		"SELECT 1 FROM pg_database WHERE datname = '$DEV_STACK_DB'" < /dev/null 2> /dev/null | tr -d '\r ')
+	[[ $found == 1 ]] && return 0
+	"${compose[@]}" exec -T postgres psql -U "$POSTGRES_USER" -d postgres -c "CREATE DATABASE $DEV_STACK_DB" < /dev/null > /dev/null \
+		|| die "could not create the database $DEV_STACK_DB"
+	say "created the database $DEV_STACK_DB"
+}
+
 infra_up() {
 	docker info > /dev/null 2>&1 || die "docker is not running: start Docker Desktop first"
 	say "starting the docker infra"
-	"${compose[@]}" up -d --remove-orphans postgres redis rabbitmq > "$state/docker.log" 2>&1 || die "docker compose up failed, see $state/docker.log"
+	"${compose[@]}" up -d --remove-orphans postgres redis redpanda > "$state/docker.log" 2>&1 || die "docker compose up failed, see $state/docker.log"
 	local service tries status
-	for service in postgres redis rabbitmq; do
+	for service in postgres redis redpanda; do
 		for tries in $(seq 1 90); do
 			status=$(docker inspect -f '{{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '
 ')
@@ -106,37 +122,49 @@ build() {
 }
 
 start_api() {
-	if alive "$state/api.pid" && healthy "$api_url/health/live"; then say "the server is already running"; return 0; fi
+	local db=${DEV_STACK_DB:-default}
+	if alive "$state/api.pid" && healthy "$api_url/health/live"; then
+		if [[ $(cat "$state/api.db" 2> /dev/null) == "$db" ]]; then say "the server is already running"; return 0; fi
+		say "the server runs on another database: restarting it on $db"
+	fi
 	stop_one api
 	healthy "$api_url/health/live" && die "something else already answers on $api_url (another server?): stop it first"
 	: > "$state/api.log"
 	# The same environment as launchSettings.json's http profile, with absolute seed-file paths (the secrets are user-secrets).
 	(
-		export ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=$api_url" 			"Economy__SeedFile=$(win "$root/infra/economy/reward_rules.json")" 			"Cards__CatalogFile=$(win "$root/infra/economy/card_catalog.json")" 			"Cards__SeedFile=$(win "$root/infra/economy/card_economy.json")"
+		export ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=$api_url" ${DEV_STACK_DB:+"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$DEV_STACK_DB;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"} ${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} 			"Economy__SeedFile=$(win "$root/infra/economy/reward_rules.json")" 			"Cards__CatalogFile=$(win "$root/infra/economy/card_catalog.json")" 			"Cards__SeedFile=$(win "$root/infra/economy/card_economy.json")"
 		spawn api "$server_dir" dotnet Rpg.GameServerApi.dll
 	)
+	echo "$db" > "$state/api.db"
 	say "starting the server"
 	wait_for "the server" "$api_url/health/ready" 90 || { tail -5 "$state/api.err.log" 2> /dev/null; return 1; }
 	say "the server is up: $api_url"
 }
 
 start_worker() {
-	if alive "$state/worker.pid" && healthy "$worker_url/health/ready"; then say "the worker is already running"; return 0; fi
-	stop_one worker
+	local db=${DEV_STACK_DB:-default}
+	if alive "$state/$worker_name.pid" && healthy "$worker_url/health/ready"; then
+		if [[ $(cat "$state/$worker_name.db" 2> /dev/null) == "$db" ]]; then say "the $worker_name is already running"; return 0; fi
+		say "the $worker_name runs on another database: restarting it on $db"
+	fi
+	stop_one "$worker_name"
 	[[ -x $godot ]] || die "godot not found at $godot (set GODOT to its console exe)"
-	: > "$state/worker.log"
-	# Same Postgres database, Redis and RabbitMQ as the server; the real headless Godot on the real content (ContentRoot empty).
+	: > "$state/$worker_name.log"
+	# Same Postgres database, Redis and Kafka as the server; the real headless Godot on the real content (ContentRoot empty).
+	# A fixed static member id (spec kafka-jobs K7): a restarted worker takes its partitions back at once.
 	(
-		export "ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$POSTGRES_DB;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD" 			"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false" 			"RabbitMq__Uri=amqp://$RABBITMQ_DEFAULT_USER:$RABBITMQ_DEFAULT_PASS@127.0.0.1:5672/" 			"Urls=$worker_url" "Verifier__GodotPath=$(win "$godot")" "Verifier__ProjectPath=$(win "$root/client-godot")" 			Verifier__ContentRoot= Verifier__Concurrency=2 Settlement__Enabled=true
-		spawn worker "$worker_dir" dotnet Rpg.VerifierWorker.dll
+		export "ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=${DEV_STACK_DB:-$POSTGRES_DB};Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD" 			"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false" 			"Kafka__BootstrapServers=127.0.0.1:19092" "Verifier__InstanceId=${WORKER_INSTANCE:-dev-$worker_name}" ${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} 			"Urls=$worker_url" "Verifier__GodotPath=$(win "$godot")" "Verifier__ProjectPath=$(win "$root/client-godot")" 			Verifier__ContentRoot= Verifier__Segment__Concurrency=2 Settlement__Enabled=true
+		spawn "$worker_name" "$worker_dir" dotnet Rpg.VerifierWorker.dll
 	)
+	echo "$db" > "$state/$worker_name.db"
 	say "starting the verifier worker (it asks Godot for the ruleset version first)"
-	wait_for "the worker" "$worker_url/health/ready" 120 || { tail -5 "$state/worker.err.log" 2> /dev/null; return 1; }
+	wait_for "the worker" "$worker_url/health/ready" 120 || { tail -5 "$state/$worker_name.err.log" 2> /dev/null; return 1; }
 	say "the worker is up: $worker_url"
 }
 
 do_start() {
 	infra_up
+	ensure_db
 	(( no_build )) || build
 	start_api || exit 1
 	(( want_worker )) && { start_worker || exit 1; }
@@ -146,6 +174,7 @@ do_start() {
 }
 
 do_stop() {
+	stop_one worker2   # profile C2's second worker, if one ran
 	stop_one worker
 	stop_one api
 	if (( keep_infra )); then
@@ -171,7 +200,7 @@ do_status() {
 		echo "worker   $worker_url  DOWN"
 	fi
 	if docker info > /dev/null 2>&1; then
-		for service in postgres redis rabbitmq; do
+		for service in postgres redis redpanda; do
 			echo "docker   $service  $(docker inspect -f '{{.State.Status}} / {{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '\r' || echo missing)"
 		done
 	else
@@ -204,7 +233,7 @@ mkdir -p "$state"
 case $command in
 	start | restart)
 		[[ $command == restart ]] && do_stop
-		# infra/.env: the database and broker credentials for the worker (the server reads its own from user-secrets).
+		# infra/.env: the database credentials for the worker (the server reads its own from user-secrets).
 		[[ -f $root/infra/.env ]] || die "infra/.env is missing (copy infra/.env.example)"
 		set -a; source <(tr -d '\r' < "$root/infra/.env"); set +a
 		do_start ;;

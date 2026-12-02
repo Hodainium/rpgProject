@@ -18,7 +18,8 @@ public sealed record RedriveResponse(int Rows);
 /// Both need the <c>ops-admin</c> role (only Development dev tokens carry it).
 /// <list type="bullet">
 /// <item><c>POST /api/v1/admin/outbox/redrive</c>: every dead-lettered, unpublished outbox row (of one destination) is
-/// leasable again with its attempts at zero (a permanent failure fixed by hand). Only <c>rabbit</c> exists (spec drop-kafka).
+/// leasable again with its attempts at zero (a permanent failure fixed by hand). Only <c>kafka</c> exists (spec kafka-jobs); a
+/// RabbitMQ step job dead-lettered before the switch comes back as a Kafka row (a legacy battle job stays where it is) (migration 0015 allows <c>rabbit</c> only as history).
 /// Order still holds: the relay never leases a row while an earlier row of its key is unpublished.</item>
 /// <item><c>POST /api/v1/admin/steps/redrive</c>: every dead-lettered step that is still Pending in its run's current
 /// epoch (of one run) loses its dead letter, its attempts go to zero and a fresh job is written to the outbox, in one
@@ -37,18 +38,21 @@ public static class RedriveEndpoints
                 return Forbidden();
             }
 
-            if (request?.Destination is { } destination && destination is not Rpg.Verification.OutboxDestination.Rabbit)
+            if (request?.Destination is { } destination && destination is not Rpg.Verification.OutboxDestination.Kafka)
             {
                 return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Unknown destination",
-                    detail: "destination is rabbit or absent.");
+                    detail: "destination is kafka or absent.");
             }
 
             await migrations.EnsureMigratedAsync(ct);
             await using var command = data.CreateCommand(
                 """
                 UPDATE outbox SET dead_lettered_at = NULL, dead_letter_reason = NULL, attempts = 0, leased_until = NULL,
-                  lease_token = NULL
-                WHERE published_at IS NULL AND dead_lettered_at IS NOT NULL AND ($1::text IS NULL OR destination = $1)
+                  lease_token = NULL, destination = 'kafka',
+                  topic = CASE WHEN destination = 'rabbit' AND topic = 'segment' THEN 'verify.steps' ELSE topic END
+                WHERE published_at IS NULL AND dead_lettered_at IS NOT NULL
+                  AND ($1::text IS NULL OR $1 = 'kafka')   -- the only destination the endpoint accepts
+                  AND (destination = 'kafka' OR (destination = 'rabbit' AND topic = 'segment'))
                 """);
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)request?.Destination ?? DBNull.Value });
             var rows = await command.ExecuteNonQueryAsync(ct);
@@ -91,13 +95,14 @@ public static class RedriveEndpoints
             {
                 await using (var update = new NpgsqlCommand(
                     """
-                    UPDATE run_steps SET dead_lettered_at = NULL, dead_letter_reason = NULL, attempts = 0
+                    UPDATE run_steps SET dead_lettered_at = NULL, dead_letter_reason = NULL, attempts = 0, requeued_at = $4
                     WHERE run_id = $1 AND epoch = $2 AND step_no = $3
                     """, connection, transaction))
                 {
                     update.Parameters.Add(new NpgsqlParameter { Value = step.RunId });
                     update.Parameters.Add(new NpgsqlParameter { Value = step.Epoch });
                     update.Parameters.Add(new NpgsqlParameter { Value = step.StepNo });
+                    update.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
                     await update.ExecuteNonQueryAsync(ct);
                 }
 

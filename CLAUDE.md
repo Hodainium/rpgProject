@@ -26,15 +26,15 @@ here it affects, and keep this file under 24 KB (checked by `RepoDocsTests` in `
 | `Rpg.slnx` + `global.json` | Root solution (all .NET projects plus `rpgDemo.csproj`); .NET SDK 10.0.402; Microsoft.Testing.Platform; versions in `Directory.Packages.props`. |
 | `src/Rpg.Contracts/` | Wire contracts only (records, `RpgJson`, `ApiErrors`): runs, battles, steps, auth, presence, economy, cards. No game logic. |
 | `src/Rpg.Client/` | `GameServerClient`, the typed HTTP client over the contracts (bearer token, Brotli uploads from 1 KB, `GameServerApiException`). No Godot, no game logic. |
-| `src/Rpg.GameServerApi/` | ASP.NET Core 10 API on :5000: runs, floor seeds, action uploads, the stairs gate, end, resume, battles, steps, wallet, cards and packs, the account session, admin endpoints, presence, rate limits, upload limits, metrics; embedded SQL migrations (0001-0014); Redis cache-aside with Postgres fallback; the outbox relay to RabbitMQ (verification jobs only since `drop-kafka`). **Open: no outbox or step-table retention (7b).** |
+| `src/Rpg.GameServerApi/` | ASP.NET Core 10 API on :5000: runs, floor seeds, action uploads, the stairs gate, end, resume, battles, steps, wallet, cards and packs, the account session, admin endpoints, presence, rate limits, upload limits, metrics; embedded SQL migrations (0001-0015); Redis cache-aside with Postgres fallback; the outbox relay to Kafka `verify.steps` (spec `kafka-jobs`), the lag monitor and the stale-step sweeper. **Open: no outbox or step-table retention (7b).** |
 | `src/Rpg.Economy/` | The one module for rewards, wallets, ledgers, completion marks, pending gems, the run aggregator and cards / packs (specs `economy-rewards`, `economy-challenges`, `run-verify`, `card-collection`). No game logic. |
-| `src/Rpg.Verification/` | What the API and the worker share: the RabbitMQ messaging (`VerifyMessaging`), the outbox writer, `StoredBattle`, the migration runner. No game logic. |
-| `src/Rpg.VerifierWorker/` | The verifier worker on :5100: `StepConsumer` on `verify.segment`, headless Godot per step (`GodotStepRunner`), one transaction for verdict, settlement and the aggregator's decision; `infra/verifier/Dockerfile`. **Not yet: routing by ruleset version (slice 9).** |
+| `src/Rpg.Verification/` | What the API and the worker share: the Kafka job topics and client settings (`VerifyKafka`), the outbox writer, `StoredBattle`, the migration runner. No game logic. |
+| `src/Rpg.VerifierWorker/` | The verifier worker on :5100: `StepConsumer` on Kafka `verify.steps` and `RetryRelay` for the retry topics (spec `kafka-jobs`), headless Godot per step (`GodotStepRunner`), one transaction for verdict, settlement and the aggregator's decision; `infra/verifier/Dockerfile`. **Not yet: routing by ruleset version (slice 9).** |
 | `tests/` | `Rpg.Contracts.Tests` (goldens, purity guards, `RepoDocsTests`), `Rpg.GameServerApi.Tests` (Testcontainers, **Docker required**), `Rpg.VerifierWorker.Tests`; ~680 .NET tests. |
 | `load-test/`, `web-dashboard/` | **Empty.** |
 | `specs/` | Slice specs; `specs/roadmap.md` (**build order and status: read it to know what's next**); `specs/design/` (design intent: game design, combat design, run authority decisions, target architecture, the Kafka decision, the system map). |
 | `tools/` | Watched runs (`watch.sh`), the local backend (`dev_stack.sh`), the suites (`godot_tests.sh`, `dotnet_test.sh`), exports (`export.sh`, `build_tools/*.bat`), e2e (`e2e.sh`), the Linux verifier image check, audio import, the release check. Details: `specs/dev-tools.md` and the system map. |
-| `infra/docker-compose.yml` | Postgres, Redis, RabbitMQ; Prometheus and Grafana under `observability`; the verifier under `workers`. |
+| `infra/docker-compose.yml` | Postgres, Redis, Redpanda (Kafka API); Prometheus and Grafana under `observability`; the verifier under `workers`. |
 | `.gitattributes` | LF everywhere (CRLF only for `.sln` / `.ps1` / `.cmd` / `.bat`), binaries marked. |
 
 Do not describe or code against components listed as empty as though they exist. Update this table when that changes.
@@ -52,7 +52,7 @@ Do not describe or code against components listed as empty as though they exist.
 - **`src/Rpg.Client`**: .NET 10 class library, the client's HTTP layer: a typed wrapper over `HttpClient` using
   `Rpg.Contracts` DTOs. Referenced by the Godot project. No Godot dependency, no game logic.
 - **Verifier workers**: headless Godot 4.7.2 .NET containers running the `client-godot` project. They consume
-  verification jobs from RabbitMQ.
+  verification jobs from Kafka.
 - **PostgreSQL**: the source of truth for players, runs and their ordered action logs, run inventory, account
   card collection, currency ledgers (gems, dust), battle sessions (seed + conditions + ruleset version), settlements, the outbox,
   and the analytics projections.
@@ -63,10 +63,11 @@ Do not describe or code against components listed as empty as though they exist.
 - **Run authority (2026-10-20):** the client gets one floor at a time (HMAC floor seed at the stairs) and plays it
   offline; every in-floor action is async and verified in parallel by headless Godot; the client stays within one
   floor of the last verified floor. Action policy table: "Run authority model" in `specs/roadmap.md`.
-- **RabbitMQ (today)**: work queues with acks, retries and DLQ, for verification jobs; replaced by Kafka in slice 4i.
+- **Kafka (Redpanda locally), since slice 4i `kafka-jobs`**: the verification jobs (`verify.steps`, keyed by step, retry and
+  dead-letter topics); RabbitMQ is gone. Measured against a RabbitMQ baseline (spec `kafka-jobs` 5.4).
 - **No event log today (spec `drop-kafka`, 2026-11-29):** Redpanda and the domain events are gone; nothing consumed them and
   every one repeated a fact a table records.
-- **Target architecture (decided 2026-11-29, nothing built yet):** under the stated premise that each service is owned by
+- **Target architecture (decided 2026-11-29; only 4i `kafka-jobs` built so far):** under the stated premise that each service is owned by
   a separate team, the system splits into Keycloak (identity, slice 4f), Runs (run authority), a stateless verifier pool,
   Economy (4h), Inbox (4e) and Analytics (4b), each with its own database. Kafka is the one messaging platform: facts
   between services and the verification jobs (4i `kafka-jobs`, keyed by step so a run's steps stay parallel; RabbitMQ
@@ -87,11 +88,11 @@ Do not describe or code against components listed as empty as though they exist.
 - **No battle handshake (2026-10-20):** battle seeds come from the server-issued floor seed; a battle is uploaded
   in the run's action log (conditions + action log) and stored as a battle session in Postgres, cached in Redis.
   If Redis misses, the server reads Postgres.
-- **Verify is asynchronous:** an uploaded battle becomes a job on RabbitMQ; the upload is acknowledged at once. The
+- **Verify is asynchronous:** an uploaded battle becomes a job on Kafka; the upload is acknowledged at once. The
   verdict is read from `GET /runs/{id}/battles/{seq}`; clients poll (no push: SignalR dropped, user 2026-11-28).
-- **Exactly-once effects:** the worker commits the settlement and the step verdict in one Postgres transaction, then acks
-  RabbitMQ. A unique constraint on the battle/idempotency key turns redelivery into a no-op.
-- **Outbox:** verification jobs reach RabbitMQ only through the outbox relay. Never publish directly from request or worker code.
+- **Exactly-once effects:** the worker commits the settlement and the step verdict in one Postgres transaction, then commits
+  the Kafka offset. A unique constraint on the battle/idempotency key turns redelivery into a no-op.
+- **Outbox:** verification jobs reach Kafka only through the outbox relay. Never publish directly from request or worker code.
 - **Ruleset versioning:** `ruleset_version` (Godot build + content hash) is recorded at run start and carried on every
   job. Only one verifier version runs for now; routing to the matching version is a later milestone.
 - **Replay log, state hash and turn order are specified and built** (`specs/combat-replay-core.md`): HSR-style action
@@ -125,9 +126,9 @@ HTTP 4xx codes are only for malformed or unauthorized requests. Use code 2002 in
 ## Acceptance: failure scenarios
 Each must have a spec and an automated test before the workflow counts as done:
 1. Duplicate `/verify` with the same idempotency key → one settlement.
-2. Worker killed after DB commit, before RabbitMQ ack → safe redelivery, no double reward.
-3. RabbitMQ down during uploads → the steps commit, their jobs wait in the outbox, and once it is back every step is
-   verified and settled exactly once (was "Redpanda down" until spec `drop-kafka`).
+2. Worker killed after the DB commit, before the offset commit → safe redelivery, no double reward.
+3. Kafka down during uploads → the steps commit, their jobs wait in the outbox, and once it is back every step is
+   verified and settled exactly once (was "RabbitMQ down" until spec `kafka-jobs`).
 4. Redis flushed → falls back to the Postgres snapshot.
 5. Tampered action log → deterministic rejection with code 2002.
 6. Ruleset changed while a battle is open → verified against its original version (later milestone).

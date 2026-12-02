@@ -671,17 +671,33 @@ public class StepProcessorTests(Stack stack)
         Assert.StartsWith("poison", decision.Reason);
     }
 
+    /// <summary>Spec kafka-jobs 5.1: a job the sweeper or a redrive wrote again is timed from that write, not the step's creation.</summary>
+    [Fact]
+    public async Task PickupDelay_OfARequeuedJob_CountsFromItsRequeue()
+    {
+        await using var worker = await CreateAsync(stack);
+        var run = await worker.SeedRunAsync();
+        await worker.ExecuteAsync("UPDATE run_steps SET created_at = now() - interval '2 hours', requeued_at = now() WHERE run_id = $1",
+            run.RunId);
+
+        Assert.Equal("verified", (await worker.Steps.ProcessAsync(StepJobOf(run, 0), Ct)).Result);
+
+        var pickup = Assert.Single(worker.Metrics.Values("rpg.step_pickup_delay"));
+        Assert.InRange(pickup, 0, 600);   // from created_at it would be 7200 s
+    }
+
     [Fact]
     public async Task PostgresDown_PostponesTheStep_WithoutCountingAnAttempt()
     {
         await using var worker = await CreateAsync(stack,
             postgres: "Host=127.0.0.1;Port=1;Database=x;Username=x;Timeout=2;Command Timeout=2");
 
-        var decision = await worker.Steps.ProcessAsync(new VerifyStepJob(Guid.NewGuid(), 0, 0, FakeGodotProcess.Version, DateTimeOffset.UtcNow), Ct);
+        var decision = await worker.Steps.ProcessAsync(new VerifyStepJob(Guid.NewGuid(), 0, 0, FakeGodotProcess.Version, DateTimeOffset.UtcNow), Ct,
+            attempt: 3);
 
         Assert.Equal(JobAction.Retry, decision.Action);   // F16
         Assert.Equal(TimeSpan.FromSeconds(30), decision.Tier!.Delay);
-        Assert.Equal(0, decision.Attempt);
+        Assert.Equal(3, decision.Attempt);   // kept: the retry header does not start over
     }
 
     [Fact]

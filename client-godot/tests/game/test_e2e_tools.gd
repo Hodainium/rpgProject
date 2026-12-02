@@ -385,8 +385,8 @@ func test_wait_verdict() -> void:
 	await host.get_tree().process_frame
 
 
-## Spec battle-verify 6: the harness's worker and tamper steps are known actions, answered like the others (spec drop-kafka:
-## the RabbitMQ faults too).
+## Spec battle-verify 6: the harness's worker and tamper steps are known actions, answered like the others (spec kafka-jobs:
+## the Kafka broker faults too; the RabbitMQ ones are gone).
 func test_e2e_worker_actions() -> void:
 	var session := _session()
 	session[1].control_dir = CONTROL
@@ -396,14 +396,14 @@ func test_e2e_worker_actions() -> void:
 		var file := FileAccess.open(CONTROL.path_join("done"), FileAccess.WRITE)
 		file.store_string("ok")
 		file.close()
-	for action in ["worker-start", "worker-stop", "tamper-battle", "tamper-genesis", "tamper-conditions", "rabbit-stop", "rabbit-start"]:
+	for action in ["worker-start", "worker-stop", "tamper-battle", "tamper-genesis", "tamper-conditions", "kafka-stop", "kafka-start"]:
 		host.get_tree().create_timer(0.3).timeout.connect(answer)
 		var done := await _run(session, "e2e %s 5" % action)
 		check(done["ok"], "%s: %s" % [action, done["text"]])
-	eq(seen, ["worker-start", "worker-stop", "tamper-battle", "tamper-genesis", "tamper-conditions", "rabbit-stop", "rabbit-start"],
+	eq(seen, ["worker-start", "worker-stop", "tamper-battle", "tamper-genesis", "tamper-conditions", "kafka-stop", "kafka-start"],
 		"each asked for its own action")
-	var gone := await _run(session, "e2e redpanda-stop 0.2")
-	check(not gone["ok"] and str(gone["text"]).contains("usage"), "the Redpanda faults are gone (spec drop-kafka): " + str(gone["text"]))
+	var gone := await _run(session, "e2e rabbit-stop 0.2")
+	check(not gone["ok"] and str(gone["text"]).contains("usage"), "the RabbitMQ faults are gone (spec kafka-jobs): " + str(gone["text"]))
 	eq(seen.size(), 7, "an unknown action asks the harness nothing")
 
 

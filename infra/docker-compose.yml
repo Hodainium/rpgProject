@@ -31,19 +31,31 @@ services:
       timeout: 3s
       retries: 10
 
-  rabbitmq:
-    image: rabbitmq:4.1-management-alpine
-    environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
+  # Spec kafka-jobs K1: the verification jobs' broker, the Kafka API on Redpanda (one broker locally). Topics are created by
+  # the API and the worker (auto-create off, so a misspelt topic is an error). Inspect with `docker compose exec redpanda rpk`.
+  # Replication factor 1 here; a production setting would be 3 brokers with min.insync.replicas=2. Local only: no auth, bound to
+  # 127.0.0.1; a shared deployment needs SASL/SCRAM or mTLS and ACLs (the relay may only write verify.steps, the worker may read
+  # it and write the retry and dead-letter topics).
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v26.2.7
+    command:
+      - redpanda
+      - start
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://127.0.0.1:19092
+      - --smp 1
+      - --memory 1G
+      - --mode dev-container
+      - --set redpanda.auto_create_topics_enabled=false
     ports:
-      - "127.0.0.1:5672:5672"
-      - "127.0.0.1:15672:15672"
+      - "127.0.0.1:19092:19092"
+    volumes:
+      - redpandadata:/var/lib/redpanda/data
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 10s
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]
+      interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 20
 
   prometheus:
     image: prom/prometheus:v2.53.0
@@ -86,13 +98,16 @@ services:
   verifier:
     profiles: ["workers"]
     stop_grace_period: 120s  # a running step replay (up to 90 s) finishes before the container is killed
+    # Spec kafka-jobs K7: a crashed worker (or one the slot watchdog stopped, F19) comes back and, as a static member with the
+    # same Verifier__InstanceId (default: the container's host name), takes its partitions back with no rebalance.
+    restart: unless-stopped
     build:
       context: ..
       dockerfile: infra/verifier/Dockerfile
     environment:
       ConnectionStrings__Postgres: Host=postgres;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
       ConnectionStrings__Redis: redis:6379,abortConnect=false
-      RabbitMq__Uri: amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      Kafka__BootstrapServers: redpanda:9092
       Urls: http://0.0.0.0:5100
       Verifier__Segment__Concurrency: 2
     ports:
@@ -102,7 +117,7 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      rabbitmq:
+      redpanda:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:5100/health/ready || exit 1"]
@@ -113,3 +128,4 @@ services:
 volumes:
   pgdata:
   grafanadata:
+  redpandadata:

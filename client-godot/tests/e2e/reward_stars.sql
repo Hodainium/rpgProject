@@ -8,4 +8,4 @@ select count(*) = 6 from completion_marks where cycle_key = to_char(now(), 'IYYY
 select count(*) = 6 from completion_marks where cycle_key = to_char(now(), 'IYYY-"W"IW') || '.r1.p1'
 select (select count(*) from reward_cycle_resets) = 6
 select count(*) = count(distinct idempotency_key) from wallet_ledger
-select count(*) = 0 from outbox where destination <> 'rabbit' or type <> 'VerifyStepJob'
+select count(*) = 0 from outbox where destination <> 'kafka' or type <> 'VerifyStepJob'

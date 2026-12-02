@@ -18,7 +18,7 @@ namespace Rpg.GameServerApi.Tests;
 /// Spec account-session (slice 5b1) section 4: the login session fences every account-changing call (an older session is refused
 /// with 409 1412 and nothing is written), the expected version refuses a decision made on a stale view (409 1413), the replay of
 /// a committed request comes before both checks, the login waits for an action mid-commit, and every writer of the account
-/// raises its version. Real Postgres, Redis and RabbitMQ; the card fixtures, never the demo content. The two reward writers
+/// raises its version. Real Postgres, Redis and Kafka (Redpanda); the card fixtures, never the demo content. The two reward writers
 /// (a granted challenge reward, a released pending reward) are covered by the worker's
 /// <c>SettlementTests.ABossVictory_GrantsOneMarkPerCharacter_AndWritesTheLedgerWalletAndEventsTogether</c> (version 2 after two
 /// grants that went through pending and release).

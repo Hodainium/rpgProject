@@ -5,13 +5,13 @@ namespace Rpg.VerifierWorker;
 
 public enum JobAction
 {
-    /// <summary>Done (a verdict was written, or one already existed): ack.</summary>
+    /// <summary>Done (a verdict was written, or one already existed): commit the offset.</summary>
     Ack,
 
-    /// <summary>Publish to <see cref="JobDecision.Tier"/>, then ack.</summary>
+    /// <summary>Produce to <see cref="JobDecision.Tier"/>'s topic, then commit the offset.</summary>
     Retry,
 
-    /// <summary>Publish to the dead-letter queue with <see cref="JobDecision.Reason"/>, then ack.</summary>
+    /// <summary>Produce to the dead-letter topic with <see cref="JobDecision.Reason"/>, then commit the offset.</summary>
     DeadLetter,
 }
 

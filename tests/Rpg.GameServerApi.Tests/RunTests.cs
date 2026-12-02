@@ -303,7 +303,7 @@ public class RunTests(StackFixture stack)
     public async Task StartRun_PostgresDown_Returns503()
     {
         await using var factory = new ApiFactory(StackFixture.Unreachable.Postgres, stack.RedisConnectionString,
-            stack.RabbitMqUri, "Development");
+            stack.KafkaBootstrap, "Development");
         var http = factory.CreateClient();
         http.DefaultRequestHeaders.Authorization = new("Bearer", Token(factory, "alice"));
 

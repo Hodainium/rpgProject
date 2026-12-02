@@ -328,7 +328,7 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
     {
         var job = new VerifyStepJob(runId, epoch, stepNo, ruleset, now);
         return OutboxWriter.InsertAsync(connection, transaction,
-            new OutboxMessage(Guid.NewGuid(), OutboxDestination.Rabbit, VerifyTopology.SegmentRoutingKey,
+            new OutboxMessage(Guid.NewGuid(), OutboxDestination.Kafka, VerifyTopics.Steps,
                 $"{runId:D}/{epoch}/{stepNo}", nameof(VerifyStepJob), JsonSerializer.Serialize(job, RpgJson.Options)), ct);
     }
 

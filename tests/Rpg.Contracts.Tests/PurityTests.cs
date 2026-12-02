@@ -27,12 +27,14 @@ public class PurityTests
             $"Rpg.Client must not reference {name}."));
     }
 
-    /// <summary>Spec drop-kafka 6: Redpanda is gone; no project brings a Kafka client or container back.</summary>
+    /// <summary>
+    /// Spec kafka-jobs 6: Kafka is the one messaging platform. No project brings RabbitMQ back, and only Rpg.Verification, the
+    /// API and the worker (and their tests) reference the Kafka client: never Rpg.Contracts or Rpg.Client.
+    /// </summary>
     [Fact]
-    public void NoProject_ReferencesKafkaOrRedpanda()
+    public void NoProject_ReferencesRabbitMq_AndOnlyTheServicesReferenceKafka()
     {
         var root = RepoRoot();
-        // The solution's own projects only: a worktree or a data folder under the root is not this build.
         var files = new[] { "src", "tests" }
             .SelectMany(dir => Directory.EnumerateFiles(Path.Combine(root, dir), "*.csproj", SearchOption.AllDirectories))
             .Append(Path.Combine(root, "client-godot", "rpgDemo.csproj"))
@@ -40,23 +42,23 @@ public class PurityTests
         Assert.All(files, path =>
         {
             var text = File.ReadAllText(path);
-            Assert.DoesNotContain("Confluent.Kafka", text, StringComparison.Ordinal);
-            Assert.DoesNotContain("Testcontainers.Redpanda", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("RabbitMQ", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Testcontainers.RabbitMq", text, StringComparison.Ordinal);
         });
+        foreach (var project in new[] { "src/Rpg.Contracts/Rpg.Contracts.csproj", "src/Rpg.Client/Rpg.Client.csproj", "client-godot/rpgDemo.csproj" })
+        {
+            Assert.DoesNotContain("Confluent", File.ReadAllText(Path.Combine(root, project)), StringComparison.Ordinal);
+        }
     }
 
-    /// <summary>Spec drop-kafka 3.2: the outbox carries RabbitMQ jobs only.</summary>
+    /// <summary>Spec kafka-jobs 3: the outbox carries Kafka jobs only.</summary>
     [Fact]
-    public void TheOutbox_HasOnlyTheRabbitDestination()
+    public void TheOutbox_HasOnlyTheKafkaDestination()
     {
         var destinations = typeof(Rpg.Verification.OutboxDestination)
             .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
             .Where(field => field.IsLiteral).Select(field => (string)field.GetRawConstantValue()!);
-        Assert.Equal(["rabbit"], destinations);
-        var sources = Directory.EnumerateFiles(Path.Combine(RepoRoot(), "src"), "*.cs", SearchOption.AllDirectories)
-            .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")
-                           && !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"));
-        Assert.All(sources, path => Assert.DoesNotContain("redpanda", File.ReadAllText(path), StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(["kafka"], destinations);
     }
 
     private static string RepoRoot()

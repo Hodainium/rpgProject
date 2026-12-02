@@ -7,7 +7,7 @@ namespace Rpg.Contracts.Runs;
 // Spec run-verify 3.1. Wire shapes only: the server never interprets a snapshot, a floor digest or a step's actions.
 
 /// <summary>
-/// RabbitMQ message on <see cref="VerifyTopology.SegmentQueue"/>. Small on purpose: the worker reads the step, the run and
+/// The Kafka message value on <see cref="VerifyTopics.Steps"/> (spec kafka-jobs 3). Small on purpose: the worker reads the step, the run and
 /// the claimed log from Postgres.
 /// </summary>
 public sealed record VerifyStepJob(Guid RunId, int Epoch, int StepNo, string RulesetVersion, DateTimeOffset CreatedAt);

@@ -12,4 +12,4 @@ select count(*) = 0 from card_holdings h join cards c using (card_id) where c.se
 select (select count(*) from card_holdings) = (select count(*) from card_ledger where delta = 1) - (select count(*) from card_ledger where delta = -1)
 select w.gems = coalesce((select sum(delta) from wallet_ledger where currency = 'gems' and status = 'released'), 0) from wallets w
 select w.dust = coalesce((select sum(delta) from wallet_ledger where currency = 'dust' and status = 'released'), 0) from wallets w
-select count(*) = 0 from outbox where destination <> 'rabbit' or type <> 'VerifyStepJob'
+select count(*) = 0 from outbox where destination <> 'kafka' or type <> 'VerifyStepJob'

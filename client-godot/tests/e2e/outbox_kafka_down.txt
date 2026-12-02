@@ -1,16 +1,16 @@
-# Spec drop-kafka 4, acceptance scenario 3 on the real stack: RabbitMQ is down while the player starts a run and plays its
+# Spec kafka-jobs F3, acceptance scenario 3 on the real stack: Kafka is down while the player starts a run and plays its
 # first floor. The uploads are still accepted (the API needs only Postgres), each step and its verification job commit in one
 # transaction, and the jobs wait in the outbox; the stairs wait (1107, retried) because nothing can verify the floor. Once
-# RabbitMQ is back the jobs drain, the worker reconnects, every step is verified, the boss settles once and the run is Won.
-# The party is the fixtures' titan, which no fixture enemy can beat, so the end is deterministic. Run it alone: the RabbitMQ
+# Kafka is back the jobs drain, the worker reconnects, every step is verified, the boss settles once and the run is Won.
+# The party is the fixtures' titan, which no fixture enemy can beat, so the end is deterministic. Run it alone: the Redpanda
 # container is shared with the other scenarios.
 #! worker
 #! env Monitors__Interval=00:00:01
-e2e rabbit-stop 120
+e2e kafka-stop 120
 new fixture.character.titan run=fixture.run.two_floors
 wait run
 autorun policy=smart
-e2e rabbit-start 240
+e2e kafka-start 240
 wait floor 1 240
 autorun policy=smart
 wait ended 60

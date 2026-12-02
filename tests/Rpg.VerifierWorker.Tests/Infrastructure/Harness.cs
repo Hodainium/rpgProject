@@ -4,7 +4,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
-using RabbitMQ.Client;
+using Confluent.Kafka;
+using Confluent.Kafka.Admin;
 using Rpg.Contracts.Battle;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
@@ -94,8 +95,9 @@ public sealed class FakeStepRunner : IStepRunner
 public sealed record SeededBattle(string BattleId, Guid RunId, Guid PlayerId, int Seq, string Ruleset);
 
 /// <summary>
-/// The worker's services over a database of its own and the shared Redis and RabbitMQ, with a fake runner. Each
-/// connection can be pointed somewhere unreachable to test the fail-open paths.
+/// The worker's services over a database of its own, the shared Redis and the shared Kafka broker (on a topic prefix of
+/// its own, spec kafka-jobs 6), with a fake runner. Each connection can be pointed somewhere unreachable to test the
+/// fail-open paths. Two harnesses given the same <c>Kafka:TopicPrefix</c> (and <c>postgres</c>) are two workers of one group.
 /// </summary>
 public sealed class WorkerHarness : IAsyncDisposable
 {
@@ -131,6 +133,14 @@ public sealed class WorkerHarness : IAsyncDisposable
 
     public MetricsProbe Metrics { get; private set; } = null!;
 
+    /// <summary>The topic and group prefix this worker reads and writes (spec kafka-jobs 3).</summary>
+    public string TopicPrefix => Services.GetRequiredService<IConfiguration>()["Kafka:TopicPrefix"]!;
+
+    public RetryRelay RetryRelay => Services.GetRequiredService<RetryRelay>();
+
+    /// <summary>The prefix was made for this harness alone (a test that shares one between workers keeps its topics).</summary>
+    private bool OwnsTopics { get; init; }
+
     public static async Task<WorkerHarness> CreateAsync(Stack stack, Dictionary<string, string?>? settings = null,
         string? postgres = null, string? redis = null, FakeGodotProcess? runner = null, string environment = "Development")
     {
@@ -153,9 +163,12 @@ public sealed class WorkerHarness : IAsyncDisposable
         {
             ["ConnectionStrings:Postgres"] = postgres ?? database,
             ["ConnectionStrings:Redis"] = redis ?? stack.RedisConnectionString,
-            ["RabbitMq:Uri"] = stack.RabbitMq.GetConnectionString(),
+            ["Kafka:BootstrapServers"] = stack.KafkaBootstrap,
+            ["Kafka:TopicPrefix"] = $"w{Guid.NewGuid():N}.",
+            ["Kafka:Partitions"] = "4",
+            ["Kafka:RetryPartitions"] = "2",
+            ["Verifier:InstanceId"] = $"worker-{Guid.NewGuid():N}",
             ["Verifier:RulesetVersion"] = FakeGodotProcess.Version,
-            ["Verifier:Concurrency"] = "1",
         };
         foreach (var (key, value) in settings ?? [])
         {
@@ -171,7 +184,7 @@ public sealed class WorkerHarness : IAsyncDisposable
         services.AddSingleton<IGodotProcess>(runner);
         services.AddSingleton<IStepRunner>(new FakeStepRunner());
         var provider = services.BuildServiceProvider();
-        var harness = new WorkerHarness(stack, provider, database, runner);
+        var harness = new WorkerHarness(stack, provider, database, runner) { OwnsTopics = settings?.ContainsKey("Kafka:TopicPrefix") != true };
         harness.Metrics = new MetricsProbe(provider.GetRequiredService<IMeterFactory>());
         return harness;
     }
@@ -378,9 +391,10 @@ public sealed class WorkerHarness : IAsyncDisposable
     public async Task<IDatabase> RedisAsync() =>
         (await ConnectionMultiplexer.ConnectAsync(_stack.RedisConnectionString)).GetDatabase();
 
-    /// <summary>Starts the step consumer and waits until it is attached to verify.segment.</summary>
+    /// <summary>Starts the step consumer and the retry relay, and waits until the consumer is attached to verify.steps.</summary>
     public async Task StartStepConsumerAsync(CancellationToken ct)
     {
+        await RetryRelay.StartAsync(ct);
         await StepConsumer.StartAsync(ct);
         var deadline = DateTime.UtcNow.AddSeconds(30);
         while (!State.Ready)
@@ -390,19 +404,56 @@ public sealed class WorkerHarness : IAsyncDisposable
         }
     }
 
+    private bool _disposed;
+
+    /// <summary>Stops the consumers and disposes the services; safe to call twice (a test may stop a worker early).</summary>
     public async ValueTask DisposeAsync()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         Metrics.Dispose();
+        foreach (var service in new Microsoft.Extensions.Hosting.BackgroundService[] { StepConsumer, RetryRelay })
+        {
+            try
+            {
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                await service.StopAsync(limit.Token);
+            }
+            catch (Exception)
+            {
+                // Never started, or crashed on purpose.
+            }
+        }
+
+        var prefix = TopicPrefix;
+        await Services.DisposeAsync();
+        if (OwnsTopics)
+        {
+            await DeleteTopicsAsync(_stack.KafkaBootstrap, prefix);   // the shared broker caps partitions by memory
+        }
+    }
+
+    /// <summary>Best effort: a second harness of the same group may still use them, so a failure is ignored.</summary>
+    private static async Task DeleteTopicsAsync(string bootstrap, string prefix)
+    {
         try
         {
-            await StepConsumer.StopAsync(CancellationToken.None);
+            using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = bootstrap }).SetLogHandler((_, _) => { }).Build();
+            var topics = admin.GetMetadata(TimeSpan.FromSeconds(3)).Topics.Select(t => t.Topic)
+                .Where(t => t.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+            if (topics.Count > 0)
+            {
+                await admin.DeleteTopicsAsync(topics);
+            }
         }
         catch (Exception)
         {
-            // Never started.
+            // Unreachable, or already gone.
         }
-
-        await Services.DisposeAsync();
     }
 }
 
@@ -411,6 +462,7 @@ public sealed class MetricsProbe : IDisposable
 {
     private readonly MeterListener _listener = new();
     private readonly Dictionary<string, long> _counts = [];
+    private readonly Dictionary<string, List<double>> _values = [];
 
     public MetricsProbe(IMeterFactory factory)
     {
@@ -422,7 +474,14 @@ public sealed class MetricsProbe : IDisposable
             }
         };
         _listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) => Add(instrument.Name, value, tags));
-        _listener.SetMeasurementEventCallback<double>((instrument, _, tags, _) => Add(instrument.Name + ".count", 1, tags));
+        _listener.SetMeasurementEventCallback<double>((instrument, value, tags, _) =>
+        {
+            Add(instrument.Name + ".count", 1, tags);
+            lock (_counts)
+            {
+                (_values.TryGetValue(instrument.Name, out var list) ? list : _values[instrument.Name] = []).Add(value);
+            }
+        });
         _listener.Start();
     }
 
@@ -446,88 +505,141 @@ public sealed class MetricsProbe : IDisposable
         }
     }
 
+    /// <summary>Every value recorded by the histogram <paramref name="name"/>, any labels.</summary>
+    public IReadOnlyList<double> Values(string name)
+    {
+        lock (_counts)
+        {
+            return _values.TryGetValue(name, out var list) ? [.. list] : [];
+        }
+    }
+
     public void Dispose() => _listener.Dispose();
 }
 
-/// <summary>The verify queues seen from outside: purge, publish a job, read what a queue holds.</summary>
-public sealed class RabbitTools : IAsyncDisposable
+/// <summary>The job topics seen from outside, on one harness's prefix: produce a job, read what a topic holds, the lag.</summary>
+public sealed class KafkaTools : IDisposable
 {
-    private readonly IConnection _connection;
-    private readonly IChannel _channel;
+    private readonly string _bootstrap;
+    private readonly IProducer<string, byte[]> _producer;
+    private readonly IAdminClient _admin;
 
-    private RabbitTools(IConnection connection, IChannel channel)
+    private KafkaTools(string bootstrap, string prefix)
     {
-        _connection = connection;
-        _channel = channel;
+        _bootstrap = bootstrap;
+        Prefix = prefix;
+        _producer = new ProducerBuilder<string, byte[]>(new ProducerConfig
+        {
+            BootstrapServers = bootstrap, Acks = Acks.All, EnableIdempotence = true, Partitioner = VerifyKafka.KeyPartitioner,
+        }).Build();
+        _admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = bootstrap }).Build();
     }
 
-    public static async Task<RabbitTools> OpenAsync(Stack stack)
+    public string Prefix { get; }
+
+    /// <summary>Tools on <paramref name="worker"/>'s topics, which are created here (the worker would create them too).</summary>
+    public static async Task<KafkaTools> OpenAsync(Stack stack, WorkerHarness worker)
     {
-        var connection = await new ConnectionFactory { Uri = new Uri(stack.RabbitMq.GetConnectionString()) }
-            .CreateConnectionAsync();
-        var channel = await connection.CreateChannelAsync(VerifyMessaging.ConfirmedChannel);
-        await VerifyMessaging.DeclareAsync(channel, CancellationToken.None);
-        var tools = new RabbitTools(connection, channel);
-        await tools.PurgeAsync();
+        var tools = new KafkaTools(stack.KafkaBootstrap, worker.TopicPrefix);
+        var options = worker.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<KafkaOptions>>().Value;
+        await VerifyKafka.EnsureTopicsAsync(tools._admin, options, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+            CancellationToken.None);
         return tools;
     }
 
-    public async Task PurgeAsync()
-    {
-        await _channel.QueuePurgeAsync(VerifyTopology.Queue);
-        await _channel.QueuePurgeAsync(VerifyTopology.DeadLetterQueue);
-        foreach (var tier in VerifyTopology.RetryTiers)
-        {
-            await _channel.QueuePurgeAsync(tier.Queue);
-        }
+    public string Topic(string name) => Prefix + name;
 
-        await _channel.QueuePurgeAsync(VerifyTopology.SegmentQueue);
-        await _channel.QueuePurgeAsync(VerifyTopology.SegmentDeadLetterQueue);
-        foreach (var tier in VerifyTopology.SegmentRetryTiers)
-        {
-            await _channel.QueuePurgeAsync(tier.Queue);
-        }
+    /// <summary>A step job as the outbox relay produces it: key runId:stepNo, a message-id, x-attempt 0.</summary>
+    public Task<DeliveryResult<string, byte[]>> PublishStepAsync(VerifyStepJob job, int? partition = null, Headers? headers = null) =>
+        ProduceAsync(VerifyTopics.Steps, VerifyTopics.Key(job.RunId, job.StepNo), VerifyKafka.Body(job),
+            headers ?? VerifyKafka.Headers(Guid.NewGuid().ToString("D"), 0), partition);
+
+    public Task<DeliveryResult<string, byte[]>> PublishRawStepAsync(byte[] body, string key = "poison", int? partition = null) =>
+        ProduceAsync(VerifyTopics.Steps, key, body, VerifyKafka.Headers(Guid.NewGuid().ToString("D"), 0), partition);
+
+    public async Task<DeliveryResult<string, byte[]>> ProduceAsync(string topic, string key, byte[] value, Headers headers,
+        int? partition = null)
+    {
+        var message = new Message<string, byte[]> { Key = key, Value = value, Headers = headers };
+        return partition is { } p
+            ? await _producer.ProduceAsync(new TopicPartition(Topic(topic), new Partition(p)), message)
+            : await _producer.ProduceAsync(Topic(topic), message);
     }
 
-    public Task PublishStepAsync(VerifyStepJob job, int attempt = 0) =>
-        VerifyMessaging.PublishAsync(_channel, VerifyTopology.Exchange, VerifyTopology.SegmentRoutingKey, job, attempt, null,
-            CancellationToken.None);
-
-    public Task PublishRawSegmentAsync(byte[] body) =>
-        _channel.BasicPublishAsync(VerifyTopology.Exchange, VerifyTopology.SegmentRoutingKey, mandatory: false,
-            new BasicProperties { Persistent = true }, body).AsTask();
-
-    public Task PublishAsync(VerifyBattleJob job, int attempt = 0) =>
-        VerifyMessaging.PublishAsync(_channel, VerifyTopology.Exchange, VerifyTopology.RoutingKey, job, attempt, null,
-            CancellationToken.None);
-
-    public Task PublishRawAsync(byte[] body) =>
-        _channel.BasicPublishAsync(VerifyTopology.Exchange, VerifyTopology.RoutingKey, mandatory: false,
-            new BasicProperties { Persistent = true }, body).AsTask();
-
-    public async Task<uint> DepthAsync(string queue) => (await _channel.QueueDeclarePassiveAsync(queue)).MessageCount;
-
-    /// <summary>Waits until <paramref name="queue"/> holds a message (or the time is up) and returns it without removing it.</summary>
-    public async Task<(byte[] Body, IReadOnlyDictionary<string, object?> Headers)?> PeekAsync(string queue, TimeSpan wait)
+    /// <summary>Every message <paramref name="topic"/> holds (read with a group of its own), waiting up to <paramref name="wait"/> for <paramref name="atLeast"/>.</summary>
+    public List<ConsumeResult<string, byte[]>> Read(string topic, TimeSpan? wait = null, int atLeast = 1)
     {
-        var deadline = DateTime.UtcNow + wait;
+        using var consumer = new ConsumerBuilder<string, byte[]>(new ConsumerConfig
+        {
+            BootstrapServers = _bootstrap, GroupId = "tools-" + Guid.NewGuid().ToString("N"), EnableAutoCommit = false,
+            AutoOffsetReset = AutoOffsetReset.Earliest,
+        }).Build();
+        consumer.Subscribe(Topic(topic));
+        var messages = new List<ConsumeResult<string, byte[]>>();
+        var deadline = DateTime.UtcNow + (wait ?? TimeSpan.FromSeconds(10));
+        var quiet = DateTime.UtcNow;
         while (DateTime.UtcNow < deadline)
         {
-            var message = await _channel.BasicGetAsync(queue, autoAck: false);
-            if (message is not null)
+            var result = consumer.Consume(TimeSpan.FromMilliseconds(200));
+            if (result?.Message is null)
             {
-                IReadOnlyDictionary<string, object?> headers =
-                    new Dictionary<string, object?>(message.BasicProperties.Headers ?? new Dictionary<string, object?>());
-                var result = (message.Body.ToArray(), headers);
-                await _channel.BasicNackAsync(message.DeliveryTag, false, requeue: true);
-                return result;
+                if (messages.Count >= atLeast && DateTime.UtcNow - quiet > TimeSpan.FromMilliseconds(800))
+                {
+                    break;
+                }
+
+                continue;
             }
 
-            await Task.Delay(100);
+            quiet = DateTime.UtcNow;
+            messages.Add(result);
         }
 
-        return null;
+        consumer.Close();
+        return messages;
     }
+
+    /// <summary>Messages of the verifier group still unfinished on verify.steps (end minus committed, from the oldest kept).</summary>
+    public async Task<long> LagAsync(string group = VerifyTopics.VerifierGroup, string topic = VerifyTopics.Steps)
+    {
+        var metadata = _admin.GetMetadata(Topic(topic), TimeSpan.FromSeconds(5));
+        var tps = metadata.Topics.Single().Partitions.Select(p => new TopicPartition(Topic(topic), new Partition(p.PartitionId))).ToList();
+        var ends = await _admin.ListOffsetsAsync(tps.Select(tp => new TopicPartitionOffsetSpec { TopicPartition = tp, OffsetSpec = OffsetSpec.Latest() }));
+        var starts = await _admin.ListOffsetsAsync(tps.Select(tp => new TopicPartitionOffsetSpec { TopicPartition = tp, OffsetSpec = OffsetSpec.Earliest() }));
+        var committed = Committed(Prefix + group, tps).ToDictionary(p => p.Partition.Value, p => p.Offset.Value);
+        var startBy = starts.ResultInfos.ToDictionary(r => r.TopicPartitionOffsetError.Partition.Value, r => r.TopicPartitionOffsetError.Offset.Value);
+        return ends.ResultInfos.Sum(r =>
+        {
+            var p = r.TopicPartitionOffsetError.Partition.Value;
+            var from = Math.Max(committed.GetValueOrDefault(p, -1), startBy.GetValueOrDefault(p, 0));
+            return Math.Max(0, r.TopicPartitionOffsetError.Offset.Value - from);
+        });
+    }
+
+    /// <summary>The group's committed offset on one partition (-1 = none).</summary>
+    public async Task<long> CommittedAsync(int partition, string group = VerifyTopics.VerifierGroup)
+    {
+        var tp = new TopicPartition(Topic(VerifyTopics.Steps), new Partition(partition));
+        var offset = (await Task.Run(() => Committed(Prefix + group, [tp]))).Single().Offset.Value;
+        return offset < 0 ? -1 : offset;
+    }
+
+    /// <summary>
+    /// Committed offsets through an unsubscribed consumer of the group (it never joins it), as the API reads them: the admin
+    /// client's ListConsumerGroupOffsetsAsync can crash the process natively (spec kafka-jobs 5.1).
+    /// </summary>
+    private List<TopicPartitionOffset> Committed(string group, IEnumerable<TopicPartition> partitions)
+    {
+        using var reader = new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig
+        {
+            BootstrapServers = _bootstrap, GroupId = group, EnableAutoCommit = false,
+        }).Build();
+        return reader.Committed(partitions, TimeSpan.FromSeconds(10));
+    }
+
+    /// <summary>Spec kafka-jobs F21: the broker forgets the group's offsets (as after offsets.retention with an idle group).</summary>
+    public async Task DeleteGroupAsync(string group = VerifyTopics.VerifierGroup) =>
+        await _admin.DeleteGroupsAsync([Prefix + group]);
 
     public async Task WaitUntilAsync(Func<Task<bool>> condition, string what, TimeSpan? limit = null)
     {
@@ -539,13 +651,22 @@ public sealed class RabbitTools : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public static string? Header(ConsumeResult<string, byte[]> message, string name) => VerifyKafka.Header(message.Message.Headers, name);
+
+    public void Dispose()
     {
-        await PurgeAsync();
-        await _channel.DisposeAsync();
-        await _connection.DisposeAsync();
+        _producer.Flush(TimeSpan.FromSeconds(5));
+        _producer.Dispose();
+        _admin.Dispose();
     }
 }
+
+/// <summary>
+/// What the settlement tests feed <see cref="BattleSettler"/>: one battle to settle. It was the RabbitMQ battle job until
+/// spec kafka-jobs K8 removed it from the contracts (since run-verify every battle verifies inside its step; only these
+/// tests still name a single battle).
+/// </summary>
+public sealed record VerifyBattleJob(string BattleId, Guid RunId, int RunSeq, string RulesetVersion, DateTimeOffset SubmittedAt);
 
 public sealed record SeededRun(Guid RunId, Guid PlayerId);
 

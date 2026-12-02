@@ -1,5 +1,5 @@
 # Spec battle-verify 6 and run-verify 6: a whole run on the real stack. The run starts with its genesis step (the server's own
-# start state), every checkpoint of the log becomes a step job on RabbitMQ, and the verifier worker's real headless Godot
+# start state), every checkpoint of the log becomes a step job on Kafka (verify.steps), and the verifier worker's real headless Godot
 # replays each step, the battles inside it included (a battle is simulated once): the replay must reach the client's own
 # hashes, so every step and every battle session ends Verified, the floors are verified in order and the win is verified last.
 #! worker

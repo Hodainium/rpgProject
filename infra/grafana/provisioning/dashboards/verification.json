@@ -17,7 +17,7 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "Queue depth",
+      "title": "Job lag (spec kafka-jobs 5.1)",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -26,8 +26,12 @@
       },
       "targets": [
         {
-          "expr": "rpg_verify_queue_depth",
-          "legendFormat": "{{queue}}"
+          "expr": "rpg_verify_consumer_lag",
+          "legendFormat": "{{topic}}"
+        },
+        {
+          "expr": "rpg_verify_dlq_messages",
+          "legendFormat": "dlq"
         }
       ]
     },

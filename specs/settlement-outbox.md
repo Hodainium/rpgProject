@@ -7,6 +7,10 @@ Status: ✅ Implemented and synced 2026-11-03 (commit `f3ec811`); reviewed 2026-
 > lists are gone. The outbox carries only RabbitMQ verification jobs (`VerifyStepJob`), the tables are the record (a rollback
 > is a `run_rollbacks` row, a void sets `wallet_ledger.voided_at` / `void_reason`), and acceptance scenario 3 is "RabbitMQ down".
 
+> **Changed by spec `kafka-jobs` (2026-11-29):** the outbox's one destination is now `kafka`: the relay produces each
+> `VerifyStepJob` to the topic `verify.steps` (Redpanda) and RabbitMQ is gone (migration `0015_outbox_kafka.sql`).
+> Acceptance scenario 3 is "Kafka down during uploads" (section 2.1 and scenario 3 below).
+
 ## 1. Purpose & enterprise mapping
 
 **Purpose.** Three things that slice 3 deliberately left open:
@@ -44,11 +48,20 @@ completion marks (4a); analytics consumers and projections (4b); cards, packs, d
 
 **Acceptance scenarios covered:** 2 (worker killed after DB commit, before ack → no double reward), 3 (Redpanda down →
 outbox drains with no lost event), 1 (a duplicate job → one settlement), 4 (Redis flushed → wallet read from Postgres).
-5 stays covered by slice 3 (a rejection settles nothing, tested here too).
+5 stays covered by slice 3 (a rejection settles nothing, tested here too). Scenario 3 became "RabbitMQ down" with spec
+`drop-kafka` and is "Kafka down during uploads" since spec `kafka-jobs` (2026-11-29): the steps commit, their jobs wait in
+the outbox, and once Kafka is back every step is verified and settled once (`KafkaRecoveryTests`,
+`OutboxTests.KafkaDown_EveryJobDrainsWhenItReturns`, e2e `outbox_kafka_down`).
 
 ## 2. Sequence flow
 
 ### 2.1 Upload → job (the outbox replaces the fast path)
+
+> **Changed by spec `kafka-jobs` (2026-11-29):** the job written in the upload's transaction is a `VerifyStepJob` (since
+> `run-verify`) with destination `kafka`, topic `verify.steps` and outbox key `runId/epoch/stepNo`. The relay publishes it
+> with the Kafka idempotent producer (`acks=all`, Kafka key `runId:stepNo`, headers `message-id` = the row id, `x-attempt`,
+> `traceparent`); the delivery report is the confirm, in place of the RabbitMQ publisher confirm. Leasing, per-key order,
+> fencing and backoff below are unchanged.
 
 ```
 Godot client ── POST /api/v1/runs/{id}/actions (a `battle` action)                       (Part B, unchanged request)
@@ -336,7 +349,7 @@ replaces `GemsPerBossMark` with per-boss rules. Removed:
 | F6 | A Rejected verdict | Outbox `BattleRejected` only; no mark, no ledger, no wallet change | `ARejection_SettlesNothing_AndPublishesBattleRejected` |
 | F7 | A verified battle with no boss or a defeat | `BattleVerified` event, no settlement | `AVerifiedBattleWithoutABossVictory_GrantsNothing` |
 | F8 | A character already holds the mark for that boss | `ON CONFLICT DO NOTHING`: no gems, no `RewardGranted` | `SecondWinOverTheSameBoss_PaysNothing` |
-| F9 | **Redpanda down** | Rows stay unpublished with backoff; gauges grow; on recovery all drain in per-key order, none lost, none reordered for a player. **Scenario 3** | `RedpandaDown_RowsDrainInOrderWhenItReturns` (Testcontainers, stop/start), e2e `outbox_redpanda_down` |
+| F9 | **Redpanda down** | Rows stay unpublished with backoff; gauges grow; on recovery all drain in per-key order, none lost, none reordered for a player. **Scenario 3** (since spec `kafka-jobs`: Kafka down during uploads, the step jobs drain; tests named in section 1) | `RedpandaDown_RowsDrainInOrderWhenItReturns` (Testcontainers, stop/start), e2e `outbox_redpanda_down` |
 | F10 | RabbitMQ down at upload | The upload succeeds (the row is committed); the relay publishes the job when the broker returns; no sweeper needed | `Upload_BrokerDown_StillStores_AndTheRowWaitsInTheOutbox` (the relay publishing it later is the relay tests above) |
 | F11 | The API crashes between publish-ack and `published_at` | The row is published again: duplicate job (F1 handles it) or duplicate event (consumers dedupe on `EventId`) | `RelayCrashAfterPublish_PublishesAgain_WithTheSameEventId` |
 | F12 | Two relay instances | `FOR UPDATE SKIP LOCKED` plus the lease: never the same row at once; the per-key rule keeps order; a relay whose lease ran out can neither publish nor update the row (the token) | `TwoRelays_NeverPublishTheSameRowAtOnce_AndKeepKeyOrder`, `ARelayWhoseLeaseRanOut_CanNeitherPublishNorUpdateTheRow` |

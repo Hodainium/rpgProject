@@ -110,6 +110,8 @@ Rules for every fact topic (fixed in each slice's spec):
 
 ## 6. Verification jobs on Kafka (4i)
 
+**Built 2026-11-29** as spec `kafka-jobs` (the authority for the details below; the baseline numbers are pending).
+
 - **Keyed by step, not by run,** so a run's steps spread over the partitions and are verified in parallel, as in 4a: the
   `RunAggregator` already accepts verdicts in any order and advances the verified prefix only over contiguous verified
   steps, so no job needs per-run order.
@@ -163,9 +165,11 @@ a synchronous call to Runs, is decided in the Economy split's spec.
 
 After 5j3 `overtime-all`:
 1. **Load-test baseline** (the first part of slice 8, scenario 7): the monolith on RabbitMQ measured, so every later step
-   is compared against numbers.
-2. **4i `kafka-jobs`:** Kafka in, RabbitMQ out; the transport of verification jobs swapped and nothing else; measured
-   again against the baseline (the cost of Kafka's job semantics).
+   is compared against numbers. **Folded into 4i** (user, 2026-11-29: no separate slice); the workload is
+   `tools/load_baseline.sh` (spec `kafka-jobs` 5.3). Its numbers are **pending** (spec `kafka-jobs` 5.4).
+2. **4i `kafka-jobs`: built 2026-11-29** (spec `specs/kafka-jobs.md`): Kafka in (Redpanda), RabbitMQ out; the transport of
+   verification jobs swapped and nothing else. The measurement on RabbitMQ and on Kafka (the cost of Kafka's job
+   semantics) is still **pending**.
 3. **4f `player-auth` on Keycloak.**
 4. **4b `game-analytics` as its own service:** the first fact topics and consumers (`run.actions`, run facts), no saga.
 5. **4e `player-inbox` as a consumer** of run and economy facts.
@@ -201,8 +205,9 @@ Each lands with its slice, automated:
 
 ## 11. Open questions (spec time)
 
-- Apache Kafka (KRaft) or Redpanda (4i).
-- The partition count of `verify.steps` and the consumer settings (4i).
+- Apache Kafka (KRaft) or Redpanda (4i). Decided in spec `kafka-jobs` K1: Redpanda for now, kept switchable.
+- The partition count of `verify.steps` and the consumer settings (4i). Decided in spec `kafka-jobs` K2, K3, K7: 64
+  partitions, one job per partition at a time, cooperative-sticky with static membership.
 - The analytics store: a separate Postgres database, or a column store such as ClickHouse (4b).
 - Economy down at run start: refuse, or allow a core-classes-only run (4h).
 - The dust lock's run view: from facts, or a synchronous call (4h).

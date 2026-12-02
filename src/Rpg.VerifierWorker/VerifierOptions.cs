@@ -8,9 +8,6 @@ public sealed class VerifierOptions
     /// <summary>The step pool (spec run-verify 3.4).</summary>
     public SegmentOptions Segment { get; set; } = new();
 
-    /// <summary>Consumers, each with prefetch 1, so this many Godot processes at most.</summary>
-    public int Concurrency { get; set; } = 2;
-
     /// <summary>A replay that runs longer is killed (the whole process tree) and counts as a runner error.</summary>
     public TimeSpan ProcessTimeout { get; set; } = TimeSpan.FromSeconds(60);
 
@@ -39,17 +36,31 @@ public sealed class VerifierOptions
     /// <summary>Overrides the version read from the project (tests and e2e); empty = ask Godot once at startup.</summary>
     public string RulesetVersion { get; set; } = "";
 
+    /// <summary>
+    /// The static member id of the main consumer (spec kafka-jobs K7): unique per worker; empty = the machine name. A
+    /// restarted worker with the same id takes its partitions back at once, with no rebalance.
+    /// </summary>
+    public string InstanceId { get; set; } = "";
+
+    public string EffectiveInstanceId => string.IsNullOrWhiteSpace(InstanceId) ? Environment.MachineName : InstanceId;
+
     /// <summary>How long a stopping worker lets running jobs finish before it gives the rest back to the broker.</summary>
     public TimeSpan ShutdownGrace { get; set; } = TimeSpan.FromSeconds(70);  // longer than ProcessTimeout
 }
 
-/// <summary>Configuration section <c>Verifier:Segment</c>: the step queue's consumers (spec run-verify 3.4).</summary>
+/// <summary>Configuration section <c>Verifier:Segment</c>: the step pool's slots (spec run-verify 3.4, kafka-jobs K3).</summary>
 public sealed class SegmentOptions
 {
     public int Concurrency { get; set; } = 2;
 
     /// <summary>A step replay that runs longer is killed and counts as a runner error.</summary>
     public TimeSpan ProcessTimeout { get; set; } = TimeSpan.FromSeconds(90);
+
+    /// <summary>
+    /// The slot watchdog (spec kafka-jobs F19) trips for a slot still busy <see cref="ProcessTimeout"/> plus this long: the
+    /// worker goes unready, lets the other slots finish, commits their offsets and exits non-zero.
+    /// </summary>
+    public TimeSpan WatchdogMargin { get; set; } = TimeSpan.FromSeconds(30);
 }
 
 /// <summary>Configuration section <c>Settlement</c> (spec settlement-outbox 3.7). What a boss pays is a server-owned rule (spec economy-rewards), not configuration.</summary>

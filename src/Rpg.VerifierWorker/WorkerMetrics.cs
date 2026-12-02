@@ -33,6 +33,18 @@ public sealed class WorkerMetrics
     private readonly Counter<long> _antiCheat;
     private readonly Histogram<double> _stepDuration;
     private readonly Histogram<double> _stepWait;
+    // Spec kafka-jobs 5.1 (added in the baseline commit, on RabbitMQ).
+    private readonly Histogram<double> _pickupDelay;
+    private readonly Counter<long> _rebalances;
+    private readonly Counter<long> _watchdogTrips;
+    private readonly Counter<long> _commitFailures;
+    private readonly Histogram<double> _retryHold;
+    // Spec kafka-jobs 5.1 (added 2026-12-01): a slot's time per job outside the Godot process, in three parts.
+    private readonly Histogram<double> _outsideGodot;
+    private readonly Histogram<double> _slotHandback;
+    private readonly Histogram<double> _slotIdle;
+    private int _pausedPartitions;
+    private int _busySlots;
 
     public WorkerMetrics(IMeterFactory meterFactory)
     {
@@ -47,10 +59,32 @@ public sealed class WorkerMetrics
         _antiCheat = meter.CreateCounter<long>("rpg.anticheat_events", description: "Rollbacks the worker decided for a mismatch, by kind (the API counts the ones it decides at upload).");
         _stepDuration = meter.CreateHistogram<double>("rpg.step_duration", unit: "s",
             description: "Time of the Godot process of one step, by kind.",
-            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.5, 1, 2, 5, 10, 20, 40, 90] });
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.5, 1, 1.5, 2, 2.25, 2.5, 2.75, 3, 3.5, 4, 5, 7.5, 10, 20, 40, 90] });
         _stepWait = meter.CreateHistogram<double>("rpg.step_queue_wait", unit: "s",
             description: "A step's creation to its verdict committed.",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [1, 2, 5, 10, 30, 60, 120, 300, 900] });
+        _pickupDelay = meter.CreateHistogram<double>("rpg.step_pickup_delay", unit: "s",
+            description: "A step's creation to a slot starting its job: outbox, broker and backlog, without Godot time (spec kafka-jobs 5.1).",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300] });
+        _rebalances = meter.CreateCounter<long>("rpg.kafka_rebalances", description: "Partition assignment changes, by event (assigned | revoked | lost).");
+        meter.CreateObservableGauge("rpg.kafka_paused_partitions", () => Volatile.Read(ref _pausedPartitions),
+            description: "Partitions paused right now (a running job each, or the slots are full).");
+        meter.CreateObservableGauge("rpg.verifier_busy_slots", () => Volatile.Read(ref _busySlots),
+            description: "Slots running a job right now (e2e's worker-stop waits for one).");
+        _watchdogTrips = meter.CreateCounter<long>("rpg.slot_watchdog_trips", description: "Slots past their deadline (spec kafka-jobs F19).");
+        _commitFailures = meter.CreateCounter<long>("rpg.kafka_commit_failures", description: "Offset commits that failed (spec kafka-jobs F4, F6).");
+        _retryHold = meter.CreateHistogram<double>("rpg.retry_hold", unit: "s",
+            description: "Time a retry message actually waited, by tier, against its tier's delay.",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [1, 4, 5, 6, 10, 25, 30, 35, 60, 115, 120, 125, 180, 300] });
+        _outsideGodot = meter.CreateHistogram<double>("rpg.step_outside_godot", unit: "s",
+            description: "A job that ran Godot: its time in the processor outside the Godot process (Postgres reads, the verdict transaction).",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5] });
+        _slotHandback = meter.CreateHistogram<double>("rpg.slot_handback", unit: "s",
+            description: "A job ended in its slot to the poll loop done with it (offset committed, sought, partition resumed or held).",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5] });
+        _slotIdle = meter.CreateHistogram<double>("rpg.slot_idle", unit: "s",
+            description: "A slot freed to its next job starting (includes time with no job waiting: read it beside the backlog).",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60] });
         _jobs = meter.CreateCounter<long>("rpg.verify_jobs", description: "Verify jobs handled, by result.");
         _rejections = meter.CreateCounter<long>("rpg.battle_rejections", description: "Rejected battles by mismatch reason.");
         _settlements = meter.CreateCounter<long>("rpg.settlements", description: "Settlements by result (spec settlement-outbox 5).");
@@ -136,6 +170,37 @@ public sealed class WorkerMetrics
 
     public void StepDuration(string kind, TimeSpan duration) =>
         _stepDuration.Record(duration.TotalSeconds, new KeyValuePair<string, object?>("kind", kind));
+
+    public void StepOutsideGodot(TimeSpan time) => _outsideGodot.Record(Math.Max(0, time.TotalSeconds));
+
+    public void SlotHandback(TimeSpan time) => _slotHandback.Record(Math.Max(0, time.TotalSeconds));
+
+    public void SlotIdle(TimeSpan time) => _slotIdle.Record(Math.Max(0, time.TotalSeconds));
+
+    /// <summary>attempt: first | retry (the job came back through a retry tier).</summary>
+    public void PickupDelay(TimeSpan delay, bool retry) => _pickupDelay.Record(Math.Max(0, delay.TotalSeconds),
+        new KeyValuePair<string, object?>("attempt", retry ? "retry" : "first"));
+
+    /// <summary>event: assigned | revoked | lost.</summary>
+    public void Rebalance(string what, int partitions)
+    {
+        if (partitions > 0)
+        {
+            _rebalances.Add(1, new KeyValuePair<string, object?>("event", what));   // one per callback that moved partitions
+        }
+    }
+
+    public void PausedPartitions(int count) => Volatile.Write(ref _pausedPartitions, count);
+
+    public void BusySlots(int count) => Volatile.Write(ref _busySlots, count);
+
+    public void WatchdogTrip() => _watchdogTrips.Add(1);
+
+    public void CommitFailure() => _commitFailures.Add(1);
+
+    /// <summary>tier: 5s | 30s | 120s.</summary>
+    public void RetryHold(string tier, TimeSpan held) =>
+        _retryHold.Record(Math.Max(0, held.TotalSeconds), new KeyValuePair<string, object?>("tier", tier));
 
     public void StepWait(TimeSpan wait) => _stepWait.Record(Math.Max(0, wait.TotalSeconds));
 
