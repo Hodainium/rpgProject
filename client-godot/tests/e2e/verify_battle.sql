@@ -11,10 +11,10 @@ select count(*) > 4 and bool_and(status = 'Verified' and verdict is not null) fr
 select count(*) = 1 from run_steps where kind = 'genesis' and step_no = 0
 select count(*) = 1 from run_steps where kind = 'end'
 select count(*) = (select count(*) from run_steps where kind = 'battle') from battle_sessions
-select count(*) = (select count(*) from run_steps) from outbox where type = 'VerifyStepJob' and destination = 'rabbit' and published_at is not null
+select count(*) = (select count(*) from run_steps) from outbox where type = 'VerifyStepJob' and destination = 'kafka' and published_at is not null
 select (select genesis_hash from runs) is not null and (select genesis_snapshot from runs) is not null
 select (select status from runs) = 'Won' and (select verified_seq from runs) = (select end_seq from runs) and (select epoch from runs) = 0
 select count(*) = 2 and bool_and(verified_at is not null and digest is not null) from run_floors
-select count(*) = 0 from outbox where destination <> 'rabbit' or type <> 'VerifyStepJob'
+select count(*) = 0 from outbox where destination <> 'kafka' or type <> 'VerifyStepJob'
 select count(*) = 0 from run_rollbacks
 select bool_and(verdict->>'startHash' is not null and verdict->>'endHash' is not null) from run_steps

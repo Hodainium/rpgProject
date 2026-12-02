@@ -315,7 +315,8 @@ public class MigrationTests(StackFixture stack)
             await ListAsync(dataSource,
                 "SELECT idempotency_key || '|' || COALESCE(void_reason, '') || '|' || COALESCE(to_char(voided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24'), '')" +
                 " FROM wallet_ledger ORDER BY idempotency_key"));
-        Assert.Equal(["rabbit"], await ListAsync(dataSource, "SELECT destination FROM outbox"));
+        // The unpublished rabbit job then moves to Kafka with 0015 (spec kafka-jobs F17), which runs right after.
+        Assert.Equal(["kafka"], await ListAsync(dataSource, "SELECT destination FROM outbox"));
         await using (var connection = await dataSource.OpenConnectionAsync(Ct))
         {
             var redpanda = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(connection,
@@ -324,6 +325,52 @@ public class MigrationTests(StackFixture stack)
             var unexplained = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(connection,
                 "UPDATE wallet_ledger SET status = 'voided' WHERE idempotency_key = 'k5'"));   // a void needs its time and reason
             Assert.Equal(PostgresErrorCodes.CheckViolation, unexplained.SqlState);
+        }
+    }
+
+    /// <summary>
+    /// Spec kafka-jobs F17: 0015 applies on a database at 0014. An unpublished rabbit row moves to kafka (topic verify.steps)
+    /// and is published after the deploy; published and dead-lettered rabbit rows keep their history; the check refuses a new
+    /// rabbit row; run_steps gets the sweeper's columns. A second runner changes nothing.
+    /// </summary>
+    [Fact]
+    public async Task UnpublishedRabbitRows_MoveToKafka()
+    {
+        await using var dataSource = NpgsqlDataSource.Create(await stack.NewDatabaseAsync());
+        await using (var connection = await dataSource.OpenConnectionAsync(Ct))
+        {
+            await ExecuteAsync(connection, "CREATE TABLE schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL)");
+            foreach (var (name, sql) in MigrationRunner.Scripts.Where(s => string.CompareOrdinal(s.Name, "0015") < 0))
+            {
+                await ExecuteAsync(connection, $"BEGIN;\n{sql}\nCOMMIT;");   // as the runner applies them (0014 locks tables)
+                await ExecuteAsync(connection, $"INSERT INTO schema_migrations (name, applied_at) VALUES ('{name}', now())");
+            }
+
+            const string insert = "INSERT INTO outbox (id, destination, topic, key, type, payload, published_at, dead_lettered_at) VALUES (gen_random_uuid(), 'rabbit', 'segment', ";
+            await ExecuteAsync(connection, insert + "'r/0/0', 'VerifyStepJob', '{}', NULL, NULL)");
+            await ExecuteAsync(connection, insert + "'r/0/1', 'VerifyStepJob', '{}', now(), NULL)");
+            await ExecuteAsync(connection, insert + "'r/0/2', 'VerifyStepJob', '{}', NULL, now())");
+            await ExecuteAsync(connection, "INSERT INTO outbox (id, destination, topic, key, type, payload) VALUES (gen_random_uuid(), 'rabbit', 'battle', 'r/f0/c2', 'VerifyBattleJob', '{}')");
+        }
+
+        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
+        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);   // nothing left to do
+
+        Assert.Equal(["r/0/0|kafka|verify.steps|", "r/0/1|rabbit|segment|", "r/0/2|rabbit|segment|dead", "r/f0/c2|rabbit|battle|dead"],
+            await ListAsync(dataSource, "SELECT key || '|' || destination || '|' || topic || '|' || CASE WHEN dead_lettered_at IS NULL THEN '' ELSE 'dead' END FROM outbox ORDER BY key"));
+        // A legacy battle job never reaches verify.steps (it would read as step 0): parked with its reason (K8).
+        Assert.Equal(["kafka-jobs: a legacy battle job has no topic (K8)"],
+            await ListAsync(dataSource, "SELECT dead_letter_reason FROM outbox WHERE key = 'r/f0/c2'"));
+        Assert.Equal(["requeued_at", "requeues"], await ListAsync(dataSource,
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'run_steps' AND column_name LIKE 'requeue%' ORDER BY 1"));
+        await using (var connection = await dataSource.OpenConnectionAsync(Ct))
+        {
+            var rabbit = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(connection,
+                "INSERT INTO outbox (id, destination, topic, key, type, payload) VALUES (gen_random_uuid(), 'rabbit', 'segment', 'k', 't', '{}')"));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, rabbit.SqlState);
+            var revived = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(connection,
+                "UPDATE outbox SET dead_lettered_at = NULL WHERE key = 'r/0/2'"));   // an old rabbit row is history only
+            Assert.Equal(PostgresErrorCodes.CheckViolation, revived.SqlState);
         }
     }
 

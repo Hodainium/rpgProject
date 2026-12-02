@@ -1,27 +1,69 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using Confluent.Kafka;
 using Microsoft.Extensions.Options;
-using RabbitMQ.Client;
-using RabbitMQ.Client.Events;
 using Rpg.Contracts.Battle;
-using Rpg.Contracts.Runs;
 using Rpg.Verification;
 
 namespace Rpg.VerifierWorker;
 
 /// <summary>
-/// The RabbitMQ side of the step pool (spec run-verify 3.4): <c>Verifier:Segment:Concurrency</c> consumers on
-/// <c>verify.segment</c>, prefetch 1, manual acks. The shape is <see cref="VerifyConsumer"/>'s: a message is acked only
-/// after the processor's decision has been carried out (the verdict is committed, or the job was published to a retry queue
-/// or the DLQ and the broker confirmed it).
+/// The Kafka side of the step pool (spec kafka-jobs K3, 2 steps 4-6): one consumer of <c>verify.steps</c> in the group
+/// <c>rpg-verifier</c> (static membership, cooperative-sticky), <c>Verifier:Segment:Concurrency</c> slots, one job at a time
+/// per partition. A message's partition is paused while its job runs, and the consumer keeps polling, so a 90 s replay
+/// never trips <c>max.poll.interval.ms</c>. <b>One poll loop owns the consumer:</b> the slots never call it; they carry out
+/// the decision (a retry or dead-letter produce) and hand the result back, and the loop commits <c>offset + 1</c>, seeks
+/// there and resumes, in that order. The offset is committed only after the Postgres commit (K6: at-least-once; the
+/// guarded step update makes a repeat a <c>duplicate</c>).
+/// <para>Poll-loop rules (spec 2): a message from a partition that already has a job running is dropped (the seek on resume
+/// fetches it again); a message that finds every slot busy is sought back and its partition stays paused until a slot
+/// frees; a failed retry or dead-letter produce, or a failed commit, is not committed: the partition is sought back to the
+/// message and resumed after 1 s; partitions assigned while every slot is busy are paused as they arrive; a job that ends
+/// on a partition this worker no longer owns skips its commit.</para>
+/// <para>The slot watchdog (F19): a slot still busy at <c>ProcessTimeout + WatchdogMargin</c> marks the worker unready, lets
+/// the other slots finish, commits their offsets and exits non-zero, so the restart takes the partitions back.</para>
 /// </summary>
-public sealed class StepConsumer(IConfiguration configuration, StepProcessor processor, StepStore store, VerdictStore schema,
-    IGodotProcess runner, WorkerState state, IOptions<VerifierOptions> options, WorkerMetrics metrics,
-    ILogger<StepConsumer> logger) : BackgroundService
+public sealed class StepConsumer(StepProcessor processor, StepStore store, VerdictStore schema, IGodotProcess runner,
+    WorkerState state, WorkerKafka kafka, IOptions<VerifierOptions> options, WorkerMetrics metrics,
+    ILogger<StepConsumer> logger, IHostApplicationLifetime? lifetime = null) : BackgroundService
 {
     private static readonly TimeSpan StartupRetry = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan PollTimeout = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan RereadPause = TimeSpan.FromSeconds(1);
 
-    private readonly SemaphoreSlim _publishGate = new(1, 1);
-    private int _inFlight;
+    private readonly ConcurrentQueue<Completion> _done = new();
+    // Loop-thread state only (the rebalance handlers run inside Consume, on the loop thread).
+    private readonly Dictionary<TopicPartition, Running> _running = [];
+    private readonly HashSet<TopicPartition> _assigned = [];
+    private readonly HashSet<TopicPartition> _paused = [];
+    private readonly HashSet<TopicPartition> _held = [];   // paused because every slot was busy
+    private readonly Dictionary<TopicPartition, DateTime> _resumeAt = [];   // paused for a reread after a failure
+    private readonly List<TopicPartition> _newlyAssigned = [];
+    // Paused with no seek (as they arrived, or every slot busy, or stopping): a message fetched before the pause may still be
+    // returned, which moves the position past it. The first message dropped from one of them seeks the partition back to
+    // itself. A partition paused after an explicit seek is not here: a later message can only be a stale one.
+    private readonly HashSet<TopicPartition> _unsought = [];
+    // Bumped on every revoke or loss of a partition: a job that started under an older generation never commits, even when
+    // the partition has come back to this worker meanwhile (another member may have committed past it in between).
+    private readonly Dictionary<TopicPartition, int> _generation = [];
+    private volatile bool _crash;
+    private bool _tripped;
+    private volatile bool _stopping;
+
+    /// <summary>Tests (F4): runs right before an offset commit; throwing makes the commit fail.</summary>
+    internal Action<TopicPartitionOffset>? BeforeCommit { get; set; }
+
+    /// <summary>What a watchdog trip does once the other slots are done: exit non-zero (tests replace it).</summary>
+    public Action OnWatchdogTrip { get; set; } = () =>
+    {
+        Environment.ExitCode = 3;
+        lifetime?.StopApplication();
+    };
+
+    /// <summary>Tests (F7): the process dies here, with no commit, no close and no handover.</summary>
+    internal void SimulateCrash() => _crash = true;
+
+    private int FreeSlots => Math.Max(1, options.Value.Segment.Concurrency) - _running.Count;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -41,60 +83,10 @@ public sealed class StepConsumer(IConfiguration configuration, StepProcessor pro
             }
 
             await schema.WaitForSchemaAsync(StartupRetry, stoppingToken);
-            var consumers = new List<(IChannel Channel, string Tag)>();
-            await using var connection = await ConnectAsync(stoppingToken);
-            connection.ConnectionShutdownAsync += (_, args) =>
-            {
-                if (args.Initiator != ShutdownInitiator.Application)
-                {
-                    state.SetReady(false);
-                    logger.LogWarning("RabbitMQ connection lost: {Reason}", args.ReplyText);
-                }
-
-                return Task.CompletedTask;
-            };
-            connection.RecoverySucceededAsync += (_, _) =>
-            {
-                var allOpen = consumers.Count > 0 && consumers.All(c => c.Channel.IsOpen);
-                state.SetReady(allOpen);
-                return Task.CompletedTask;
-            };
-            await using var publishChannel = await connection.CreateChannelAsync(VerifyMessaging.ConfirmedChannel, stoppingToken);
-            await VerifyMessaging.DeclareAsync(publishChannel, stoppingToken);
-
-            for (var i = 0; i < Math.Max(1, options.Value.Segment.Concurrency); i++)
-            {
-                var channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
-                await channel.BasicQosAsync(0, 1, false, stoppingToken);
-                channel.ChannelShutdownAsync += (_, args) =>
-                {
-                    if (args.Initiator != ShutdownInitiator.Application)
-                    {
-                        state.SetReady(false);
-                        logger.LogError("Step consumer channel closed by {Initiator}: {Reason}", args.Initiator, args.ReplyText);
-                    }
-
-                    return Task.CompletedTask;
-                };
-                var consumer = new AsyncEventingBasicConsumer(channel);
-                consumer.ReceivedAsync += (_, delivery) => HandleAsync(channel, publishChannel, delivery, stoppingToken);
-                var tag = await channel.BasicConsumeAsync(VerifyTopology.SegmentQueue, autoAck: false, consumer, stoppingToken);
-                consumers.Add((channel, tag));
-            }
-
-            state.SetReady(true);
-            logger.LogInformation("Verifier consuming {Queue} with {Count} consumers", VerifyTopology.SegmentQueue, consumers.Count);
-            try
-            {
-                await Task.Delay(Timeout.Infinite, stoppingToken);
-            }
-            catch (OperationCanceledException)
-            {
-                // Shutting down.
-            }
-
-            state.SetReady(false);
-            await DrainAsync(consumers);
+            await kafka.EnsureTopicsAsync(stoppingToken);
+            // Consume blocks: the loop gets a thread of its own.
+            await Task.Factory.StartNew(() => Loop(stoppingToken), CancellationToken.None, TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
         }
         catch (OperationCanceledException)
         {
@@ -102,86 +94,189 @@ public sealed class StepConsumer(IConfiguration configuration, StepProcessor pro
         }
     }
 
-    private async Task<IConnection> ConnectAsync(CancellationToken ct)
+    private void Loop(CancellationToken stoppingToken)
     {
-        var factory = new ConnectionFactory
-        {
-            Uri = new Uri(configuration["RabbitMq:Uri"]
-                          ?? throw new InvalidOperationException("RabbitMq:Uri is not configured.")),
-            ClientProvidedName = "rpg-verifier-worker-segment",
-            AutomaticRecoveryEnabled = true,
-            NetworkRecoveryInterval = StartupRetry,
-            RequestedConnectionTimeout = TimeSpan.FromSeconds(2),
-        };
-        while (true)
-        {
-            try
+        var settings = options.Value;
+        var config = VerifyKafka.Consumer(kafka.Options, VerifyTopics.VerifierGroup, settings.EffectiveInstanceId,
+            "rpg-verifier-worker");
+        config.StatisticsIntervalMs = 5000;   // readiness: whether a broker is up (Kafka has no connection to watch)
+        var consumer = new ConsumerBuilder<string, byte[]>(config)
+            .SetPartitionsAssignedHandler((_, partitions) =>
             {
-                return await factory.CreateConnectionAsync(ct);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger.LogWarning("RabbitMQ unreachable ({Message}); retrying in {Interval}", ex.Message, StartupRetry);
-                await Task.Delay(StartupRetry, ct);
-            }
-        }
-    }
+                foreach (var tp in partitions)
+                {
+                    _assigned.Add(tp);
+                    _newlyAssigned.Add(tp);
+                }
 
-    private async Task DrainAsync(List<(IChannel Channel, string Tag)> consumers)
-    {
-        foreach (var (channel, tag) in consumers)
-        {
-            try
+                metrics.Rebalance("assigned", partitions.Count);
+            })
+            .SetPartitionsRevokedHandler((_, partitions) =>
             {
-                await channel.BasicCancelAsync(tag);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+                Forget(partitions.Select(p => p.TopicPartition));
+                metrics.Rebalance("revoked", partitions.Count);
+            })
+            .SetPartitionsLostHandler((_, partitions) =>
             {
-                logger.LogDebug("Consumer {Tag} not cancelled: {Message}", tag, ex.Message);
-            }
-        }
+                Forget(partitions.Select(p => p.TopicPartition));
+                metrics.Rebalance("lost", partitions.Count);
+            })
+            .SetErrorHandler((_, error) =>
+            {
+                logger.Log(error.IsFatal ? LogLevel.Error : LogLevel.Debug, "Kafka consumer: {Reason}", error.Reason);
+                if (error.Code == ErrorCode.Local_AllBrokersDown || error.IsFatal)
+                {
+                    state.SetReady(false);   // review fix: readiness shows a lost broker, as the RabbitMQ connection's did
+                }
+            })
+            .SetStatisticsHandler((_, json) =>
+            {
+                if (!_stopping && !_tripped && AnyBrokerUp(json))
+                {
+                    state.SetReady(true);
+                }
+            })
+            .SetLogHandler((_, message) => logger.LogDebug("librdkafka {Facility}: {Message}", message.Facility, message.Message))
+            .Build();
+        consumer.Subscribe(kafka.Topic(VerifyTopics.Steps));
+        state.SetReady(true);
+        logger.LogInformation("Verifier consuming {Topic} as {Instance} with {Slots} slots", kafka.Topic(VerifyTopics.Steps),
+            settings.EffectiveInstanceId, Math.Max(1, settings.Segment.Concurrency));
 
-        // A step replay may run for its whole timeout: the grace covers it (the host's own stop timeout is longer still).
-        var grace = options.Value.ShutdownGrace > options.Value.Segment.ProcessTimeout
-            ? options.Value.ShutdownGrace
-            : options.Value.Segment.ProcessTimeout + TimeSpan.FromSeconds(10);
-        var deadline = Stopwatch.StartNew();
-        while (Volatile.Read(ref _inFlight) > 0 && deadline.Elapsed < grace)
-        {
-            await Task.Delay(100);
-        }
-
-        foreach (var (channel, _) in consumers)
-        {
-            try
-            {
-                await channel.CloseAsync();
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger.LogDebug("Consumer channel closed with an error: {Message}", ex.Message);
-            }
-        }
-    }
-
-    /// <summary>One delivery; public so a test can drive a message without the whole startup.</summary>
-    public async Task HandleAsync(IChannel channel, IChannel publishChannel, BasicDeliverEventArgs delivery,
-        CancellationToken stoppingToken)
-    {
-        Interlocked.Increment(ref _inFlight);
+        var grace = settings.ShutdownGrace > settings.Segment.ProcessTimeout
+            ? settings.ShutdownGrace
+            : settings.Segment.ProcessTimeout + TimeSpan.FromSeconds(10);
+        Stopwatch? stopping = null;
         try
         {
-            var ct = CancellationToken.None;
-            ActivityContext.TryParse(VerifyMessaging.TraceParent(delivery.BasicProperties), null, out var parent);
-            using var activity = WorkerTrace.Source.StartActivity("verify.step", ActivityKind.Consumer, parent);
+            while (true)
+            {
+                if (_crash)
+                {
+                    return;   // no commit, no handover: the group finds out by the session timeout (or the restart)
+                }
 
-            var job = VerifyMessaging.ParseStepJob(delivery.Body);
+                if (stopping is null && (stoppingToken.IsCancellationRequested || _tripped))
+                {
+                    stopping = Stopwatch.StartNew();
+                    _stopping = true;
+                    state.SetReady(false);
+                    PauseIdle(consumer, held: false);   // F18: no new fetches; the running jobs finish
+                }
+
+                DrainCompletions(consumer, stopping is not null);
+                CheckWatchdog(consumer);
+                if (stopping is not null)
+                {
+                    var stuck = _running.Values.Count(r => IsPastDeadline(r));
+                    if (_running.Count - stuck == 0 || stopping.Elapsed > grace)
+                    {
+                        break;
+                    }
+                }
+                else
+                {
+                    ResumeDue(consumer);
+                    ReleaseHeld(consumer);
+                }
+
+                var result = consumer.Consume(PollTimeout);
+                ApplyAssignments(consumer, stopping is not null);
+                if (result?.Message is not null && stopping is null)
+                {
+                    Handle(consumer, result);
+                }
+                else if (result?.Message is not null)
+                {
+                    Pause(consumer, result.TopicPartition);   // fetched before the pause took effect: read again later
+                }
+
+                metrics.PausedPartitions(_paused.Count);
+                metrics.BusySlots(_running.Count);
+            }
+
+            DrainCompletions(consumer, true);
+            consumer.Close();   // a static member does not leave the group: a restart takes its partitions back at once
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "The step consumer's poll loop failed");
+            state.SetReady(false);
+            try
+            {
+                consumer.Close();
+            }
+            catch (Exception closeFailure)
+            {
+                logger.LogDebug("Consumer close failed: {Message}", closeFailure.Message);
+            }
+
+            throw;
+        }
+        finally
+        {
+            consumer.Dispose();
+            metrics.PausedPartitions(0);
+            metrics.BusySlots(0);
+            if (_tripped)
+            {
+                OnWatchdogTrip();
+            }
+        }
+    }
+
+    private void Handle(IConsumer<string, byte[]> consumer, ConsumeResult<string, byte[]> result)
+    {
+        var tp = result.TopicPartition;
+        if (_unsought.Remove(tp) && _assigned.Contains(tp))
+        {
+            consumer.Seek(new TopicPartitionOffset(tp, result.Offset));   // review fix: read it again once resumed
+            return;
+        }
+
+        if (!_assigned.Contains(tp) || _running.ContainsKey(tp) || _paused.Contains(tp))
+        {
+            return;   // fetched before a pause or a revoke took effect: the seek on resume fetches it again
+        }
+
+        if (FreeSlots <= 0)
+        {
+            consumer.Seek(new TopicPartitionOffset(tp, result.Offset));
+            Pause(consumer, tp);
+            _held.Add(tp);
+            _unsought.Remove(tp);
+            return;
+        }
+
+        Pause(consumer, tp);
+        var offset = result.Offset.Value;
+        _running[tp] = new Running(offset, Stopwatch.StartNew(), _generation.GetValueOrDefault(tp));
+        _ = Task.Run(() => SlotAsync(result));
+        if (FreeSlots <= 0)
+        {
+            PauseIdle(consumer, held: true);   // every slot busy: no more fetches until one frees
+        }
+    }
+
+    /// <summary>One job in a slot: the processor's decision, carried out on Kafka. Never touches the consumer.</summary>
+    private async Task SlotAsync(ConsumeResult<string, byte[]> result)
+    {
+        var settled = false;
+        try
+        {
+            var headers = result.Message.Headers;
+            ActivityContext.TryParse(VerifyKafka.Header(headers, VerifyTopics.TraceParentHeader), null, out var parent);
+            using var activity = WorkerTrace.Source.StartActivity("verify.step", ActivityKind.Consumer, parent);
+            var messageId = VerifyKafka.Header(headers, VerifyTopics.MessageIdHeader);
+            var job = VerifyKafka.ParseStepJob(result.Message.Value);
             if (job is null)
             {
-                logger.LogWarning("Poison step message dropped to the DLQ");
-                await PublishRawAsync(publishChannel, delivery, "poison: unreadable step job", ct);
+                logger.LogWarning("Poison step message at {Partition}@{Offset} parked in the dead-letter topic", result.Partition.Value,
+                    result.Offset.Value);
+                await ProduceAsync(VerifyTopics.DeadLetter, result.Message.Key ?? "", result.Message.Value ?? [],
+                    VerifyKafka.With(headers, VerifyTopics.ReasonHeader, "poison: unreadable step job"));
                 metrics.StepJob("dead_letter");
-                await channel.BasicAckAsync(delivery.DeliveryTag, false, ct);
+                settled = true;
                 return;
             }
 
@@ -189,11 +284,12 @@ public sealed class StepConsumer(IConfiguration configuration, StepProcessor pro
             JobDecision decision;
             try
             {
-                decision = await processor.ProcessAsync(job, ct);
+                decision = await processor.ProcessAsync(job, CancellationToken.None,
+                    retried: VerifyKafka.NotBefore(headers) is not null, attempt: VerifyKafka.Attempt(headers));
             }
             catch (Exception ex)
             {
-                // Unexpected: never loop on it. The main queue's dead-letter exchange sends a rejected message to the DLQ.
+                // Unexpected: never loop on it. The step is marked and the job parked.
                 logger.LogError(ex, "Step {Run}/{Step} failed unexpectedly", job.RunId, job.StepNo);
                 metrics.StepJob("dead_letter");
                 try
@@ -205,76 +301,281 @@ public sealed class StepConsumer(IConfiguration configuration, StepProcessor pro
                     logger.LogWarning("Could not mark the step dead-lettered: {Message}", markFailure.Message);
                 }
 
-                await channel.BasicNackAsync(delivery.DeliveryTag, false, false, ct);
-                return;
+                decision = new JobDecision(JobAction.DeadLetter, "dead_letter", Reason: "error");
             }
 
+            var key = VerifyKafka.Key(job);
             switch (decision.Action)
             {
                 case JobAction.Retry:
-                    await PublishAsync(publishChannel, VerifyTopology.Exchange, decision.Tier!.RoutingKey, job,
-                        decision.Attempt, null, delivery.BasicProperties.MessageId, ct);
+                    await ProduceAsync(decision.Tier!.Topic, key, result.Message.Value!,
+                        VerifyKafka.Headers(messageId, decision.Attempt, notBefore: DateTimeOffset.UtcNow + decision.Tier.Delay));
                     break;
                 case JobAction.DeadLetter:
-                    await PublishAsync(publishChannel, VerifyTopology.DeadLetterExchange, VerifyTopology.SegmentDeadRoutingKey, job,
-                        VerifyMessaging.Attempt(delivery.BasicProperties), decision.Reason ?? "unknown",
-                        delivery.BasicProperties.MessageId, ct);
+                    await ProduceAsync(VerifyTopics.DeadLetter, key, result.Message.Value!,
+                        VerifyKafka.Headers(messageId, VerifyKafka.Attempt(headers), decision.Reason ?? "unknown"));
                     break;
             }
 
-            await channel.BasicAckAsync(delivery.DeliveryTag, false, ct);
+            settled = true;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
-            // The publish or the ack failed (broker trouble): give the delivery back after a pause.
-            logger.LogWarning("Delivery {Tag} not settled ({Message}); requeueing it", delivery.DeliveryTag, ex.Message);
+            // The retry or dead-letter produce failed (broker trouble): not committed, read again (F4).
+            logger.LogWarning("Step message {Partition}@{Offset} not settled ({Message}); it will be read again",
+                result.Partition.Value, result.Offset.Value, ex.Message);
+        }
+        finally
+        {
+            _done.Enqueue(new Completion(result.TopicPartition, result.Offset.Value, settled));
+        }
+    }
+
+    private Task ProduceAsync(string topic, string key, byte[] value, Headers headers) =>
+        kafka.Producer.ProduceAsync(kafka.Topic(topic), WorkerKafka.Message(key, value, headers));
+
+    private void DrainCompletions(IConsumer<string, byte[]> consumer, bool stopping)
+    {
+        while (_done.TryDequeue(out var done))
+        {
+            var generation = -1;
+            if (_running.TryGetValue(done.Partition, out var running) && running.Offset == done.Offset)
+            {
+                _running.Remove(done.Partition);
+                generation = running.Generation;
+            }
+
+            if (!_assigned.Contains(done.Partition) || generation != _generation.GetValueOrDefault(done.Partition))
+            {
+                // F6: the partition moved while the job ran. A late commit could move the group's offset backwards; the new
+                // owner reads the job again and finds it decided.
+                logger.LogInformation("Job at {Partition}@{Offset} finished after its partition moved: no commit",
+                    done.Partition.Partition.Value, done.Offset);
+                // Back here again under a new assignment: it was paused for this job and now reads from the group's
+                // committed offset (the job comes again and is found decided).
+                if (_assigned.Contains(done.Partition) && !stopping)
+                {
+                    if (FreeSlots > 0)
+                    {
+                        Resume(consumer, done.Partition);
+                    }
+                    else
+                    {
+                        _held.Add(done.Partition);
+                    }
+                }
+
+                continue;
+            }
+
+            var next = new TopicPartitionOffset(done.Partition, done.Offset + 1);
+            if (!done.Settled)
+            {
+                Reread(consumer, done.Partition, done.Offset);
+                continue;
+            }
+
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(1), CancellationToken.None);
-                await channel.BasicNackAsync(delivery.DeliveryTag, false, requeue: true, CancellationToken.None);
+                BeforeCommit?.Invoke(next);
+                consumer.Commit([next]);
             }
-            catch (Exception nackFailure) when (nackFailure is not OperationCanceledException)
+            catch (Exception ex) when (ex is KafkaException or InvalidOperationException)
             {
-                logger.LogDebug("Delivery {Tag} not requeued: {Message}", delivery.DeliveryTag, nackFailure.Message);
+                // F4: the verdict stands in Postgres; the job is read again and found decided.
+                metrics.CommitFailure();
+                logger.LogWarning("Offset commit at {Partition}@{Offset} failed ({Message}); the job will be read again",
+                    done.Partition.Partition.Value, done.Offset, ex.Message);
+                Reread(consumer, done.Partition, done.Offset);
+                continue;
             }
-        }
-        finally
-        {
-            Interlocked.Decrement(ref _inFlight);
+
+            // Commit, then seek, then resume: a message fetched before the pause is neither skipped nor read twice.
+            consumer.Seek(next);
+            _unsought.Remove(done.Partition);
+            if (stopping)
+            {
+                continue;   // stays paused: a stopping worker fetches nothing new
+            }
+
+            if (FreeSlots > 0)
+            {
+                Resume(consumer, done.Partition);
+            }
+            else
+            {
+                _held.Add(done.Partition);
+            }
         }
     }
 
-    private async Task PublishAsync(IChannel publishChannel, string exchange, string routingKey, VerifyStepJob job, int attempt,
-        string? reason, string? messageId, CancellationToken ct)
+    private void Reread(IConsumer<string, byte[]> consumer, TopicPartition tp, long offset)
     {
-        await _publishGate.WaitAsync(ct);
-        try
+        consumer.Seek(new TopicPartitionOffset(tp, offset));
+        _unsought.Remove(tp);
+        _resumeAt[tp] = DateTime.UtcNow + RereadPause;
+    }
+
+    private void ResumeDue(IConsumer<string, byte[]> consumer)
+    {
+        if (_resumeAt.Count == 0)
         {
-            await VerifyMessaging.PublishAsync(publishChannel, exchange, routingKey, job, attempt, reason, ct, messageId);
+            return;
         }
-        finally
+
+        var now = DateTime.UtcNow;
+        foreach (var (tp, at) in _resumeAt.Where(kv => kv.Value <= now).ToList())
         {
-            _publishGate.Release();
+            _resumeAt.Remove(tp);
+            if (FreeSlots > 0)
+            {
+                Resume(consumer, tp);
+            }
+            else
+            {
+                _held.Add(tp);
+            }
         }
     }
 
-    private async Task PublishRawAsync(IChannel publishChannel, BasicDeliverEventArgs delivery, string reason, CancellationToken ct)
+    private void ReleaseHeld(IConsumer<string, byte[]> consumer)
     {
-        await _publishGate.WaitAsync(ct);
-        try
+        if (_held.Count == 0 || FreeSlots <= 0)
         {
-            var properties = new BasicProperties
-            {
-                Persistent = true,
-                Headers = new Dictionary<string, object?> { [VerifyTopology.ReasonHeader] = reason },
-                MessageId = delivery.BasicProperties.MessageId,
-            };
-            await publishChannel.BasicPublishAsync(VerifyTopology.DeadLetterExchange, VerifyTopology.SegmentDeadRoutingKey, false,
-                properties, delivery.Body, ct);
+            return;
         }
-        finally
+
+        foreach (var tp in _held.ToList())
         {
-            _publishGate.Release();
+            _held.Remove(tp);
+            if (!_running.ContainsKey(tp) && !_resumeAt.ContainsKey(tp))
+            {
+                Resume(consumer, tp);
+            }
         }
     }
+
+    /// <summary>A rebalance does not keep pause state: partitions that arrive while busy (or stopping) are paused at once.</summary>
+    private void ApplyAssignments(IConsumer<string, byte[]> consumer, bool stopping)
+    {
+        if (_newlyAssigned.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var tp in _newlyAssigned)
+        {
+            _paused.Remove(tp);
+            if (_running.ContainsKey(tp) || stopping)
+            {
+                Pause(consumer, tp);
+                _unsought.Add(tp);
+            }
+            else if (FreeSlots <= 0)
+            {
+                Pause(consumer, tp);
+                _held.Add(tp);
+                _unsought.Add(tp);
+            }
+        }
+
+        _newlyAssigned.Clear();
+    }
+
+    private void PauseIdle(IConsumer<string, byte[]> consumer, bool held)
+    {
+        foreach (var tp in _assigned.Where(tp => !_paused.Contains(tp)).ToList())
+        {
+            Pause(consumer, tp);
+            _unsought.Add(tp);
+            if (held)
+            {
+                _held.Add(tp);
+            }
+        }
+    }
+
+    private void Pause(IConsumer<string, byte[]> consumer, TopicPartition tp)
+    {
+        if (_paused.Add(tp))
+        {
+            consumer.Pause([tp]);
+        }
+    }
+
+    private void Resume(IConsumer<string, byte[]> consumer, TopicPartition tp)
+    {
+        if (_assigned.Contains(tp) && _paused.Remove(tp))
+        {
+            _unsought.Remove(tp);   // any early message was handled in the poll that assigned it
+            consumer.Resume([tp]);
+        }
+    }
+
+    private void Forget(IEnumerable<TopicPartition> partitions)
+    {
+        foreach (var tp in partitions)
+        {
+            _assigned.Remove(tp);
+            _paused.Remove(tp);
+            _held.Remove(tp);
+            _resumeAt.Remove(tp);
+            _newlyAssigned.Remove(tp);
+            _unsought.Remove(tp);
+            _generation[tp] = _generation.GetValueOrDefault(tp) + 1;
+        }
+    }
+
+    private bool IsPastDeadline(Running running) =>
+        running.Clock.Elapsed > options.Value.Segment.ProcessTimeout + options.Value.Segment.WatchdogMargin;
+
+    private void CheckWatchdog(IConsumer<string, byte[]> consumer)
+    {
+        if (_tripped || !_running.Values.Any(IsPastDeadline))
+        {
+            return;
+        }
+
+        // F19: a slot stuck outside Godot (its own process timeout would have ended a Godot run). A hung task cannot be
+        // stopped; the process restart is the clean reset, and the step guard makes the rerun harmless.
+        _tripped = true;
+        metrics.WatchdogTrip();
+        var stuck = _running.Where(kv => IsPastDeadline(kv.Value)).Select(kv => $"{kv.Key.Partition.Value}@{kv.Value.Offset}");
+        logger.LogCritical("Slot watchdog: {Stuck} past {Deadline}; finishing the other slots, then exiting", string.Join(", ", stuck),
+            options.Value.Segment.ProcessTimeout + options.Value.Segment.WatchdogMargin);
+        state.SetReady(false);
+        PauseIdle(consumer, held: false);
+    }
+
+    /// <summary>librdkafka's statistics: a broker (not the bootstrap placeholder) in state UP.</summary>
+    internal static bool AnyBrokerUp(string statistics)
+    {
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(statistics);
+            if (!document.RootElement.TryGetProperty("brokers", out var brokers))
+            {
+                return false;
+            }
+
+            foreach (var broker in brokers.EnumerateObject())
+            {
+                if (!broker.Name.EndsWith("/bootstrap", StringComparison.Ordinal)
+                    && broker.Value.TryGetProperty("state", out var brokerState) && brokerState.GetString() == "UP")
+                {
+                    return true;
+                }
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // Unreadable statistics: leave readiness as it is.
+        }
+
+        return false;
+    }
+
+    private sealed record Running(long Offset, Stopwatch Clock, int Generation);
+
+    private sealed record Completion(TopicPartition Partition, long Offset, bool Settled);
 }

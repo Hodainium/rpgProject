@@ -46,8 +46,10 @@ builder.Services.AddSingleton(sp => NpgsqlDataSource.Create(
     ?? throw new InvalidOperationException("ConnectionStrings:Postgres is not configured.")));
 builder.Services.AddSingleton<RedisConnection>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RedisConnection>());
-builder.Services.AddSingleton<RabbitMqConnection>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<RabbitMqConnection>());
+// Spec kafka-jobs: the verification jobs' broker (Kafka API; Redpanda locally).
+builder.Services.AddOptions<Rpg.Verification.KafkaOptions>().BindConfiguration(Rpg.Verification.KafkaOptions.Section);
+builder.Services.AddSingleton<KafkaConnection>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<KafkaConnection>());
 
 // Runs (spec server-authority Part A). Migrations run in the background and again before the first query.
 builder.Services.AddOptions<SeedOptions>().BindConfiguration(SeedOptions.Section)
@@ -87,16 +89,20 @@ builder.Services.AddOptions<RunOptions>().BindConfiguration(RunOptions.Section);
 builder.Services.AddOptions<Rpg.Economy.RunVerifyOptions>().BindConfiguration(Rpg.Economy.RunVerifyOptions.Section);
 builder.Services.AddSingleton<BattleSessionCache>();
 // Slice 3 (spec battle-verify): the queue and backlog gauges. Slice 4 (spec settlement-outbox): the outbox relay carries
-// verify jobs to RabbitMQ (its only job since spec drop-kafka); the wallet read model.
+// verify jobs to Kafka (spec kafka-jobs; its only job since spec drop-kafka); the wallet read model.
 builder.Services.AddSingleton<BattleVerifyMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<BattleVerifyMonitor>());
 builder.Services.AddOptions<OutboxOptions>().BindConfiguration(OutboxOptions.Section);
 builder.Services.AddSingleton<OutboxStore>();
-builder.Services.AddSingleton<IOutboxSink, RabbitOutboxSink>();
+builder.Services.AddSingleton<IOutboxSink, KafkaOutboxSink>();
 builder.Services.AddSingleton<OutboxRelay>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OutboxRelay>());
 builder.Services.AddSingleton<OutboxMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OutboxMonitor>());
+// Spec kafka-jobs 4.1 (F20): writes a step's job again only when it is provably gone from Kafka.
+builder.Services.AddOptions<StaleStepOptions>().BindConfiguration(StaleStepOptions.Section);
+builder.Services.AddSingleton<StaleStepSweeper>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<StaleStepSweeper>());
 builder.Services.AddOptions<EconomyOptions>().BindConfiguration(EconomyOptions.Section);
 builder.Services.AddHostedService<RewardRuleSeeder>();
 builder.Services.AddSingleton<WalletStore>();
@@ -118,12 +124,12 @@ builder.Services.AddSingleton<RateLimiter>();
 // Spec upload-compression: request decompression and per-endpoint body limits.
 builder.Services.AddUploads();
 
-// Readiness policy (spec project-skeleton, section 4): Postgres and RabbitMQ are required, Redis only degrades.
+// Readiness policy (spec project-skeleton, section 4): Postgres and Kafka are required, Redis only degrades.
 string[] ready = [HealthEndpoints.ReadyTag];
 builder.Services.AddHealthChecks()
     .AddCheck<PostgresHealthCheck>("postgres", HealthStatus.Unhealthy, ready, TimeSpan.FromSeconds(2))
     .AddCheck<RedisHealthCheck>("redis", HealthStatus.Degraded, ready, TimeSpan.FromSeconds(1))
-    .AddCheck<RabbitMqHealthCheck>("rabbitmq", HealthStatus.Unhealthy, ready, TimeSpan.FromSeconds(1));
+    .AddCheck<KafkaHealthCheck>("kafka", HealthStatus.Unhealthy, ready, TimeSpan.FromSeconds(1));
 builder.Services.Configure<HealthCheckPublisherOptions>(o =>
 {
     o.Delay = TimeSpan.FromSeconds(2);

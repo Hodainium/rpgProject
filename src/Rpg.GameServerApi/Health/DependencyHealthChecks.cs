@@ -44,11 +44,15 @@ public sealed class RedisHealthCheck(RedisConnection redis) : IHealthCheck
     }
 }
 
-/// <summary>/verify (slice 3) can't accept work without the broker: a closed connection means Unhealthy.</summary>
-public sealed class RabbitMqHealthCheck(RabbitMqConnection rabbit) : IHealthCheck
+/// <summary>
+/// Spec kafka-jobs 6: verification can't proceed without the broker. Kafka is pull based and has no connection to watch,
+/// so the check reads the connection's last metadata answer (refreshed every 2 s) and whether the job topics were created at
+/// startup. A topic deleted later is an alert (VerifyTopicMissing), not unreadiness: uploads still commit.
+/// </summary>
+public sealed class KafkaHealthCheck(KafkaConnection kafka) : IHealthCheck
 {
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default) =>
-        Task.FromResult(rabbit.IsOpen
+        Task.FromResult(kafka.IsHealthy
             ? HealthCheckResult.Healthy()
-            : new HealthCheckResult(context.Registration.FailureStatus, "RabbitMQ connection is not open."));
+            : new HealthCheckResult(context.Registration.FailureStatus, "Kafka unreachable, or the job topics were never created."));
 }

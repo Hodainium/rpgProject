@@ -37,8 +37,13 @@ public static class WorkerServices
         services.AddSingleton<IGodotProcess>(sp => sp.GetRequiredService<GodotProcess>());
         services.AddSingleton<IStepRunner, GodotStepRunner>();
         services.AddSingleton<StepProcessor>();
+        // Spec kafka-jobs: the shared producer, the main consumer and the retry tiers.
+        services.AddOptions<Rpg.Verification.KafkaOptions>().BindConfiguration(Rpg.Verification.KafkaOptions.Section);
+        services.AddSingleton<WorkerKafka>();
         services.AddSingleton<StepConsumer>();
         services.AddHostedService(sp => sp.GetRequiredService<StepConsumer>());
+        services.AddSingleton<RetryRelay>();
+        services.AddHostedService(sp => sp.GetRequiredService<RetryRelay>());
         return services;
     }
 }

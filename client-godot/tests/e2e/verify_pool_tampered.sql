@@ -3,6 +3,6 @@ select jsonb_array_length((select card_pool from runs)) = 5
 select count(*) = 1 from run_steps where kind = 'genesis' and status = 'Verified'
 select count(*) = 0 from run_steps where kind <> 'genesis' and status in ('Verified', 'Rejected')
 select count(*) = 1 and bool_and(terminal and reason = 'GenesisMismatch' and rejected_step_no = -1) from run_rollbacks
-select count(*) = 0 from outbox where destination <> 'rabbit' or type <> 'VerifyStepJob'
+select count(*) = 0 from outbox where destination <> 'kafka' or type <> 'VerifyStepJob'
 select count(*) = 0 from wallet_ledger where status <> 'voided'
 select count(*) = 0 from completion_marks

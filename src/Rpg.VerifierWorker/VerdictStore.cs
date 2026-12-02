@@ -27,7 +27,7 @@ public sealed record CommitResult(bool Committed, SettlementResult Result, IRead
 public sealed class VerdictStore(NpgsqlDataSource dataSource)
 {
     // The newest schema the worker writes: run_rollbacks and the void columns (spec drop-kafka).
-    public const string RequiredMigration = "0014_drop_events.sql";
+    public const string RequiredMigration = "0015_outbox_kafka.sql";   // spec kafka-jobs: the kafka outbox destination
 
     /// <summary>Blocks until the API has applied the verdict migration (the worker never migrates).</summary>
     public async Task WaitForSchemaAsync(TimeSpan interval, CancellationToken ct)

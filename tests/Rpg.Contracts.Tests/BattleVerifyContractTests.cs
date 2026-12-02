@@ -6,7 +6,7 @@ using Rpg.Contracts.Serialization;
 
 namespace Rpg.Contracts.Tests;
 
-/// <summary>Spec battle-verify 6: golden JSON for the job and the verdicts, and the verdict built from a Godot result.</summary>
+/// <summary>Spec battle-verify 6: golden JSON for the verdicts (the battle job left with spec kafka-jobs K8), and the verdict built from a Godot result.</summary>
 public class BattleVerifyContractTests
 {
     private const string RunId = "019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a3b";
@@ -18,7 +18,6 @@ public class BattleVerifyContractTests
 
     public static TheoryData<string, object> Goldens() => new()
     {
-        { "verify-battle-job.json", new VerifyBattleJob($"{RunId}/f0/c12", Guid.Parse(RunId), 9, Ruleset, Played) },
         {
             "battle-verdict-verified.json",
             new BattleVerdict(ReplayVerdict.Verified, null, null, null, BattleOutcome.Victory, 27, FinalHash, Ruleset,
@@ -100,11 +99,11 @@ public class BattleVerifyContractTests
     [Fact]
     public void RetryTiers_ChooseTheDelayByAttempt()
     {
-        Assert.Equal(TimeSpan.FromSeconds(5), VerifyPolicy.TierForAttempt(1).Delay);
-        Assert.Equal(TimeSpan.FromSeconds(30), VerifyPolicy.TierForAttempt(2).Delay);
-        Assert.Equal(TimeSpan.FromSeconds(120), VerifyPolicy.TierForAttempt(3).Delay);
-        Assert.Equal(TimeSpan.FromSeconds(120), VerifyPolicy.TierForAttempt(5).Delay);
-        Assert.Equal(TimeSpan.FromSeconds(5), VerifyPolicy.TierForAttempt(0).Delay);
+        Assert.Equal(TimeSpan.FromSeconds(5), VerifyKafka.TierForAttempt(1).Delay);
+        Assert.Equal(TimeSpan.FromSeconds(30), VerifyKafka.TierForAttempt(2).Delay);
+        Assert.Equal(TimeSpan.FromSeconds(120), VerifyKafka.TierForAttempt(3).Delay);
+        Assert.Equal(TimeSpan.FromSeconds(120), VerifyKafka.TierForAttempt(5).Delay);
+        Assert.Equal(TimeSpan.FromSeconds(5), VerifyKafka.TierForAttempt(0).Delay);
     }
 
     [Fact]

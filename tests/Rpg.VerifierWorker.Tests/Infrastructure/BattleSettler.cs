@@ -47,7 +47,7 @@ public sealed class BattleSettler(IServiceProvider services, FakeReplayRunner ru
         var run = await runner.ReplayAsync($$"""{"snapshot":{{row.ConditionsJson}},"actionLog":{{row.ActionLogJson}}}""", ct);
         if (run.Status != ReplayRunStatus.Completed || run.Result is not { } result)
         {
-            return new JobDecision(JobAction.Retry, "retry", VerifyPolicy.TierForAttempt(1), Attempt: 1);
+            return new JobDecision(JobAction.Retry, "retry", VerifyKafka.TierForAttempt(1), Attempt: 1);
         }
 
         var now = clock.GetUtcNow();

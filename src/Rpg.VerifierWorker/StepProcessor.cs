@@ -9,8 +9,8 @@ using Rpg.Verification;
 namespace Rpg.VerifierWorker;
 
 /// <summary>
-/// One step job, start to decision (spec run-verify 2.2). Like <see cref="VerifyProcessor"/> it knows nothing about
-/// RabbitMQ: it returns what the consumer must do, and the ack follows the commit. The step verdict, the battle verdicts, the
+/// One step job, start to decision (spec run-verify 2.2). It knows nothing about Kafka: it returns what the consumer must
+/// do, and the offset commit follows the Postgres commit (spec kafka-jobs K6). The step verdict, the battle verdicts, the
 /// pending settlement and the aggregator's work are one transaction (<see cref="StepStore.CommitAsync"/>).
 /// </summary>
 public sealed class StepProcessor(StepStore store, VerifierRedis redis, IStepRunner runner, WorkerState state,
@@ -20,11 +20,13 @@ public sealed class StepProcessor(StepStore store, VerifierRedis redis, IStepRun
     /// <summary>Tests: runs between the commit and the return, where a worker could die before the ack.</summary>
     public Func<Task>? AfterCommit { get; set; }
 
-    public async Task<JobDecision> ProcessAsync(VerifyStepJob job, CancellationToken ct)
+    /// <param name="retried">The job came back through a retry tier (the pickup-delay label, spec kafka-jobs 5.1).</param>
+    /// <param name="attempt">The attempt the job arrived with (its <c>x-attempt</c> header): a postponed job keeps it.</param>
+    public async Task<JobDecision> ProcessAsync(VerifyStepJob job, CancellationToken ct, bool retried = false, int attempt = 0)
     {
         try
         {
-            return await ProcessCoreAsync(job, ct);
+            return await ProcessCoreAsync(job, retried, ct);
         }
         catch (Exception ex) when (ex is NpgsqlException { IsTransient: true } or IOException or TimeoutException
                                        or PostgresException { SqlState: PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.SerializationFailure })
@@ -32,11 +34,11 @@ public sealed class StepProcessor(StepStore store, VerifierRedis redis, IStepRun
             // Postgres is down, or it aborted this transaction to break a lock cycle: nothing was decided, so the attempt is not
             // counted and the step is tried again (spec run-verify 4 F16).
             logger.LogWarning("Step {Run}/{Step} postponed: {Message}", job.RunId, job.StepNo, ex.Message);
-            return Decide(new JobDecision(JobAction.Retry, "postponed", VerifyTopology.SegmentRetryTiers[1]));
+            return Decide(new JobDecision(JobAction.Retry, "postponed", VerifyTopics.RetryTiers[1], Attempt: attempt));
         }
     }
 
-    private async Task<JobDecision> ProcessCoreAsync(VerifyStepJob job, CancellationToken ct)
+    private async Task<JobDecision> ProcessCoreAsync(VerifyStepJob job, bool retried, CancellationToken ct)
     {
         var step = await store.LoadAsync(job.RunId, job.Epoch, job.StepNo, ct);
         if (step is null)
@@ -69,6 +71,9 @@ public sealed class StepProcessor(StepStore store, VerifierRedis redis, IStepRun
             return Decide(new JobDecision(JobAction.Ack, step.Kind == "genesis" ? "run_gone" : "superseded"));
         }
 
+        // Spec kafka-jobs 5.1: a slot starts a job that will run; duplicates and superseded jobs are not counted. Timed from
+        // the job's latest write: requeued_at when the sweeper or a redrive wrote it again, else the step's creation.
+        metrics.PickupDelay(clock.GetUtcNow() - (step.RequeuedAt ?? step.CreatedAt), retried);
         return await RunAndCommitAsync(step, ct);
     }
 
@@ -83,7 +88,7 @@ public sealed class StepProcessor(StepStore store, VerifierRedis redis, IStepRun
             // without writing a snapshot) nothing will come, and step 1 goes to the DLQ beside it.
             if (await store.GenesisCanStillCompleteAsync(step.RunId, ct))
             {
-                return Decide(new JobDecision(JobAction.Retry, "postponed", VerifyTopology.SegmentRetryTiers[0],
+                return Decide(new JobDecision(JobAction.Retry, "postponed", VerifyTopics.RetryTiers[0],
                     Attempt: step.Attempts));
             }
 
@@ -119,7 +124,7 @@ public sealed class StepProcessor(StepStore store, VerifierRedis redis, IStepRun
             return Decide(new JobDecision(JobAction.DeadLetter, "dead_letter", Reason: "attempts", Attempt: attempts));
         }
 
-        return Decide(new JobDecision(JobAction.Retry, "retry", VerifyMessaging.SegmentTierForAttempt(attempts), Attempt: attempts));
+        return Decide(new JobDecision(JobAction.Retry, "retry", VerifyKafka.TierForAttempt(attempts), Attempt: attempts));
     }
 
     private async Task<JobDecision> CommitAsync(StepRow step, StepInput input, StepVerdict reported, CancellationToken ct)

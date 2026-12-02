@@ -416,10 +416,10 @@ public class RewardRuleTests(StackFixture stack)
         await using (var connection = await data.OpenConnectionAsync(Ct))
         await using (var transaction = await connection.BeginTransactionAsync(Ct))
         {
-            await OutboxWriter.InsertAsync(connection, transaction, new OutboxMessage(Guid.NewGuid(), OutboxDestination.Rabbit,
-                Rpg.Contracts.Battle.VerifyTopology.SegmentRoutingKey, "k", "explicit", "{}", explicitParent), Ct);
-            await OutboxWriter.InsertAsync(connection, transaction, new OutboxMessage(Guid.NewGuid(), OutboxDestination.Rabbit,
-                Rpg.Contracts.Battle.VerifyTopology.SegmentRoutingKey, "k", "none", "{}"), Ct);
+            await OutboxWriter.InsertAsync(connection, transaction, new OutboxMessage(Guid.NewGuid(), OutboxDestination.Kafka,
+                Rpg.Contracts.Battle.VerifyTopics.Steps, "k", "explicit", "{}", explicitParent), Ct);
+            await OutboxWriter.InsertAsync(connection, transaction, new OutboxMessage(Guid.NewGuid(), OutboxDestination.Kafka,
+                Rpg.Contracts.Battle.VerifyTopics.Steps, "k", "none", "{}"), Ct);
             await transaction.CommitAsync(Ct);
         }
 

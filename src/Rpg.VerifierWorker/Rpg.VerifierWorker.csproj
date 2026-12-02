@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
-  <!-- Spec battle-verify 3.7: consumes verify jobs from RabbitMQ and runs headless Godot per job. No game logic here:
+  <!-- Spec battle-verify 3.7: consumes verify jobs from Kafka (spec kafka-jobs) and runs headless Godot per job. No game logic here:
        Godot is the only combat implementation. Web SDK only for /metrics and the health endpoints. -->
   <ItemGroup>
     <InternalsVisibleTo Include="Rpg.VerifierWorker.Tests" />
@@ -11,7 +11,7 @@
   <ItemGroup>
     <PackageReference Include="Npgsql" />
     <PackageReference Include="StackExchange.Redis" />
-    <PackageReference Include="RabbitMQ.Client" />
+    <PackageReference Include="Confluent.Kafka" />
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
     <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />

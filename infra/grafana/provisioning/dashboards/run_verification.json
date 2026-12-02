@@ -40,14 +40,16 @@
       ]
     },
     {
-      "id": 5, "type": "timeseries", "title": "Step queues: depth",
+      "id": 5, "type": "timeseries", "title": "Step jobs: consumer lag",
+      "description": "Spec kafka-jobs 5.1: end offset minus the group's committed offset, summed over partitions. steps = verify.steps (rpg-verifier), retry = the three tiers (rpg-verifier-retry).",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
-      "targets": [{ "expr": "rpg_verify_queue_depth{queue=~\"verify.segment|segment_retry|segment_dlq\"}", "legendFormat": "{{queue}}" }]
+      "targets": [{ "expr": "rpg_verify_consumer_lag", "legendFormat": "{{topic}}" }]
     },
     {
-      "id": 6, "type": "stat", "title": "Dead-lettered steps (segment DLQ)",
+      "id": 6, "type": "stat", "title": "Messages kept in verify.steps.dlq (14 days)",
+      "description": "Spec kafka-jobs 5.1: everything the DLQ still holds within retention, including dead letters already redriven. Open dead letters are run_steps.dead_lettered_at in Postgres.",
       "gridPos": { "h": 8, "w": 6, "x": 12, "y": 16 },
-      "targets": [{ "expr": "rpg_verify_queue_depth{queue=\"segment_dlq\"}" }]
+      "targets": [{ "expr": "rpg_verify_dlq_messages" }]
     },
     {
       "id": 7, "type": "timeseries", "title": "Steps created (per second, by kind)",
@@ -119,6 +121,26 @@
         { "expr": "sum by (route, encoding) (rate(rpg_upload_wire_bytes_sum[5m]))", "legendFormat": "wire {{route}} {{encoding}}" },
         { "expr": "sum by (route, encoding) (rate(rpg_upload_body_bytes_sum[5m]))", "legendFormat": "body {{route}} {{encoding}}" },
         { "expr": "sum by (route) (rate(rpg_upload_body_bytes_sum{encoding=\"br\"}[5m])) / sum by (route) (rate(rpg_upload_wire_bytes_sum{encoding=\"br\"}[5m]))", "legendFormat": "ratio {{route}} (br)" }
+      ]
+    },
+    {
+      "id": 40, "type": "timeseries", "title": "Kafka: rebalances (per 5 minutes) and paused partitions",
+      "description": "Spec kafka-jobs 5.1: partition assignment changes by event, and partitions paused right now (a running job each, or every slot busy).",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 64 },
+      "targets": [
+        { "expr": "sum by (event) (increase(rpg_kafka_rebalances_total[5m]))", "legendFormat": "{{event}}" },
+        { "expr": "sum(rpg_kafka_paused_partitions)", "legendFormat": "paused" }
+      ]
+    },
+    {
+      "id": 41, "type": "timeseries", "title": "Step pickup delay (p50 / p95 / p99)",
+      "description": "Spec kafka-jobs 5.1: a step's creation to a slot starting its job (outbox, broker, backlog), without Godot time. The transport baseline's headline number.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 64 },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        { "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_step_pickup_delay_seconds_bucket{attempt=\"first\"}[5m])))", "legendFormat": "p50" },
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_step_pickup_delay_seconds_bucket{attempt=\"first\"}[5m])))", "legendFormat": "p95" },
+        { "expr": "histogram_quantile(0.99, sum by (le) (rate(rpg_step_pickup_delay_seconds_bucket{attempt=\"first\"}[5m])))", "legendFormat": "p99" }
       ]
     }
   ]

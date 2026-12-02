@@ -1,5 +1,5 @@
 ﻿using System.Text;
-using RabbitMQ.Client;
+using Confluent.Kafka;
 using Rpg.Contracts.Battle;
 using Rpg.GameServerApi.Infrastructure;
 using Rpg.Verification;
@@ -18,89 +18,37 @@ public interface IOutboxSink
 }
 
 /// <summary>
-/// RabbitMQ: verify jobs onto <c>verify.battle</c> with a publisher confirm (spec battle-verify 2.1, settlement-outbox 2.1).
-/// One shared confirm channel; a channel that failed a publish is never trusted again.
+/// Kafka: step jobs onto <c>verify.steps</c> (spec kafka-jobs 2, step 3), key <c>runId:stepNo</c>, the job JSON as value,
+/// headers <c>message-id</c> (the row id), <c>x-attempt</c> 0 and <c>traceparent</c>. The idempotent producer with
+/// <c>acks=all</c> waits for the delivery report: that is the confirm, then the relay marks the row. librdkafka retries a
+/// send itself within <c>message.timeout.ms</c> (10 s) before this throws; the relay then backs the row off (transient).
 /// </summary>
-public sealed class RabbitOutboxSink(RabbitMqConnection rabbit) : IOutboxSink
+public sealed class KafkaOutboxSink(KafkaConnection kafka) : IOutboxSink
 {
-    private static readonly TimeSpan PublishTimeout = TimeSpan.FromSeconds(5);
-
-    private readonly SemaphoreSlim _gate = new(1, 1);
-    private IChannel? _channel;
-
-    public string Destination => OutboxDestination.Rabbit;
+    public string Destination => OutboxDestination.Kafka;
 
     public async Task PublishAsync(OutboxRow row, CancellationToken ct)
     {
-        if (row.Topic is not (VerifyTopology.RoutingKey or VerifyTopology.SegmentRoutingKey))
+        if (row.Topic != VerifyTopics.Steps)
         {
-            throw new OutboxPermanentException($"unknown routing key '{row.Topic}'");
+            throw new OutboxPermanentException($"unknown topic '{row.Topic}'");
         }
 
-        // Spec run-verify 3.4: a step job goes to verify.segment; anything else on this destination is a battle job.
-        var segment = row.Topic == VerifyTopology.SegmentRoutingKey;
-        var bytes = Encoding.UTF8.GetBytes(row.PayloadJson);
-        var job = segment ? null : VerifyMessaging.ParseJob(bytes)
-                  ?? throw new OutboxPermanentException("the payload is not a verify job");
-        var stepJob = segment ? VerifyMessaging.ParseStepJob(bytes)
-                  ?? throw new OutboxPermanentException("the payload is not a step job") : null;
-
-        await _gate.WaitAsync(ct);
+        var value = Encoding.UTF8.GetBytes(row.PayloadJson);
+        var job = VerifyKafka.ParseStepJob(value) ?? throw new OutboxPermanentException("the payload is not a step job");
+        var message = new Message<string, byte[]>
+        {
+            Key = VerifyKafka.Key(job),
+            Value = value,
+            Headers = VerifyKafka.Headers(row.Id.ToString("D"), 0),
+        };
         try
         {
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            limit.CancelAfter(PublishTimeout);
-            var channel = await ChannelAsync(limit.Token) ?? throw new InvalidOperationException("RabbitMQ is not connected");
-            try
-            {
-                if (stepJob is not null)
-                {
-                    await VerifyMessaging.PublishAsync(channel, VerifyTopology.Exchange, VerifyTopology.SegmentRoutingKey,
-                        stepJob, 0, null, limit.Token, row.Id.ToString("D"));
-                }
-                else
-                {
-                    await VerifyMessaging.PublishAsync(channel, VerifyTopology.Exchange, VerifyTopology.RoutingKey, job!, 0,
-                        null, limit.Token, row.Id.ToString("D"));
-                }
-            }
-            catch
-            {
-                _channel = null;
-                await channel.DisposeAsync();
-                throw;
-            }
+            await kafka.Producer.ProduceAsync(kafka.Options.Topic(VerifyTopics.Steps), message, ct);
         }
-        finally
+        catch (ProduceException<string, byte[]> ex) when (ex.Error.Code is ErrorCode.MsgSizeTooLarge)
         {
-            _gate.Release();
+            throw new OutboxPermanentException($"the job is too large for the broker ({ex.Error.Reason})");   // F16
         }
-    }
-
-    private async Task<IChannel?> ChannelAsync(CancellationToken ct)
-    {
-        if (_channel is { IsOpen: true } open)
-        {
-            return open;
-        }
-
-        if (rabbit.OpenConnection is not { } connection)
-        {
-            return null;
-        }
-
-        var channel = await connection.CreateChannelAsync(VerifyMessaging.ConfirmedChannel, ct);
-        try
-        {
-            await VerifyMessaging.DeclareAsync(channel, ct);
-        }
-        catch
-        {
-            await channel.DisposeAsync();
-            throw;
-        }
-
-        _channel = channel;
-        return channel;
     }
 }

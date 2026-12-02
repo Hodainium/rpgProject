@@ -41,7 +41,6 @@ RUN timeout 600 godot --headless --path client-godot --import ;     test -f clie
 COPY --from=build /app /app
 WORKDIR /app
 ENV Verifier__GodotPath=/usr/local/bin/godot \
-    Verifier__ProjectPath=/srv/client-godot \
-    Verifier__Concurrency=2
+    Verifier__ProjectPath=/srv/client-godot
 EXPOSE 5100
 ENTRYPOINT ["dotnet", "Rpg.VerifierWorker.dll"]

@@ -5,13 +5,13 @@
 #   tools/e2e.sh --check                             (no Docker: lists and validates the scenarios, finds the tools)
 # Per scenario: a fresh Postgres database e2e_<stamp>_<scenario>, Redis index 1-15, a server on its own port
 # (Development, so dev tokens; test seed and token secrets; only the live ruleset version
-# accepted; plus the scenario's "#! env K=V" lines) and a RabbitMQ vhost of its own (so parallel scenarios never
-# consume each other's verify jobs),
+# accepted; plus the scenario's "#! env K=V" lines) and a Kafka topic prefix and consumer groups of its own
+# (e2e_<stamp>_<scenario>., 4 partitions: spec kafka-jobs 6, so parallel scenarios never consume each other's verify jobs),
 # then dev_run.tscn --server --player e2e-<scenario> --control <folder>, then the scenario's .sql (every line returns t),
 # .metrics (every line is a regex the final server /metrics scrape matches) and .worker-metrics (the same for the verifier
 # worker's /metrics). Fault steps (`e2e <action>` in a script) reach the control loop here: server-stop, server-start,
-# redis-flush, worker-start, worker-stop (a kill), tamper-battle (spec battle-verify 6), tamper-genesis (spec run-verify 4 F23), tamper-conditions (spec run-verify 4 F15), tamper-wave (spec floor-rooms 5), tamper-snapshot-ids (spec hash-id-lists H11), rabbit-stop and
-# rabbit-start (spec drop-kafka 4, acceptance scenario 3: the shared RabbitMQ container is stopped, and started again;
+# redis-flush, worker-start, worker-stop (a kill), tamper-battle (spec battle-verify 6), tamper-genesis (spec run-verify 4 F23), tamper-conditions (spec run-verify 4 F15), tamper-wave (spec floor-rooms 5), tamper-snapshot-ids (spec hash-id-lists H11), kafka-stop and
+# kafka-start (spec kafka-jobs F3, acceptance scenario 3: the shared Redpanda container is stopped, and started again;
 # start returns once the scenario's outbox has drained into it; run such a scenario alone, other scenarios share the
 # broker). A "#! worker" line starts the
 # verifier worker (the real headless Godot per job, on the fixtures content) with the server; without it a scenario
@@ -67,9 +67,9 @@ validate() {  # <scenario>
 }
 for name in "${picked[@]}"; do validate "$name"; done
 if (( ! check )) && (( ${#picked[@]} > 1 )); then
-	for name in "${picked[@]}"; do  # a scenario that stops the shared RabbitMQ (`e2e rabbit-stop`) runs alone
-		grep -qE '^e2e rabbit-stop' "$scenarios_dir/$name.txt" 2>/dev/null \
-			&& { echo "e2e.sh: $name stops the shared RabbitMQ: run it alone"; problems=$((problems + 1)); }
+	for name in "${picked[@]}"; do  # a scenario that stops the shared broker (`e2e kafka-stop`) runs alone
+		grep -qE '^e2e kafka-stop' "$scenarios_dir/$name.txt" 2>/dev/null \
+			&& { echo "e2e.sh: $name stops the shared Redpanda: run it alone"; problems=$((problems + 1)); }
 	done
 fi
 for tool in "$godot" dotnet docker curl; do
@@ -85,11 +85,11 @@ fi
 # --- Infra and shared builds -----------------------------------------------------------------------------------------
 [[ -f $root/infra/.env ]] || { echo "e2e.sh: infra/.env missing (copy infra/.env.example)"; exit 1; }
 set -a; source <(tr -d '\r' < "$root/infra/.env"); set +a
-for service in postgres redis rabbitmq; do
+for service in postgres redis redpanda; do
 	case $service in
 		postgres) probe=(pg_isready -U "$POSTGRES_USER") ;;
 		redis) probe=(redis-cli ping) ;;
-		rabbitmq) probe=(rabbitmq-diagnostics -q ping) ;;
+		redpanda) probe=(sh -c "rpk cluster health | grep -qE 'Healthy:.+true'") ;;   # as the compose healthcheck
 	esac
 	"${compose[@]}" exec -T "$service" "${probe[@]}" > /dev/null 2>&1 \
 		|| { echo "e2e.sh: $service is not running: cd infra && docker compose up -d"; exit 1; }
@@ -118,7 +118,8 @@ echo "e2e.sh: ruleset $ruleset"
 
 # --- Processes -------------------------------------------------------------------------------------------------------
 win() { cygpath -m "$1" 2> /dev/null || echo "$1"; }  # env values are not path-converted by Git Bash
-rabbit() { "${compose[@]}" exec -T rabbitmq rabbitmqctl "$@" < /dev/null; }
+rpk() { "${compose[@]}" exec -T redpanda rpk "$@" < /dev/null; }   # the one place that names the broker's tool (spec kafka-jobs K1)
+broker_ready() { rpk cluster health 2> /dev/null | grep -qE 'Healthy:.+true'; }   # the exit code alone is no health check
 
 kill_tree() {  # <bash pid>: the whole Windows process tree when there is one
 	local winpid
@@ -134,7 +135,7 @@ kill_tree() {  # <bash pid>: the whole Windows process tree when there is one
 run_scenario() {  # <name> <index 1-15>
 	local name=$1 index=$2 dir="$out/$1" port=$((5100 + $2)) db="e2e_${stamp}_$1" started=$SECONDS
 	local control="$dir/control" result="$dir/result" pid_file="$dir/server.pid" loop_pid="" code=0
-	local wport=$((5200 + $2)) worker_pid_file="$dir/worker.pid" vhost="e2e_${stamp}_$1" want_worker=0 stub_worker=0
+	local wport=$((5200 + $2)) worker_pid_file="$dir/worker.pid" prefix="e2e_${stamp}_$1." want_worker=0 stub_worker=0
 	local -a worker_extra=()
 	local manual_worker=0
 	local content_root="res://tests/fixtures/" cards=0
@@ -142,7 +143,7 @@ run_scenario() {  # <name> <index 1-15>
 	local -a env=(ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=http://127.0.0.1:$port"
 		"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$db;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"
 		"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false,defaultDatabase=$index"
-		"RabbitMq__Uri=amqp://$RABBITMQ_DEFAULT_USER:$RABBITMQ_DEFAULT_PASS@127.0.0.1:5672/$vhost"
+		Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2
 		"Seeds__Secret=$seed_secret" "Auth__SigningKey=$signing_key" Ruleset__AcceptAny=false
 		"Ruleset__Accepted__0=$ruleset" "Auth__DevAdmins__0=e2e-$name"
 		"Cards__Enabled=${CARDS_ENABLED:-false}")   # spec card-collection: existing scenarios run on fixture content with no catalog
@@ -177,9 +178,9 @@ run_scenario() {  # <name> <index 1-15>
 	# ruleset version the server accepts, and the real headless Godot for every job.
 	local -a worker_env=("ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$db;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"
 		"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false,defaultDatabase=$index"
-		"RabbitMq__Uri=amqp://$RABBITMQ_DEFAULT_USER:$RABBITMQ_DEFAULT_PASS@127.0.0.1:5672/$vhost"
-		"Urls=http://127.0.0.1:$wport" "Verifier__GodotPath=$(win "$godot")" "Verifier__ProjectPath=$(win "$root/client-godot")"
-		"Verifier__ContentRoot=$content_root" "Verifier__RulesetVersion=$ruleset" Verifier__Concurrency=2
+		Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2
+		"Verifier__InstanceId=e2e-$name" "Urls=http://127.0.0.1:$wport" "Verifier__GodotPath=$(win "$godot")" "Verifier__ProjectPath=$(win "$root/client-godot")"
+		"Verifier__ContentRoot=$content_root" "Verifier__RulesetVersion=$ruleset" Verifier__Segment__Concurrency=2
 		Settlement__Enabled=true)
 	# Spec economy-challenges: "#! worker-stub" runs the worker over the test stub of Godot (tests/Rpg.VerifierWorker.Tests/stubs),
 	# which reports the facts in STUB_FACTS (set with "#! worker-env"): completions no content emits yet. "#! worker-env K=V"
@@ -245,24 +246,28 @@ run_scenario() {  # <name> <index 1-15>
 					server-start) start_server || answer="server not ready" ;;
 					redis-flush) redis -n "$index" FLUSHDB > /dev/null || answer="flush failed" ;;
 					worker-start) start_worker || answer="worker not ready" ;;
-					worker-stop)  # a kill, but only once a job is in flight (unacked), so the scenario proves a redelivery
-						local tries=0 unacked=0
+					worker-stop)  # a kill, but only once a job is running in a slot (uncommitted), so the scenario proves a redelivery
+						local tries=0 busy=0
 						while (( tries < 120 )); do
-							unacked=$(rabbit list_queues -p "$vhost" name messages_unacknowledged -q 2> /dev/null | tr -d '\r' | awk '$1 == "verify.battle" || $1 == "verify.segment" {n += $2} END {print n + 0}')
-							(( ${unacked:-0} >= 1 )) && break
+							busy=$(curl -s -m 2 "http://127.0.0.1:$wport/metrics" 2> /dev/null | tr -d '' | awk '$1 ~ /^rpg_verifier_busy_slots/ {n += $2} END {print int(n)}')
+							(( ${busy:-0} >= 1 )) && break
 							tries=$((tries + 1)); sleep 0.25
 						done
-						if (( ${unacked:-0} >= 1 )); then stop_worker; else answer="no job was in flight to interrupt"; fi ;;
-					rabbit-stop)  # the container itself: compose stop would also stop its dependents (the workers profile's verifier)
-						: > "$dir/rabbit-stopped"; docker stop "$("${compose[@]}" ps -q rabbitmq)" > /dev/null 2>&1 || answer="rabbitmq did not stop" ;;
-					rabbit-start)  # up again, then wait until this scenario's outbox (its step jobs) has drained into it
+						if (( ${busy:-0} >= 1 )); then stop_worker; else answer="no job was in flight to interrupt"; fi ;;
+					kafka-stop)  # the container itself: compose stop would also stop its dependents (the workers profile's verifier)
+						date +%s > "$dir/kafka-stopped"; docker stop "$("${compose[@]}" ps -q redpanda)" > /dev/null 2>&1 || answer="redpanda did not stop" ;;
+					kafka-start)  # up again, then wait until this scenario's outbox (its step jobs) has drained into it
+						# Down for 15 s at least: longer than the producer's message.timeout.ms (10 s), so the relay's sends really
+						# fail and its rows back off (spec kafka-jobs F3), as they would in a real outage.
+						local down_since; down_since=$(tr -d '\r\n ' < "$dir/kafka-stopped" 2> /dev/null)
+						[[ $down_since =~ ^[0-9]+$ ]] && while (( $(date +%s) - down_since < 15 )); do sleep 0.5; done
 						# the moment before the broker returns, kept in the scenario's database for its .sql to compare with
 						# on the host's clock, like the relay's published_at (the database container's clock may drift from it)
 						local mark; mark=$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)
-						psql -d "$db" -c "CREATE TABLE IF NOT EXISTS e2e_marks (name text PRIMARY KEY, at timestamptz NOT NULL); INSERT INTO e2e_marks VALUES ('rabbit-start', '$mark') ON CONFLICT (name) DO UPDATE SET at = excluded.at" > /dev/null 2>&1 || answer="could not record the restart time"
-						docker start "$("${compose[@]}" ps -aq rabbitmq)" > /dev/null 2>&1 || answer="rabbitmq did not start"
+						psql -d "$db" -c "CREATE TABLE IF NOT EXISTS e2e_marks (name text PRIMARY KEY, at timestamptz NOT NULL); INSERT INTO e2e_marks VALUES ('kafka-start', '$mark') ON CONFLICT (name) DO UPDATE SET at = excluded.at" > /dev/null 2>&1 || answer="could not record the restart time"
+						docker start "$("${compose[@]}" ps -aq redpanda)" > /dev/null 2>&1 || answer="redpanda did not start"
 						if [[ $answer == ok ]]; then
-							local drained=0 until=$((SECONDS + 200)) left  # under the script's `e2e rabbit-start 240`
+							local drained=0 until=$((SECONDS + 200)) left  # under the script's `e2e kafka-start 240`
 							while (( SECONDS < until )); do  # the broker's boot, then the relay's backoff (capped at Outbox:BackoffCap)
 								left=$(psql -d "$db" -c "SELECT count(*) FROM outbox WHERE published_at IS NULL AND dead_lettered_at IS NULL" 2>/dev/null | tr -d '\r')
 								[[ $left == 0 ]] && { drained=1; break; }
@@ -300,9 +305,9 @@ run_scenario() {  # <name> <index 1-15>
 
 	{
 		# A failed setup still falls through to the cleanup below (the database may exist already).
-		if ! psql -c "CREATE DATABASE $db" > /dev/null || ! redis -n "$index" FLUSHDB > /dev/null \
-			|| ! rabbit add_vhost "$vhost" > /dev/null || ! rabbit set_permissions -p "$vhost" "$RABBITMQ_DEFAULT_USER" ".*" ".*" ".*" > /dev/null; then
-			echo "setup failed (database, Redis or RabbitMQ vhost)" > "$result"
+		# The topics are created by the server and the worker at startup (auto-create is off on the broker).
+		if ! psql -c "CREATE DATABASE $db" > /dev/null || ! redis -n "$index" FLUSHDB > /dev/null; then
+			echo "setup failed (database or Redis)" > "$result"
 		elif ! start_server; then
 			echo "server never ready: $(tail -40 "$dir/server.log" | tr '\n' ' ')" > "$result"
 		elif ! wait_seed_rules; then
@@ -350,16 +355,25 @@ run_scenario() {  # <name> <index 1-15>
 		[[ -n $loop_pid ]] && kill "$loop_pid" 2>/dev/null
 		stop_worker
 		stop_server
-		if [[ -f $dir/rabbit-stopped ]]; then  # never leave the shared broker down; up before its vhost is deleted below
-			docker start "$("${compose[@]}" ps -aq rabbitmq)" > /dev/null 2>&1
+		if [[ -f $dir/kafka-stopped ]]; then  # never leave the shared broker down; up before its topics are deleted below
+			docker start "$("${compose[@]}" ps -aq redpanda)" > /dev/null 2>&1
 			local ping=0
-			until (( ping >= 60 )) || "${compose[@]}" exec -T rabbitmq rabbitmq-diagnostics -q ping > /dev/null 2>&1 < /dev/null; do
+			until (( ping >= 60 )) || broker_ready; do
 				ping=$((ping + 1)); sleep 1
 			done
 		fi
 		if (( ! keep )); then psql -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1; fi
 		redis -n "$index" FLUSHDB > /dev/null 2>&1
-		rabbit delete_vhost "$vhost" > /dev/null 2>&1
+		# This scenario's topics and groups only: [.] so the dots are literal (card_pack. must never match card_pack_bloodmoon.).
+		rpk topic delete -r "^${prefix//./[.]}.*" > /dev/null 2>&1
+		# A killed static member stays in its group until the session timeout (10 s): retry the delete past it.
+		local gone=0 group_tries
+		for group_tries in $(seq 1 30); do
+			local out; out=$(rpk group delete "${prefix}rpg-verifier" "${prefix}rpg-verifier-retry" 2>&1) \
+				&& ! grep -qiE "NON_EMPTY|not empty|error" <<< "$out" && { gone=1; break; }
+			sleep 1
+		done
+		(( gone )) || echo "[e2e] the consumer groups of $prefix were not deleted" >> "$dir/control.log"
 		echo "$((SECONDS - started))" > "$dir/seconds"
 	}
 }

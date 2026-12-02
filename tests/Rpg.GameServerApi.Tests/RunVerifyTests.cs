@@ -57,7 +57,7 @@ public class RunVerifyTests(StackFixture stack)
         Assert.Equal(["0:0:1:genesis:Pending"], await RowsAsync(factory,
             $"SELECT epoch || ':' || from_seq || ':' || to_seq || ':' || kind || ':' || status FROM run_steps WHERE run_id = '{run.RunId}'"));
         var key = $"{run.RunId}/0/0";
-        Assert.Equal(["rabbit:segment:VerifyStepJob"], await RowsAsync(factory,
+        Assert.Equal(["kafka:verify.steps:VerifyStepJob"], await RowsAsync(factory,
             $"SELECT destination || ':' || topic || ':' || type FROM outbox WHERE key = '{key}'"));
         var job = JsonSerializer.Deserialize<VerifyStepJob>(
             (await RowsAsync(factory, $"SELECT payload::text FROM outbox WHERE key = '{key}'")).Single(), RpgJson.Options)!;
@@ -69,7 +69,7 @@ public class RunVerifyTests(StackFixture stack)
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: new Dictionary<string, string?>(Quiet)
         {
-            ["RabbitMq:Uri"] = "amqp://guest:guest@127.0.0.1:1/",
+            ["Kafka:BootstrapServers"] = "127.0.0.1:1",
         });
         var client = await ClientAsync(factory, "alice");
 
@@ -80,20 +80,19 @@ public class RunVerifyTests(StackFixture stack)
     }
 
     [Fact]
-    public async Task TheRelay_PublishesTheGenesisJobToVerifySegment()
+    public async Task TheRelay_PublishesTheGenesisJobToVerifySteps()
     {
-        await using var probe = await RabbitProbe.OpenAsync(stack.RabbitMqUri);
-        await probe.PurgeAsync();
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
+        using var probe = KafkaProbe.For(factory);
         var client = await ClientAsync(factory, "alice");
         var run = await client.StartFencedRunAsync(Start, Ct);
 
-        await factory.Services.GetRequiredService<Rpg.GameServerApi.Outbox.OutboxRelay>().RunOnceAsync(Ct);
-        var jobs = await probe.TakeStepsAsync();
+        await factory.KafkaReadyAsync();
+        Assert.Equal(1, await factory.Services.GetRequiredService<Rpg.GameServerApi.Outbox.OutboxRelay>().RunOnceAsync(Ct));
+        var message = Assert.Single(probe.Read());
 
-        var (job, attempt) = Assert.Single(jobs);
-        Assert.Equal((Guid.Parse(run.RunId), 0, 0), (job.RunId, job.Epoch, job.StepNo));
-        Assert.Equal(0, attempt);
+        Assert.Equal((Guid.Parse(run.RunId), 0, 0), (message.Job!.RunId, message.Job.Epoch, message.Job.StepNo));
+        Assert.Equal((0, $"{run.RunId}:0"), (message.Attempt, message.Key));
     }
 
     // ---- 2.1: steps from uploads ------------------------------------------------------------------------------------

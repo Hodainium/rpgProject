@@ -42,7 +42,11 @@ public sealed class RpgMetrics
     private readonly ConcurrentDictionary<string, (long Pending, double OldestAge, long Dead)> _outbox = new();
     private long _battlesUnverified = -1;
     private double _oldestUnverifiedAge;
-    private readonly ConcurrentDictionary<string, long> _verifyQueueDepth = new();
+    // Spec kafka-jobs 5.1: read by BattleVerifyMonitor with the admin client.
+    private readonly ConcurrentDictionary<string, long> _consumerLag = new();
+    private readonly ConcurrentDictionary<string, long> _kafkaPartitions = new();
+    private long _dlqMessages = -1;
+    private readonly Counter<long> _staleStepsRequeued;
     // Spec run-verify 5.
     private readonly Counter<long> _stepsCreated;
     private readonly Counter<long> _stairsGate;
@@ -207,10 +211,21 @@ public sealed class RpgMetrics
                     ? [new Measurement<double>(Volatile.Read(ref _oldestUnverifiedAge))]
                     : Array.Empty<Measurement<double>>(),
             unit: "s", description: "Age of the oldest unverified battle session (0 when none).");
-        meter.CreateObservableGauge("rpg.verify_queue_depth",
-            () => _verifyQueueDepth.Select(kv => new Measurement<long>(kv.Value,
-                new KeyValuePair<string, object?>("queue", kv.Key))),
-            description: "Messages waiting in verify.battle, verify.segment, the retry queues (summed) and the DLQs.");
+        meter.CreateObservableGauge("rpg.verify_consumer_lag",
+            () => _consumerLag.Select(kv => new Measurement<long>(kv.Value,
+                new KeyValuePair<string, object?>("topic", kv.Key))),
+            description: "Sum over partitions of end offset minus the group's committed offset: steps (rpg-verifier) and retry (the three tiers, rpg-verifier-retry).");
+        meter.CreateObservableGauge("rpg.verify_dlq_messages",
+            () => Interlocked.Read(ref _dlqMessages) is var count and >= 0
+                ? [new Measurement<long>(count)]
+                : Array.Empty<Measurement<long>>(),
+            description: "Messages in verify.steps.dlq within retention.");
+        meter.CreateObservableGauge("rpg.kafka_partitions",
+            () => _kafkaPartitions.Select(kv => new Measurement<long>(kv.Value,
+                new KeyValuePair<string, object?>("topic", kv.Key))),
+            description: "Partitions each job topic has (spec kafka-jobs F14).");
+        _staleStepsRequeued = meter.CreateCounter<long>("rpg.stale_steps_requeued",
+            description: "Jobs the stale-step sweeper wrote again because they were provably gone from Kafka (spec kafka-jobs F20).");
 
         // Slice 4a (spec run-verify 5).
         _stepsCreated = meter.CreateCounter<long>("rpg.steps_created", description: "Verification steps created by uploads, by kind.");
@@ -310,7 +325,7 @@ public sealed class RpgMetrics
     /// <summary>reason: unsupported_encoding | bad_body | too_large.</summary>
     public void UploadRefused(string reason) => _uploadRefused.Add(1, new KeyValuePair<string, object?>("reason", reason));
 
-    /// <summary>destination: rabbit; type: an outbox row type; result: ok | failed.</summary>
+    /// <summary>destination: kafka; type: an outbox row type; result: ok | failed.</summary>
     public void OutboxPublished(string destination, string type, string result) => _outboxPublished.Add(1,
         new KeyValuePair<string, object?>("destination", destination), new KeyValuePair<string, object?>("type", type),
         new KeyValuePair<string, object?>("result", result));
@@ -408,8 +423,21 @@ public sealed class RpgMetrics
         Interlocked.Exchange(ref _battlesUnverified, count);
     }
 
-    /// <summary>queue: verify.battle | retry | dlq.</summary>
-    public void SetVerifyQueueDepth(string queue, long depth) => _verifyQueueDepth[queue] = depth;
+    /// <summary>topic: steps | retry.</summary>
+    public void SetConsumerLag(string topic, long lag) => _consumerLag[topic] = lag;
+
+    public void SetDlqMessages(long count) => Interlocked.Exchange(ref _dlqMessages, count);
+
+    /// <summary>topic: the job topic's unprefixed name.</summary>
+    public void SetKafkaPartitions(string topic, long partitions) => _kafkaPartitions[topic] = partitions;
+
+    public void StaleStepsRequeued(int count)
+    {
+        if (count > 0)
+        {
+            _staleStepsRequeued.Add(count);
+        }
+    }
 
     /// <summary>Set by <c>PresenceMonitor</c>; kept (stale, not zero) while Redis is down.</summary>
     public void SetPresence(long online, long inBattle)

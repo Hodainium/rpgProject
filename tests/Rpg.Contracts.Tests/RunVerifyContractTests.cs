@@ -138,13 +138,4 @@ public class RunVerifyContractTests
         Assert.DoesNotContain(ReplayErrors.ReplayMismatchCode, codes);
     }
 
-    [Fact]
-    public void TheSegmentTopology_IsPinned()
-    {
-        Assert.Equal(("verify.segment", "verify.segment.dlq", "segment", "dead.segment"),
-            (VerifyTopology.SegmentQueue, VerifyTopology.SegmentDeadLetterQueue, VerifyTopology.SegmentRoutingKey,
-             VerifyTopology.SegmentDeadRoutingKey));
-        Assert.Equal([5, 30, 120], VerifyTopology.SegmentRetryTiers.Select(t => (int)t.Delay.TotalSeconds));
-        Assert.All(VerifyTopology.SegmentRetryTiers, t => Assert.StartsWith("verify.segment.retry.", t.Queue));
-    }
 }
