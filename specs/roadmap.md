@@ -46,7 +46,7 @@ change log together.
 | 4a. `run-verify` | ✅ Done (spec synced; steps cut at the claimed snapshots with a genesis anchor the server builds at run start, a worker pool replaying each step in headless Godot with a battle simulated once, the fan-in aggregator (verified prefix, links, floors, win, rollback with epoch, `MaxRollbacks`), the stairs gate 1107 and epoch gate 1108, pending gems claimed at release, the floor read model, run hash `run-v2` covering everything that decides play; the per-battle worker is removed; 416 .NET, 582 Godot, the e2e scenarios and the Linux golden check pass; open: routing by ruleset (9), retention (7b)) | 2026-11-08 |
 | 4e. `player-inbox` | 📝 Spec written 2026-11-21 (`specs/player-inbox.md`; a server inbox: the verifier writes a reward message in the paying transaction, support and developers send messages and gems through an admin endpoint (the web dashboard later), notices on the main menu Isaac-style; a finished run is verified before the menu, uploaded when back online; Go offline on every server wait; questions Q1-Q7 open; built just before 4b, not now (user, 2026-11-21); **2026-11-29 (user): moved after 4b and rebuilt as a Kafka consumer of run and economy facts** (`specs/design/target-architecture.md`), so the spec is revised before it is built) | 2026-11-21 |
 | 4g. `drop-kafka` | ✅ Done, merged 2026-11-29 (PR #100) (`specs/drop-kafka.md`; Redpanda, `Confluent.Kafka` and the 18 domain events removed, the outbox carries only verification jobs, `run_rollbacks` and the void columns hold what only the events held, migration 0014 backfills them; acceptance scenario 3 is now "RabbitMQ down", .NET `RabbitDown_JobsDrainInOrderWhenItReturns` and e2e `outbox_rabbit_down`) | 2026-11-29 |
-| 4i. `kafka-jobs` | 🔨 Built 2026-11-29, awaiting review (`specs/kafka-jobs.md`; verification jobs on Kafka (Redpanda): `verify.steps` keyed `runId:stepNo` over 64 partitions, retry topics held by the worker's `RetryRelay`, `verify.steps.dlq`, the offset committed after the Postgres commit, the stale-step sweeper, migration 0015; RabbitMQ removed; acceptance scenario 3 is now "Kafka down during uploads", e2e `outbox_kafka_down`; the load-test baseline is part of it, its tools `tools/load_baseline.sh` and `tools/load_report.py` built, **its numbers (5.4) pending**) (spec drafted 2026-11-29; added 2026-11-29, user, on a mentor's advice: Kafka in, RabbitMQ out; the verification jobs' transport swapped and nothing else, measured against the load-test baseline; after the baseline, before 4f, `specs/design/target-architecture.md`) | 2026-11-29 |
+| 4i. `kafka-jobs` | 🔨 Built 2026-11-29, awaiting review (`specs/kafka-jobs.md`; verification jobs on Kafka (Redpanda): `verify.steps` keyed `runId:stepNo` over 64 partitions, retry topics held by the worker's `RetryRelay`, `verify.steps.dlq`, the offset committed after the Postgres commit, the stale-step sweeper, migration 0015; RabbitMQ removed; acceptance scenario 3 is now "Kafka down during uploads", e2e `outbox_kafka_down`; the load-test baseline is part of it, its tools `tools/load_baseline.sh` and `tools/load_report.py` built, its numbers measured 2026-11-30 (5.4): about 7 % lower throughput than RabbitMQ at 2 slots, verdict time better at the median) (spec drafted 2026-11-29; added 2026-11-29, user, on a mentor's advice: Kafka in, RabbitMQ out; the verification jobs' transport swapped and nothing else, measured against the load-test baseline; after the baseline, before 4f, `specs/design/target-architecture.md`) | 2026-11-29 |
 | 4b. `game-analytics` | ⬜ Not started (2026-11-29, user: its own service and store, consuming `run.actions` and run facts from Kafka; after 4f, `specs/design/target-architecture.md`) | |
 | 4h. `economy-split` | ⬜ Not started (added 2026-11-29, user: Economy as its own service and database, payouts from run facts, stateless verifier workers with `verify.verdicts`; after 4e, `specs/design/target-architecture.md`) | 2026-11-29 |
 | 5. `card-collection` | ✅ Done (spec synced; the account's cards on the server: catalog, packs with Epic / Legendary / Mythic pity and a Rare guarantee, dust and craft, the run lock, the run's item pool as a verified input, `POST /runs/{id}/abandon`; Godot: the pool in the run hash and steps, card tags on all 160 demo cards, core-set proposal, console commands, run-end gate; no Vault pool; 535 .NET, 626 Godot, 5 card e2e scenarios; not built: the Grafana row; the screens are 5b, the numbers 5c) | 2026-11-09 |
@@ -80,7 +80,7 @@ change log together.
 | 6. `observability` | ⬜ Not started | |
 | 7. `live-dashboard` | ⬜ Not started | |
 | 7b. `data-retention` | ⬜ Not started | |
-| 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (its tools built, its numbers pending), so 8 keeps Locust and the full chaos runs) | |
+| 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots) | |
 | 9. `ruleset-versioning` | ⬜ Not started | |
 
 Statuses: ⬜ Not started · ⏭️ Next · 📝 Spec written · 🔨 Implementing · ✅ Done (acceptance scenarios pass).
@@ -294,6 +294,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
 - 2026-11-29: 5j3 `overtime-all` merged (PR #105). The load-test baseline is no longer a step of its own (user): the
   600-seed balance gate runs in local mode with no broker, so it is no transport baseline; a fixed server-mode bot
   workload is measured on RabbitMQ as the first part of 4i `kafka-jobs`, then again on Kafka (`specs/kafka-jobs.md` 5).
+- 2026-12-01: slice 8 gains "scaling the verifiers on demand" (user): Kubernetes or dynamic worker slots, explored
+  together with warm Godot processes. The 4i baseline numbers are in (spec `kafka-jobs` 5.4).
 
 
 ## Design tuning: any time, not just in breaks
@@ -632,7 +634,7 @@ with it. Measured against the load-test baseline: p99 verification latency and l
 semantics. Built after the baseline, before 4f.
 **Built 2026-11-29** (`specs/kafka-jobs.md`): Redpanda, 64 partitions, retry topics held by the worker's retry consumer,
 static membership, a slot watchdog and a stale-step sweeper; the e2e scenarios use a topic prefix per scenario. The
-baseline is part of this slice (tools built); its numbers are pending.
+baseline is part of this slice, measured 2026-11-30 (spec 5.4).
 
 ### 4b. `game-analytics`
 **Purpose:** understand how the game is played (`specs/design/game-design.md` section 10): general player
@@ -941,8 +943,7 @@ players waiting at the stairs gate.
 verifier core, uploads per second until the Postgres primary saturates, run size over a full Descent run, queue age in a
 spike and the recovery time. Every step of the target architecture is then measured against it. **Folded into 4i
 `kafka-jobs` (user, 2026-11-29):** a fixed server-mode bot workload (`tools/load_baseline.sh`, spec `kafka-jobs` 5.3) on
-RabbitMQ and on Kafka; the tools are built, the numbers (spec `kafka-jobs` 5.4) are pending. Locust and the full chaos
-runs stay here.
+RabbitMQ and on Kafka, measured 2026-11-30 (spec `kafka-jobs` 5.4). Locust and the full chaos runs stay here.
 - **Consideration: verifier cost per battle.** Measured 2026-10-21 on the ult fixture battles (headless 4.7.2 mono):
   one state hash 0.3–0.4 ms, so the per-party-action checkpoints took ~5 ms of a ~12 ms simulation (30–50%). Almost
   all of it is GDScript building the canonical text, not the SHA-256. **1c4b removed them** (one final hash per
@@ -954,6 +955,14 @@ runs stay here.
   order: (1) keep warm verifier processes that take many jobs and reuse one `ContentIndex` per ruleset (no contract
   change); (2) faster canonical text for the one final hash (cache unchanged units' lines; `hash-v1` output
   unchanged).
+- **To explore with warm processes (user, 2026-12-01): scaling the verifiers on demand.** Today a worker has a fixed
+  `Verifier:Segment:Concurrency` (2) and the count of workers is fixed by hand; the baseline (spec `kafka-jobs` 5.4) ran 2
+  slots on a 16-thread machine. Two directions, measured against that baseline: **Kubernetes**, the verifier as a
+  Deployment scaled on consumer lag or oldest-pending age (for example KEDA's Kafka scaler; the replica count stays at
+  most the partition count, 64), with what that costs (a static member's 10 s handover on every scale-down, F18; pod
+  start time against a burst); and **dynamic slots**, a worker that grows and shrinks its own slot count with the backlog
+  and the CPU it has. Questions to settle first: one slot per pod or several (spec `kafka-jobs` 5.4: slots share the .NET
+  host and consumer, never a Godot process), and the slot ceiling on one machine (2 / 4 / 8 / 16 slots).
 
 ### 9. `ruleset-versioning` (later milestone)
 Multiple verifier versions; jobs routed by `ruleset_version`. **Scenario 6** (ruleset changes while a battle is open).

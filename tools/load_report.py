@@ -75,6 +75,19 @@ def histogram(files, name, label_filter=None):
     return dict(sorted(buckets.items()))
 
 
+def histogram_mean(files, name):
+    """The exact mean of one histogram over the scrapes: its _sum over its _count, all label sets together."""
+    totals = {"sum": 0.0, "count": 0.0}
+    pattern = re.compile(r"^" + re.escape(name) + r"_(?P<part>sum|count)(\{[^}]*\})? (?P<value>[0-9.e+-]+)")
+    for path in files:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                match = pattern.match(line)
+                if match:
+                    totals[match.group("part")] += float(match.group("value"))
+    return totals["sum"] / totals["count"] if totals["count"] else None
+
+
 def histogram_percentile(buckets, p):
     """Linear interpolation inside the bucket that holds the p-th observation (Prometheus' histogram_quantile)."""
     if not buckets:
@@ -201,7 +214,14 @@ def main():
         "backlogPeak": peak, "drainSeconds": rounded(drain),
         "crashRecoverySeconds": crash_recovery,
         "runWallSeconds": {"p50": rounded(percentile(wall, 0.5)), "p95": rounded(percentile(wall, 0.95))},
-        "stepDurationSeconds": {"p50": rounded(histogram_percentile(step_duration, 0.5)),
+        # The mean is exact (sum / count); p50 / p95 are interpolated inside buckets 2 s and 5 s wide, so a step time between
+        # 2 and 5 s reads as their midpoint (spec kafka-jobs 5.4): use the mean for the slot ceiling.
+        # A slot's time per job outside Godot, measured since 2026-12-01 (absent from older scrapes: null).
+        "slotSecondsMean": {"outsideGodot": rounded(histogram_mean(args.metrics, "rpg_step_outside_godot_seconds"), 3),
+                            "handback": rounded(histogram_mean(args.metrics, "rpg_slot_handback_seconds"), 3),
+                            "idle": rounded(histogram_mean(args.metrics, "rpg_slot_idle_seconds"), 3)},
+        "stepDurationSeconds": {"mean": rounded(histogram_mean(args.metrics, "rpg_step_duration_seconds"), 3),
+                                "p50": rounded(histogram_percentile(step_duration, 0.5)),
                                 "p95": rounded(histogram_percentile(step_duration, 0.95))},
     }
     with open(args.out, "w", encoding="utf-8") as handle:
@@ -213,7 +233,8 @@ def main():
           f" verdict {p['verdictSeconds']['p50']}/{p['verdictSeconds']['p95']}/{p['verdictSeconds']['p99']} s")
     print(f"  {p['stepsPerMinuteSaturated']} steps/min saturated; backlog peak {peak}, drain {p['drainSeconds']} s;"
           f" crash recovery {crash_recovery} s; run wall p50/p95 {p['runWallSeconds']['p50']}/{p['runWallSeconds']['p95']} s;"
-          f" step p50/p95 {p['stepDurationSeconds']['p50']}/{p['stepDurationSeconds']['p95']} s")
+          f" step mean {p['stepDurationSeconds']['mean']} s (p50/p95 {p['stepDurationSeconds']['p50']}/"
+          f"{p['stepDurationSeconds']['p95']} s, bucket estimates)")
 
 
 if __name__ == "__main__":

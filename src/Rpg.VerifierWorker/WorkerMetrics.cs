@@ -39,6 +39,10 @@ public sealed class WorkerMetrics
     private readonly Counter<long> _watchdogTrips;
     private readonly Counter<long> _commitFailures;
     private readonly Histogram<double> _retryHold;
+    // Spec kafka-jobs 5.1 (added 2026-12-01): a slot's time per job outside the Godot process, in three parts.
+    private readonly Histogram<double> _outsideGodot;
+    private readonly Histogram<double> _slotHandback;
+    private readonly Histogram<double> _slotIdle;
     private int _pausedPartitions;
     private int _busySlots;
 
@@ -55,7 +59,7 @@ public sealed class WorkerMetrics
         _antiCheat = meter.CreateCounter<long>("rpg.anticheat_events", description: "Rollbacks the worker decided for a mismatch, by kind (the API counts the ones it decides at upload).");
         _stepDuration = meter.CreateHistogram<double>("rpg.step_duration", unit: "s",
             description: "Time of the Godot process of one step, by kind.",
-            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.5, 1, 2, 5, 10, 20, 40, 90] });
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.5, 1, 1.5, 2, 2.25, 2.5, 2.75, 3, 3.5, 4, 5, 7.5, 10, 20, 40, 90] });
         _stepWait = meter.CreateHistogram<double>("rpg.step_queue_wait", unit: "s",
             description: "A step's creation to its verdict committed.",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [1, 2, 5, 10, 30, 60, 120, 300, 900] });
@@ -72,6 +76,15 @@ public sealed class WorkerMetrics
         _retryHold = meter.CreateHistogram<double>("rpg.retry_hold", unit: "s",
             description: "Time a retry message actually waited, by tier, against its tier's delay.",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [1, 4, 5, 6, 10, 25, 30, 35, 60, 115, 120, 125, 180, 300] });
+        _outsideGodot = meter.CreateHistogram<double>("rpg.step_outside_godot", unit: "s",
+            description: "A job that ran Godot: its time in the processor outside the Godot process (Postgres reads, the verdict transaction).",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5] });
+        _slotHandback = meter.CreateHistogram<double>("rpg.slot_handback", unit: "s",
+            description: "A job ended in its slot to the poll loop done with it (offset committed, sought, partition resumed or held).",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5] });
+        _slotIdle = meter.CreateHistogram<double>("rpg.slot_idle", unit: "s",
+            description: "A slot freed to its next job starting (includes time with no job waiting: read it beside the backlog).",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60] });
         _jobs = meter.CreateCounter<long>("rpg.verify_jobs", description: "Verify jobs handled, by result.");
         _rejections = meter.CreateCounter<long>("rpg.battle_rejections", description: "Rejected battles by mismatch reason.");
         _settlements = meter.CreateCounter<long>("rpg.settlements", description: "Settlements by result (spec settlement-outbox 5).");
@@ -157,6 +170,12 @@ public sealed class WorkerMetrics
 
     public void StepDuration(string kind, TimeSpan duration) =>
         _stepDuration.Record(duration.TotalSeconds, new KeyValuePair<string, object?>("kind", kind));
+
+    public void StepOutsideGodot(TimeSpan time) => _outsideGodot.Record(Math.Max(0, time.TotalSeconds));
+
+    public void SlotHandback(TimeSpan time) => _slotHandback.Record(Math.Max(0, time.TotalSeconds));
+
+    public void SlotIdle(TimeSpan time) => _slotIdle.Record(Math.Max(0, time.TotalSeconds));
 
     /// <summary>attempt: first | retry (the job came back through a retry tier).</summary>
     public void PickupDelay(TimeSpan delay, bool retry) => _pickupDelay.Record(Math.Max(0, delay.TotalSeconds),

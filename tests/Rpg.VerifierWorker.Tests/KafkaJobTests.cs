@@ -68,6 +68,35 @@ public class KafkaJobTests(Stack stack)
         Assert.Equal(1L, worker.Metrics.Count("rpg.step_jobs", "result=verified"));
     }
 
+    /// <summary>
+    /// Spec kafka-jobs 5.1: a slot's time per job outside Godot, in three parts. Each job that ran Godot records its processor
+    /// time outside it and its handback; a job started in a slot an earlier job freed records that slot's idle time (the
+    /// slots free at startup record none).
+    /// </summary>
+    [Fact]
+    public async Task EachJob_RecordsItsTimeOutsideGodot_AndAReusedSlotItsIdleTime()
+    {
+        await using var worker = await WorkerHarness.CreateAsync(stack);
+        using var kafka = await KafkaTools.OpenAsync(stack, worker);
+        var first = await worker.SeedRunAsync();
+        var second = await worker.SeedRunAsync();
+        await worker.StartStepConsumerAsync(Ct);
+
+        await kafka.PublishStepAsync(StepJobOf(first, 0));
+        await kafka.WaitUntilAsync(async () => await kafka.LagAsync() == 0, "the first job committed");
+        await kafka.WaitUntilAsync(() => Task.FromResult(worker.Metrics.Values("rpg.slot_handback").Count == 1), "the first slot freed");
+        Assert.Empty(worker.Metrics.Values("rpg.slot_idle"));   // it started in a slot free since startup
+        await kafka.PublishStepAsync(StepJobOf(second, 0));
+        await kafka.WaitUntilAsync(async () => await kafka.LagAsync() == 0, "the second job committed");
+        await kafka.WaitUntilAsync(() => Task.FromResult(worker.Metrics.Values("rpg.slot_handback").Count == 2), "the second slot freed");
+
+        Assert.Equal(2, worker.Metrics.Values("rpg.step_outside_godot").Count);
+        Assert.All(worker.Metrics.Values("rpg.step_outside_godot"), v => Assert.InRange(v, 0, 30));
+        Assert.All(worker.Metrics.Values("rpg.slot_handback"), v => Assert.InRange(v, 0, 30));
+        var idle = Assert.Single(worker.Metrics.Values("rpg.slot_idle"));   // the second job reused the first job's slot
+        Assert.InRange(idle, 0, 60);
+    }
+
     /// <summary>F2 (acceptance scenario 2): the worker dies after the Postgres commit, before the offset commit.</summary>
     [Fact]
     public async Task KilledAfterCommit_BeforeOffsetCommit_NoDoubleReward()

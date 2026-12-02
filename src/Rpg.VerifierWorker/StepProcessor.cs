@@ -40,6 +40,7 @@ public sealed class StepProcessor(StepStore store, VerifierRedis redis, IStepRun
 
     private async Task<JobDecision> ProcessCoreAsync(VerifyStepJob job, bool retried, CancellationToken ct)
     {
+        var jobStarted = Stopwatch.GetTimestamp();
         var step = await store.LoadAsync(job.RunId, job.Epoch, job.StepNo, ct);
         if (step is null)
         {
@@ -74,10 +75,10 @@ public sealed class StepProcessor(StepStore store, VerifierRedis redis, IStepRun
         // Spec kafka-jobs 5.1: a slot starts a job that will run; duplicates and superseded jobs are not counted. Timed from
         // the job's latest write: requeued_at when the sweeper or a redrive wrote it again, else the step's creation.
         metrics.PickupDelay(clock.GetUtcNow() - (step.RequeuedAt ?? step.CreatedAt), retried);
-        return await RunAndCommitAsync(step, ct);
+        return await RunAndCommitAsync(step, jobStarted, ct);
     }
 
-    private async Task<JobDecision> RunAndCommitAsync(StepRow step, CancellationToken ct)
+    private async Task<JobDecision> RunAndCommitAsync(StepRow step, long jobStarted, CancellationToken ct)
     {
         var input = await store.BuildAsync(step, ct);
         if (input is null)
@@ -112,7 +113,10 @@ public sealed class StepProcessor(StepStore store, VerifierRedis redis, IStepRun
         {
             metrics.StepDuration(step.Kind, took);
             metrics.GodotUsage(verdict.Status == ReplayVerdict.Verified ? "verified" : "rejected", run.Usage);
-            return await CommitAsync(step, input, verdict, ct);
+            var decided = await CommitAsync(step, input, verdict, ct);
+            // Spec kafka-jobs 5.1: the processor's time outside Godot (its reads before, the verdict transaction after).
+            metrics.StepOutsideGodot(Stopwatch.GetElapsedTime(jobStarted) - took);
+            return decided;
         }
 
         metrics.GodotUsage("error", run.Usage);

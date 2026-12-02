@@ -46,6 +46,9 @@ public sealed class StepConsumer(StepProcessor processor, StepStore store, Verdi
     // Bumped on every revoke or loss of a partition: a job that started under an older generation never commits, even when
     // the partition has come back to this worker meanwhile (another member may have committed past it in between).
     private readonly Dictionary<TopicPartition, int> _generation = [];
+    // When each free slot was freed (spec kafka-jobs 5.1, rpg.slot_idle): a job start is paired with the oldest. Slots free at
+    // startup are not here, so the first jobs record no idle time.
+    private readonly Queue<long> _freeSince = new();
     private volatile bool _crash;
     private bool _tripped;
     private volatile bool _stopping;
@@ -249,6 +252,11 @@ public sealed class StepConsumer(StepProcessor processor, StepStore store, Verdi
         }
 
         Pause(consumer, tp);
+        if (_freeSince.TryDequeue(out var freedAt))
+        {
+            metrics.SlotIdle(Stopwatch.GetElapsedTime(freedAt));
+        }
+
         var offset = result.Offset.Value;
         _running[tp] = new Running(offset, Stopwatch.StartNew(), _generation.GetValueOrDefault(tp));
         _ = Task.Run(() => SlotAsync(result));
@@ -327,7 +335,7 @@ public sealed class StepConsumer(StepProcessor processor, StepStore store, Verdi
         }
         finally
         {
-            _done.Enqueue(new Completion(result.TopicPartition, result.Offset.Value, settled));
+            _done.Enqueue(new Completion(result.TopicPartition, result.Offset.Value, settled, Stopwatch.GetTimestamp()));
         }
     }
 
@@ -338,75 +346,96 @@ public sealed class StepConsumer(StepProcessor processor, StepStore store, Verdi
     {
         while (_done.TryDequeue(out var done))
         {
-            var generation = -1;
-            if (_running.TryGetValue(done.Partition, out var running) && running.Offset == done.Offset)
+            if (!DrainOne(consumer, done, stopping))
             {
-                _running.Remove(done.Partition);
-                generation = running.Generation;
-            }
-
-            if (!_assigned.Contains(done.Partition) || generation != _generation.GetValueOrDefault(done.Partition))
-            {
-                // F6: the partition moved while the job ran. A late commit could move the group's offset backwards; the new
-                // owner reads the job again and finds it decided.
-                logger.LogInformation("Job at {Partition}@{Offset} finished after its partition moved: no commit",
-                    done.Partition.Partition.Value, done.Offset);
-                // Back here again under a new assignment: it was paused for this job and now reads from the group's
-                // committed offset (the job comes again and is found decided).
-                if (_assigned.Contains(done.Partition) && !stopping)
-                {
-                    if (FreeSlots > 0)
-                    {
-                        Resume(consumer, done.Partition);
-                    }
-                    else
-                    {
-                        _held.Add(done.Partition);
-                    }
-                }
-
                 continue;
             }
 
-            var next = new TopicPartitionOffset(done.Partition, done.Offset + 1);
-            if (!done.Settled)
+            // Spec kafka-jobs 5.1: the loop is done with the job (committed, or set to be read again) and the slot is free.
+            metrics.SlotHandback(Stopwatch.GetElapsedTime(done.EndedAt));
+            _freeSince.Enqueue(Stopwatch.GetTimestamp());
+            while (_freeSince.Count > Math.Max(1, options.Value.Segment.Concurrency))
             {
-                Reread(consumer, done.Partition, done.Offset);
-                continue;
-            }
-
-            try
-            {
-                BeforeCommit?.Invoke(next);
-                consumer.Commit([next]);
-            }
-            catch (Exception ex) when (ex is KafkaException or InvalidOperationException)
-            {
-                // F4: the verdict stands in Postgres; the job is read again and found decided.
-                metrics.CommitFailure();
-                logger.LogWarning("Offset commit at {Partition}@{Offset} failed ({Message}); the job will be read again",
-                    done.Partition.Partition.Value, done.Offset, ex.Message);
-                Reread(consumer, done.Partition, done.Offset);
-                continue;
-            }
-
-            // Commit, then seek, then resume: a message fetched before the pause is neither skipped nor read twice.
-            consumer.Seek(next);
-            _unsought.Remove(done.Partition);
-            if (stopping)
-            {
-                continue;   // stays paused: a stopping worker fetches nothing new
-            }
-
-            if (FreeSlots > 0)
-            {
-                Resume(consumer, done.Partition);
-            }
-            else
-            {
-                _held.Add(done.Partition);
+                _freeSince.Dequeue();
             }
         }
+    }
+
+    /// <summary>One completion: its commit, seek and resume (or its reread). True when it freed a slot.</summary>
+    private bool DrainOne(IConsumer<string, byte[]> consumer, Completion done, bool stopping)
+    {
+        var generation = -1;
+        var freed = false;
+        if (_running.TryGetValue(done.Partition, out var running) && running.Offset == done.Offset)
+        {
+            _running.Remove(done.Partition);
+            generation = running.Generation;
+            freed = true;
+        }
+
+        if (!_assigned.Contains(done.Partition) || generation != _generation.GetValueOrDefault(done.Partition))
+        {
+            // F6: the partition moved while the job ran. A late commit could move the group's offset backwards; the new
+            // owner reads the job again and finds it decided.
+            logger.LogInformation("Job at {Partition}@{Offset} finished after its partition moved: no commit",
+                done.Partition.Partition.Value, done.Offset);
+            // Back here again under a new assignment: it was paused for this job and now reads from the group's
+            // committed offset (the job comes again and is found decided).
+            if (_assigned.Contains(done.Partition) && !stopping)
+            {
+                if (FreeSlots > 0)
+                {
+                    Resume(consumer, done.Partition);
+                }
+                else
+                {
+                    _held.Add(done.Partition);
+                }
+            }
+
+            return freed;
+        }
+
+        var next = new TopicPartitionOffset(done.Partition, done.Offset + 1);
+        if (!done.Settled)
+        {
+            Reread(consumer, done.Partition, done.Offset);
+            return freed;
+        }
+
+        try
+        {
+            BeforeCommit?.Invoke(next);
+            consumer.Commit([next]);
+        }
+        catch (Exception ex) when (ex is KafkaException or InvalidOperationException)
+        {
+            // F4: the verdict stands in Postgres; the job is read again and found decided.
+            metrics.CommitFailure();
+            logger.LogWarning("Offset commit at {Partition}@{Offset} failed ({Message}); the job will be read again",
+                done.Partition.Partition.Value, done.Offset, ex.Message);
+            Reread(consumer, done.Partition, done.Offset);
+            return freed;
+        }
+
+        // Commit, then seek, then resume: a message fetched before the pause is neither skipped nor read twice.
+        consumer.Seek(next);
+        _unsought.Remove(done.Partition);
+        if (stopping)
+        {
+            return freed;   // stays paused: a stopping worker fetches nothing new
+        }
+
+        if (FreeSlots > 0)
+        {
+            Resume(consumer, done.Partition);
+        }
+        else
+        {
+            _held.Add(done.Partition);
+        }
+
+        return freed;
     }
 
     private void Reread(IConsumer<string, byte[]> consumer, TopicPartition tp, long offset)
@@ -577,5 +606,5 @@ public sealed class StepConsumer(StepProcessor processor, StepStore store, Verdi
 
     private sealed record Running(long Offset, Stopwatch Clock, int Generation);
 
-    private sealed record Completion(TopicPartition Partition, long Offset, bool Settled);
+    private sealed record Completion(TopicPartition Partition, long Offset, bool Settled, long EndedAt);
 }

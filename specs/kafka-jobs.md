@@ -340,6 +340,13 @@ New (none carries a run, step, item or player id):
 | `rpg_stale_steps_requeued_total` | counter | API | — | Jobs the sweeper wrote again (F20) |
 | `rpg_kafka_commit_failures_total` | counter | worker | — | Offset commits that failed (F4, F6) |
 | `rpg_retry_hold_seconds` | histogram | worker | `tier` (`5s`, `30s`, `120s`) | Time a retry message actually waited, against its tier's delay |
+| `rpg_step_outside_godot_seconds` | histogram [0.005 ... 5] | worker | — | A job that ran Godot: its time in the processor outside the Godot process (Postgres reads, the verdict transaction). **Added 2026-12-01** (5.4: the per-job gap was only derived) |
+| `rpg_slot_handback_seconds` | histogram [0.005 ... 5] | worker | — | A job ended in its slot to the poll loop done with it: offset committed, sought, the partition resumed or held (or the job set to be read again). Added 2026-12-01 |
+| `rpg_slot_idle_seconds` | histogram [0.005 ... 60] | worker | — | A freed slot to its next job starting; each start is paired with the oldest freed slot, and slots free at startup record nothing. Includes time with no job waiting, so it is read beside the backlog. Added 2026-12-01 |
+
+**Changed 2026-12-01:** `rpg_step_duration_seconds` gets buckets 0.5, 1, 1.5, 2, 2.25, 2.5, 2.75, 3, 3.5, 4, 5, 7.5, 10, 20, 40,
+90 (were 0.5, 1, 2, 5, 10, 20, 40, 90, which put nearly every step between 2 and 5 s; 5.4). A slot's time per job is then
+Godot (`step_duration`) + `step_outside_godot` + `slot_handback` + `slot_idle`, each measured.
 
 Removed: `rpg_verify_queue_depth{queue}`. Its Grafana panels (both dashboards) move to `rpg_verify_consumer_lag` and
 `rpg_verify_dlq_messages`; new panels for rebalances and paused partitions on `run_verification.json`.
@@ -430,13 +437,36 @@ p99 is not reported by the tool (p50 / p95 only).
 | Kafka | C | 900 [826-928] | 26 [23-27] / 97 [60-98] / 115 [108-116] | 27 [25-29] / 76 [62-78] | 47.2 [47.2-48.2] | 76 [76-86] / 719 [133-776] | 5.7 [5.7-5.8] | 587 [516-611] / 613 [536-633] |
 | Kafka | C2 | 846 [810-910] | 21 [20-22] / 68 [63-86] / 110 [109-113] | 22 [21-24] / 64 [63-71] | 51.3 [51.0-52.3] | 72 [68-72] / 119 [108-701] | 1.6 [0.1-1.8] | 491 [476-554] / 535 [524-588] |
 
-Every pass: all steps decided, none retried, none dead-lettered, none left pending; step duration p50 3.5 s on both.
-Two runs lost (one Kafka A, two RabbitMQ B passes) are game outcomes, not transport errors.
+Every pass: all steps decided, none retried, none dead-lettered, none left pending. Two runs lost (one Kafka A, two
+RabbitMQ B passes) are game outcomes, not transport errors.
+
+**Step time and the slot ceiling (checked 2026-12-01).** The worker times only the Godot process of a step
+(`rpg_step_duration_seconds`; not the Postgres reads, the verdict transaction or the broker work around it). Its exact
+mean (the histogram's sum over its count, every step of every pass counted) is **2.25-2.29 s on RabbitMQ and 2.24-2.31 s
+on Kafka**: the same Godot work on both. An earlier draft gave "p50 3.5 s": that figure is an artifact, not a duration.
+The histogram's buckets are 2 s and 5 s, nearly every step falls between them, and interpolation returns the midpoint on
+every pass. With 2 slots the ceiling is 2 x 60 / 2.27 s, about **53 steps/min**. RabbitMQ reaches 98-99 % of it in every
+pass (A-C); Kafka reaches 87-93 % (A-C). C2 does not fit this check: it has 4 slots only until the
+first worker is killed at minute 2 (not restarted), then 2.
+
+**Derived, not measured:** the time a slot spends per job outside the Godot process while a backlog stands, computed as
+2 x 60 / (measured steps/min) - (mean Godot time). It is **0.02-0.04 s on RabbitMQ and 0.19-0.35 s on Kafka** (pass
+medians 0.19 / 0.23 / 0.28 s in A / B / C). The worker has no timer around this gap, so what it is made of is a hypothesis,
+not a finding: the per-job offset commit, seek, resume and next fetch (K3), and a slot left idle while the next waiting
+jobs sit on partitions already paused behind a running job. Nor is it measured how much of the 2.27 s is Godot booting
+and loading content rather than replaying (estimate: most of it; roadmap 8's warm-process note).
+**Since 2026-12-01 the worker times the gap** (5.1: `step_outside_godot`, `slot_handback`, `slot_idle`, and finer
+step buckets), so the next pass measures what is derived here; the RabbitMQ side cannot be re-measured the same way.
 
 **The difference.** Kafka verifies about 7 % fewer steps per minute at saturation (48.8 against 52.3 in A, 47.8 against
-52.2 in B) and the steady run takes about 16 % longer at the median (563 s against 484 s): most likely the slot model's
-cost (a slot waits for the commit, seek, resume and the next fetch between jobs) and the stairs gate waiting on the
-slowest of a floor's steps, which the 64 partitions spread where RabbitMQ's single FIFO queue finishes them together.
+52.2 in B), which is the derived per-job gap above, and the steady run takes about 16 % longer at the median (563 s against
+484 s). Why the run time grows more than the throughput falls is not measured either; a likely part is the stairs gate
+waiting on the slowest of a floor's steps, which the 64 partitions spread where RabbitMQ's single FIFO queue finishes
+them together.
+The verdict times are exact, not bucket estimates: each is a step's `verified_at - created_at` from Postgres, and the
+report takes percentiles over those per-step values (checked 2026-12-01 by recomputing every pass with `percentile_cont`
+in SQL: all 21 passes match to the hundredth). Kafka's p50 is lower than RabbitMQ's in every pass, not only at the median
+(A 24.5-27.2 s against 33.8-37.0 s; B 37.6-40.3 s against 87.5-106.4 s).
 The exact time to verdict is shorter on Kafka at the median (A 27 s against 34 s, B 39 s against 94 s) and its tail is
 not worse (p95: A 66 s against 67 s, B 113 s against 145 s), so the measured cost is throughput, not head-of-line blocking:
 neither the Parallel Consumer pattern nor more slots is called for by these numbers (K3, open question on slots).
