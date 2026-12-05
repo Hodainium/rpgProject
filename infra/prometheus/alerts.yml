@@ -46,8 +46,8 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "A verification job topic is missing"
-          description: "A job topic that existed at startup is gone (deleted by hand). The API never recreates it (spec kafka-jobs F15): its jobs wait in the outbox and verification stops. Recreate it with the configured partitions and retention (rpk topic create, or restart the API, which creates missing topics at startup); the waiting jobs then go out, and the stale-step sweeper rewrites jobs that were in the deleted topic."
+          summary: "A verification job topic or a fact topic is missing"
+          description: "A job topic that existed at startup is gone (deleted by hand). The API never recreates it (spec kafka-jobs F15): its jobs wait in the outbox and verification stops. Recreate it with the configured partitions and retention (rpk topic create, or restart the API, which creates missing topics at startup); the waiting jobs then go out, and the stale-step sweeper rewrites jobs that were in the deleted topic. A fact topic (run.actions, run.facts, run.verified; spec game-analytics F14): after 10 s missing its rows park in the outbox; recreate it with retention.ms=-1, then redrive the outbox (POST /api/v1/admin/outbox/redrive); the history it held is gone, so analytics rebuilds need the backfill (G12). analytics.dlq is only written by the Analytics service: recreate it (30 days retention) and that service parks again."
 
   # Spec player-auth 5: identity.
   - name: identity

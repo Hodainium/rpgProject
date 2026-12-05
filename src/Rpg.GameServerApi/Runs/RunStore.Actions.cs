@@ -3,6 +3,7 @@ using System.Text.Json;
 using Npgsql;
 using NpgsqlTypes;
 using Rpg.Contracts.Battle;
+using Rpg.Contracts.Facts;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
 using Rpg.Economy;
@@ -73,6 +74,7 @@ public sealed partial class RunStore
         var battles = 0;
         var stepKinds = new List<string>();
         var anchorStored = false;
+        var accepted = new List<RunActionAccepted>();   // spec game-analytics G4: one outbox row for the upload's new actions
         var lastCheckpoint = run.Legacy ? 0 : await LastCheckpointAsync(connection, transaction, runId, ct);
         foreach (var action in actions)
         {
@@ -163,6 +165,8 @@ public sealed partial class RunStore
             }
 
             counted.Add((type, "accepted"));
+            accepted.Add(new RunActionAccepted(run.Epoch, action.Seq, action.Action.Floor, action.Action,
+                RunFacts.AsStored(action.PlayedAt), RunFacts.AsStored(now)));
             lastSeq = action.Seq;
             if (type == RunActionTypes.End)
             {
@@ -177,6 +181,13 @@ public sealed partial class RunStore
             await Execute(connection, transaction,
                 "UPDATE runs SET last_seq = $2, status = $3, ended_at = CASE WHEN $4 THEN $5 ELSE ended_at END WHERE run_id = $1",
                 ct, runId, lastSeq, status, ended, now);
+            await RunFacts.ActionsAcceptedAsync(connection, transaction, playerId, runId, run.Epoch, accepted, now, ct);
+            if (ended)
+            {
+                await RunFacts.RunEndedAsync(connection, transaction, runId, now, ct);
+                await RunFacts.RunVerifiedIfCompleteAsync(connection, transaction, runId, now, ct);
+            }
+
             if (anchorStored)
             {
                 // The anchor rule (spec run-verify 2.3): compares seq 1 with the server's own start when it is there.
@@ -318,6 +329,18 @@ public sealed partial class RunStore
                 await InsertStepAsync(connection, transaction, runId, run, previousCheckpoint, request.Seq,
                     request.Status == RunEndStatus.Won ? "end" : "segment", now, ct);
             }
+        }
+
+        // Spec game-analytics G10: the end action like any accepted one; a Lost end (or a legacy win) also ends the run, and a
+        // death whose every action is verified already is a verified run (F20).
+        await RunFacts.ActionsAcceptedAsync(connection, transaction, playerId, runId, run.Epoch,
+            [new RunActionAccepted(run.Epoch, request.Seq, run.CurrentFloor, new RunAction(RunActionTypes.End, run.CurrentFloor),
+                RunFacts.AsStored(now), RunFacts.AsStored(now))],
+            now, ct);
+        if (ended != RunStatus.Verifying)
+        {
+            await RunFacts.RunEndedAsync(connection, transaction, runId, now, ct);
+            await RunFacts.RunVerifiedIfCompleteAsync(connection, transaction, runId, now, ct);
         }
 
         await transaction.CommitAsync(ct);

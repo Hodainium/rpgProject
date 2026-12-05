@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Rpg.Contracts.Battle;
+using Rpg.Contracts.Facts;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
 using Rpg.Economy;
@@ -105,9 +106,23 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
 
         if (abandoned is { } previous)
         {
-            await Execute(connection, transaction,
-                "UPDATE runs SET status = $2, ended_at = $3 WHERE run_id = $1", ct,
+            // Only a run still Active: the select above does not lock the run row, so the verifier may have ended it Rejected
+            // in between (game-analytics review: a rejected run must never become Abandoned, let alone a verified one, I3).
+            await using var abandon = Command(connection, transaction,
+                "UPDATE runs SET status = $2, ended_at = $3 WHERE run_id = $1 AND status = 'Active'",
                 previous, nameof(RunStatus.Abandoned), now);
+            if (await abandon.ExecuteNonQueryAsync(ct) == 0)
+            {
+                // Ended in between. A win now waiting for its verdict still holds the player's one active run: answered as
+                // the select above would have (nothing written); a Rejected or Lost run is simply not abandoned.
+                await using var stillThere = Command(connection, transaction, "SELECT status FROM runs WHERE run_id = $1", previous);
+                if (await stillThere.ExecuteScalarAsync(ct) as string == nameof(RunStatus.Verifying))
+                {
+                    return new StartResult(StartOutcome.PreviousVerifying, previous, 0, now, null);
+                }
+
+                abandoned = null;
+            }
         }
 
         var runId = Guid.CreateVersion7(now);
@@ -132,6 +147,18 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
             VALUES ($1, 0, 0, 0, 1, 'genesis', 'Pending', $2)
             """, ct, runId, now);
         await InsertStepJobAsync(connection, transaction, runId, 0, 0, request.RulesetVersion, now, ct);
+        // Spec game-analytics G10: the previous run's end (its verified fact too, should it be complete), then the start. Both
+        // are keyed by the player, so the relay publishes them in this order.
+        if (abandoned is { } ended)
+        {
+            await RunFacts.RunEndedAsync(connection, transaction, ended, now, ct);
+            await RunFacts.RunVerifiedIfCompleteAsync(connection, transaction, ended, now, ct);
+        }
+
+        var started = (await RunFacts.ReadRunAsync(connection, transaction, runId, ct))!;
+        await RunFacts.RunStartedAsync(connection, transaction, player.Id, runId,
+            new RunStarted(request.RulesetVersion, request.RunStructureId, request.CharacterIds, started.StartedAt), now, ct);
+
         await transaction.CommitAsync(ct);
 
         return new StartResult(abandoned is null ? StartOutcome.Created : StartOutcome.AbandonedPrevious, runId,
@@ -188,6 +215,8 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
 
         await Execute(connection, transaction, "UPDATE runs SET status = $2, ended_at = $3 WHERE run_id = $1", ct,
             runId, nameof(RunStatus.Abandoned), now);
+        await RunFacts.RunEndedAsync(connection, transaction, runId, now, ct);
+        await RunFacts.RunVerifiedIfCompleteAsync(connection, transaction, runId, now, ct);
         await transaction.CommitAsync(ct);
         return new AbandonResult(AbandonOutcome.Abandoned);
     }

@@ -62,7 +62,7 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
     {
         var connection = Services.GetRequiredService<Rpg.GameServerApi.Infrastructure.KafkaConnection>();
         var deadline = DateTime.UtcNow + (limit ?? TimeSpan.FromSeconds(30));
-        while (!connection.IsHealthy)
+        while (!connection.IsHealthy || !connection.FactTopicsReady)   // the fact topics are ensured apart (game-analytics G3)
         {
             Assert.True(DateTime.UtcNow < deadline, "the server's Kafka topics were not ready in time");
             await Task.Delay(100);
@@ -81,9 +81,17 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
         new(await stack.NewDatabaseAsync(), redis ?? stack.RedisConnectionString, stack.KafkaBootstrap, environment,
             settings);
 
+    /// <summary>Services a test adds or replaces (set before the first request or <c>Services</c> read).</summary>
+    public Action<IServiceCollection>? TestServices { get; set; }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment(environment);
+        if (TestServices is { } testServices)
+        {
+            builder.ConfigureTestServices(testServices);
+        }
+
         builder.ConfigureAppConfiguration(config =>
         {
             var values = new Dictionary<string, string?>
@@ -94,6 +102,8 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
                 ["Kafka:TopicPrefix"] = TopicPrefix,
                 ["Kafka:Partitions"] = "4",
                 ["Kafka:RetryPartitions"] = "2",
+                ["Kafka:FactPartitions"] = "2",   // spec game-analytics G3 (12 in a deployment): keeps the test broker small
+                ["Kafka:FactDeadLetterPartitions"] = "1",
                 ["Verify:StaleStepSweeperEnabled"] = "false",   // StaleStepTests drive the sweeper themselves
                 ["Seeds:Secret"] = TestSeedSecret,
                 ["Ruleset:AcceptAny"] = "false",

@@ -126,6 +126,7 @@ builder.Services.AddOpenTelemetry()
         .AddHttpClientInstrumentation()
         .AddMeter("System.Runtime")
         .AddMeter(RpgMetrics.MeterName)
+        .AddMeter(Rpg.Verification.FactMetrics.MeterName)   // spec game-analytics 5.1
         .AddPrometheusExporter())
     .WithTracing(tracing =>
     {

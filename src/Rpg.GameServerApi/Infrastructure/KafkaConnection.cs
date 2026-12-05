@@ -10,17 +10,21 @@ namespace Rpg.GameServerApi.Infrastructure;
 /// ensures the job topics (create if missing, the role RabbitMQ's declares had) and then keeps a metadata check fresh for
 /// readiness: Kafka unreachable for longer than <see cref="StaleAfter"/> reads Unhealthy.
 /// </summary>
-public sealed class KafkaConnection(IOptions<KafkaOptions> options, ILogger<KafkaConnection> logger) : BackgroundService
+public sealed class KafkaConnection(IOptions<KafkaOptions> options, ILogger<KafkaConnection> logger,
+    KafkaProducerHook? producerHook = null) : BackgroundService
 {
     private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(2);
     // Longer than a check interval plus GetMetadata's own 5 s limit, so a slow answer from a working broker never flaps readiness.
     private static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(10);
 
     private readonly Lazy<IProducer<string, byte[]>> _producer = new(() =>
-        new ProducerBuilder<string, byte[]>(VerifyKafka.Producer(options.Value, "rpg-game-server-api"))
+    {
+        var producer = new ProducerBuilder<string, byte[]>(VerifyKafka.Producer(options.Value, "rpg-game-server-api"))
             .SetLogHandler((_, message) => logger.LogDebug("librdkafka {Facility}: {Message}", message.Facility, message.Message))
             .SetErrorHandler((_, error) => logger.LogDebug("Kafka producer: {Reason}", error.Reason))
-            .Build());
+            .Build();
+        return producerHook?.Wrap(producer) ?? producer;   // tests only (game-analytics F12)
+    });
 
     private readonly Lazy<IAdminClient> _admin = new(() =>
         new AdminClientBuilder(VerifyKafka.Admin(options.Value))
@@ -36,6 +40,12 @@ public sealed class KafkaConnection(IOptions<KafkaOptions> options, ILogger<Kafk
     private long _lastSeenTicks;
     private int _stopped;
     private volatile bool _ensured;
+    private volatile bool _factsEnsured;
+    private int _factsEnsuring;
+    private string _factsError = "";
+    // Spec game-analytics F14: when each watched topic was first seen missing, so a fact row parks only for a topic that is
+    // really gone, not for one metadata answer with an error (a leader election).
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _missingSince = new(StringComparer.Ordinal);
     private string _missingLogged = "";
 
     public KafkaOptions Options => options.Value;
@@ -78,11 +88,21 @@ public sealed class KafkaConnection(IOptions<KafkaOptions> options, ILogger<Kafk
     public bool IsHealthy =>
         _ensured && DateTime.UtcNow.Ticks - Interlocked.Read(ref _lastSeenTicks) < StaleAfter.Ticks;
 
-    /// <summary>The actual partition count of each job topic that exists, by unprefixed name (empty until ensured).</summary>
+    /// <summary>The fact topics were ensured once (game-analytics G3). Not part of <see cref="IsHealthy"/>: nothing waits on it.</summary>
+    public bool FactTopicsReady => _factsEnsured;
+
+    /// <summary>The actual partition count of each job and fact topic that exists, by unprefixed name (empty until ensured).</summary>
     public IReadOnlyDictionary<string, int> Partitions { get; private set; } = new Dictionary<string, int>();
 
-    /// <summary>Job topics that existed at startup and are gone now (deleted by hand): never recreated here (spec kafka-jobs F15).</summary>
+    /// <summary>
+    /// Job and fact topics that are not there now: deleted by hand after startup (never recreated here, spec kafka-jobs F15), or
+    /// fact topics the broker refused to create (spec game-analytics G3).
+    /// </summary>
     public IReadOnlyList<string> Missing { get; private set; } = [];
+
+    /// <summary>Whether <paramref name="topic"/> has been missing for at least <paramref name="span"/> (game-analytics F14).</summary>
+    public bool MissingFor(string topic, TimeSpan span) =>
+        _missingSince.TryGetValue(topic, out var since) && DateTime.UtcNow - since >= span;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -93,30 +113,67 @@ public sealed class KafkaConnection(IOptions<KafkaOptions> options, ILogger<Kafk
                 if (!_ensured)
                 {
                     // Startup only creates missing topics (spec kafka-jobs 2, "Startup"). Blocking calls: off the startup thread.
-                    Partitions = await Task.Run(() => VerifyKafka.EnsureTopicsAsync(Admin, options.Value, logger, stoppingToken),
-                        stoppingToken);
+                    await Task.Run(() => VerifyKafka.EnsureTopicsAsync(Admin, options.Value, logger, stoppingToken), stoppingToken);
                     _ensured = true;
                     logger.LogInformation("Kafka at {Servers}: the job topics are ready", options.Value.BootstrapServers);
                 }
-                else
+
+                if (!_factsEnsured && Interlocked.CompareExchange(ref _factsEnsuring, 1, 0) == 0)
                 {
-                    // F15 (user, 2026-11-29): a topic deleted after startup is never recreated here. Its produces fail and the
-                    // relay retries them as transient; an operator recreates the topic, alerted by VerifyTopicMissing.
-                    Partitions = await Task.Run(() => VerifyKafka.PartitionCounts(Admin, options.Value), stoppingToken);
+                    // Spec game-analytics G3: the fact topics, after the job topics and off this loop, so a slow or refusing
+                    // broker never delays the health check (readiness and verification do not wait on them). Tried again on a
+                    // later check until it works once; an error is logged when it changes.
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await VerifyKafka.EnsureFactTopicsAsync(Admin, options.Value, logger, stoppingToken);
+                            _factsEnsured = true;
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            if (ex.Message != _factsError)
+                            {
+                                _factsError = ex.Message;
+                                logger.LogError("The fact topics could not be created ({Message}); fact rows for them park in the outbox",
+                                    ex.Message);
+                            }
+                        }
+                        finally
+                        {
+                            Volatile.Write(ref _factsEnsuring, 0);
+                        }
+                    }, stoppingToken);
                 }
 
-                Missing = [.. VerifyKafka.Topics(options.Value).Select(t => t.Name).Where(name => !Partitions.ContainsKey(name))];
+                // F15 (user, 2026-11-29): a topic deleted after startup is never recreated here. A job's produce fails and the
+                // relay retries it as transient; a fact row parks (game-analytics F14); an operator recreates the topic,
+                // alerted by VerifyTopicMissing.
+                var watched = VerifyKafka.AllTopics(options.Value);
+                Partitions = await Task.Run(() => VerifyKafka.PartitionCounts(Admin, options.Value, watched), stoppingToken);
+                Missing = [.. watched.Select(t => t.Name).Where(name => !Partitions.ContainsKey(name))];
+                foreach (var name in Missing)
+                {
+                    _missingSince.TryAdd(name, DateTime.UtcNow);
+                }
+
+                foreach (var name in _missingSince.Keys.Where(name => !Missing.Contains(name)))
+                {
+                    _missingSince.TryRemove(name, out _);
+                }
+
                 var missing = string.Join(", ", Missing.Select(options.Value.Topic));
                 if (missing != _missingLogged)
                 {
                     if (missing.Length > 0)
                     {
-                        logger.LogError("Kafka job topics missing: {Topics}. Jobs for them wait in the outbox; recreate the topics",
-                            missing);
+                        logger.LogError(
+                            "Kafka topics missing: {Topics}. Step jobs for them wait in the outbox; fact rows for them park and are " +
+                            "redriven once the topic is recreated (POST /api/v1/admin/outbox/redrive)", missing);
                     }
                     else if (_missingLogged.Length > 0)
                     {
-                        logger.LogInformation("Kafka job topics back: {Topics}", _missingLogged);
+                        logger.LogInformation("Kafka topics back: {Topics}", _missingLogged);
                     }
 
                     _missingLogged = missing;
@@ -126,6 +183,9 @@ public sealed class KafkaConnection(IOptions<KafkaOptions> options, ILogger<Kafk
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                // Game-analytics F14: "missing" counts only over checks that reached the broker; an unreachable broker says
+                // nothing about a topic, so fact rows never park on a restart.
+                _missingSince.Clear();
                 logger.LogWarning("Kafka not reachable ({Message}); retrying in {Interval}", ex.Message, CheckInterval);
             }
 

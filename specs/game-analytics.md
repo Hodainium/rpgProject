@@ -448,7 +448,7 @@ consequence (`RunRolledBack`, reason = the `StepMismatchReason` category).
 | F8 | Facts of one run arrive in another order across the topics (a rollback before the actions it voids; `RunEnded` before `RunStarted`) | G6: views are the same in any order | `Projection_is_order_insensitive` (every permutation of a recorded run's facts, property test) |
 | F9 | A tampered log (scenario 5) | The step is rejected (2002), the run rolled back: `RunRolledBack` voids the tail; the verified split never contains it; the replayed tail is counted from the new epoch | `Rolled_back_tail_leaves_verified_aggregates` |
 | F10 | A transaction that fails after writing a fact row (upload refused late, aggregator throws) | The row rolls back with it; no fact is published for a change that did not happen | `Fact_rows_roll_back_with_their_change` |
-| F11 | Fact rows slow the step jobs in the shared relay | G4 keeps it one row per upload (the split into messages happens in the sink, one produce burst per row); the relay already leases per key, so facts (key = player) never wait behind a step job's key or the reverse; measured in 5.3, and if verification pickup delay rises, a second relay loop per destination topic is the fix (not built unless measured) | `tools/load_baseline.sh` rerun (5.3) |
+| F11 | Fact rows slow the step jobs in the shared relay | G4 keeps it one row per upload (the split into messages happens in the sink, one produce burst per row); the relay already leases per key, so facts (key = player) never wait behind a step job's key or the reverse; measured in 5.3, and if verification pickup delay rises, a second relay loop per destination topic is the fix (not built unless measured). **Accepted cost (user, 2026-12-05):** fact rows and step jobs share the relay's breaker (3 failures in a row end the pass), so while a fact partition has no leader (a broker restart, a leader move) each fact row at the head of a pass waits out the delivery timeout (10 s) and three of them hand the rest of the pass, step jobs included, to the next pass: step jobs can wait **up to about 30 s** more for pickup for as long as it lasts. A missing topic does not cost this (F14 parks its rows). **Cheap partial fix, for later (not built):** publish a pass's step-job rows before its fact rows, so verification never queues behind facts | `tools/load_baseline.sh` rerun (5.3: no measurable cost at profile A, section 9) |
 | F12 | The sink fails or the relay dies partway through an actions row (some of its messages published) | The row is not marked published, so it is leased and published again **whole**; the consumer sees the first messages twice and drops them by id (`processed_events`). The row's order holds within the partition (same key, idempotent producer). A permanent failure of one message (it cannot be serialised) parks the whole row in the outbox and alerts, as today; no single action approaches the broker's size limit (a battle is about 2 KB), so the size case of the batch design is gone | `Partial_row_publish_is_republished_and_deduped` |
 | F13 | An unknown fact type (a newer producer) | Skipped, counted `result="ignored"`, offset committed: a consumer reads what it knows; never parked | `Unknown_fact_type_is_ignored` |
 | F14 | A fact topic deleted after startup | The relay's publish fails permanently for that topic, the rows park; `rpg_kafka_partitions{topic}` shows 0 and `VerifyTopicMissing` fires (extended to the fact topics); an operator recreates it and redrives. Rebuild needs the topic's history: F14 on a fact topic loses the replay source, so the backfill (G12) is the recovery | `Missing_fact_topic_parks_rows` |
@@ -628,3 +628,94 @@ Spec sync (`/sync-spec game-analytics`) runs after PR 3, with any deviations rai
 
 - 4j `challenges` counts verified kills from `run.verified` (G22: a battle is an `ActionVerified` of type `battle`); how
   it turns a battle into kills (the battle's facts, which only the replay knows) is decided in the 4j spec.
+
+## 9. As built: PR 1, the Runs side (2026-12-05, `feat/game-analytics-facts`)
+
+**Code.** `src/Rpg.Contracts/Facts/Facts.cs` (topics, headers, types and `FactTypes.TopicOf`, the envelope, the eight v1
+records; the ordering contract in the `FactTopics` docs); `src/Rpg.Contracts/Facts/schemas/<type>.v1.json` (generated with
+`JsonSchemaExporter` from `RpgJson.Options`, LF, committed); `Rpg.Verification`: `FactIds` (UUID v5, 3.2), `RunFacts` (the one
+writer: actions rows, `RunStarted`, `PrefixAdvanced`, `FloorsVerifiedAtAsync`, `RunRolledBack` read from `run_rollbacks`,
+`RunEnded` from the run row, `ActionsVerified`, `RunVerifiedIfCompleteAsync` with `PartyMoves`, the shared action read with the
+derived epoch of 3.2a), `FactMetrics` (meter `Rpg.Facts`, exported by the API and the worker), `OutboxWriter.InsertAsync(...,
+skipIfExists)` (returns whether it inserted); calls in `RunStore` (start, abandon, upload, end) and `RunAggregator.RunAsync`,
+now a wrapper: it locks the run, runs the unchanged aggregation (`RunCoreAsync`) and writes the facts of what changed by
+comparing the run before and after (`WriteFactsAsync`), so every return path is covered; `KafkaOutboxSink.PublishFactsAsync`
+(the split, headers, F14); `VerifyKafka.Topics` creates the fact topics (`Kafka:FactPartitions` 12,
+`Kafka:FactDeadLetterPartitions` 4; the tests use 2 and 1); migration `0016_fact_cutover.sql`; the `VerifyTopicMissing` alert's
+text covers the fact topics (its expression already did).
+
+**Decided at implement time (raised for review):**
+- **An empty abandoned run** (no action uploaded, `verified_seq = last_seq = 0`) is a verified run only once its genesis step
+  is Verified (review finding: the genesis replay could still be rejected, ending the run Rejected after a `RunVerified`, which
+  breaks I3). The worker voids the genesis of a run that ended with no upload (`run_gone`), so such a run normally never gets
+  `RunVerified`; only an abandon during the genesis replay can, when the replay then verifies (the aggregator writes it then,
+  in its no-change branch, which checks only runs with `last_seq = 0`).
+  Its `RunEnded` (Abandoned) is unaffected.
+- **F14** parks a fact row once its topic has been missing for 10 s (`KafkaConnection.MissingFor`, over several 2 s metadata
+  checks; `KafkaOutboxSink.MissingTopicGrace`): a deleted fact topic must not cost the relay a 10 s timeout per row and end
+  its pass for the step jobs (F11), and one metadata answer with an error (a leader election) must not park anything. Only
+  checks that reached the broker count: a failed check clears the record, so a broker restart parks nothing. A row with any
+  message over the broker's size limit parks, whichever of its messages failed first.
+- **The fact topics are ensured apart from the job topics** (`VerifyKafka.FactTopicList`, `EnsureFactTopicsAsync`, by the API
+  only, after the job topics, in a task of its own off the health loop, retried until it works once, its error logged when
+  it changes; `KafkaConnection.FactTopicsReady`, which the tests wait for): a broker that refuses them (a policy against
+  `retention.ms=-1`, a quota) never holds up readiness or the worker, which ensures the job topics alone. `AllTopics` is what
+  the API watches (`Missing`, the partition gauge).
+- **A start abandons the previous run only while it is still Active** (`... AND status = 'Active'`): see "Fix: the start no
+  longer overwrites a run awaiting its verdict" below.
+- **Action times in `RunActionAccepted`** are written as Postgres stores them (UTC, microseconds: `RunFacts.AsStored`), so they
+  equal what `ActionVerified` and the backfill read back.
+- **`OccurredAt` / `occurred-at`** is the time of the change as the request or verdict took it, before its transaction (not
+  the commit time 3.1 named): the end-to-end metric includes the transaction's own run time, lock waits included.
+- **Start order:** a start that abandons the previous run writes that run's `RunEnded` before the new `RunStarted` (one key,
+  so they are published in that order).
+- **`FloorVerified`** is written for the floors whose `verified_at` is the pass's own time; `RunRolledBack` comes from the
+  `run_rollbacks` row of the new epoch; the epoch of `PrefixAdvanced` is the epoch the pass started in.
+- **The fact counters** count inserts inside the writer's transaction: a transaction that then fails to commit still counted,
+  so `rpg_facts_written_total` and `rpg_facts_skipped_total` are an upper bound (documented on `FactMetrics`).
+- The JSON Schemas follow `RpgJson`'s web defaults, so an integer field reads `"type": ["string", "integer"]` (numbers in
+  strings are accepted on read). Redpanda's registry (v26.2.7) accepts them and enforces BACKWARD (a new required field is
+  refused: tested).
+
+**Fix: the start no longer overwrites a run awaiting its verdict; the race now gets the existing 1101 answer** (accepted
+by the user 2026-12-05). The start reads the player's Active-or-Verifying run without locking it, then abandons it. Between
+the two, `EndAsync` (a win: Verifying) or the verifier (Rejected) can end that run. Before this fix the abandon overwrote the
+ended run as Abandoned and the start went on: **a won run awaiting its verdict was silently thrown away**, and a rejected run
+was relabelled Abandoned (with this slice, also reported as a verified run: I3). The abandon now changes the run only while
+it is still Active (`... AND status = 'Active'`):
+- **Ended as a win (Verifying):** the start answers as it already does when it sees a Verifying run: 409, `errorCode` 1101
+  (`RunNotActive`), "A run is being verified". No new code or response shape; the client shows it as its usual start-refusal
+  dialog (`GameMain._start_server_run`). The win is kept.
+- **Ended Rejected or Lost:** the run is left as it is and the start goes on (a new run, as before).
+Evidence and regression test: `RunFactTests.AStartRacingThePreviousRunsEnd_NeverOverwritesIt` (API; both outcomes) holds the
+previous run's end in an open transaction, waits until the start's abandon waits on the row lock (`pg_stat_activity`), then
+commits. With the guard removed it fails both ways (the win overwritten, the rejected run relabelled).
+
+**Tests.** `tests/Rpg.Contracts.Tests/FactContractTests.cs` (goldens `golden/fact-*.v1.json` incl. a battle action, round
+trips, every type covered, names pinned, `FactIds` against Python's `uuid.uuid5` vectors incl. a non-ASCII name, the generated
+schema equals the committed one, every committed golden still deserializes); `tests/Rpg.GameServerApi.Tests/RunFactTests.cs`
+(upload rows, retry and overlap, F10, start / abandon / end, the sink's split, headers and whole-row republish with the same ids,
+F12 itself (`AnActionsRow_ThatFailsOnTheSeventhOfTwenty_IsRepublishedWhole_WithTheSameIds`: the 7th of 20 deliveries times out
+through `KafkaProducerHook`, an optional wrapper of the API's producer that only tests register, and the row is republished
+whole), unreadable rows park, F14, the start race, the topics, the schema-registry check); `tests/Rpg.VerifierWorker.Tests/RunFactTests.cs` (the verified stream, a rollback in the same
+pass, a won run with `PartyMoves` incl. One More and interrupt entries, voided battles left out, G19 Lost then Rejected, a Lost
+run verified once, never for legacy / Rejected / unfinished runs, the empty-abandon window both ways, and the G14 invariants
+over six random verdict orders). Five existing tests were narrowed to the step jobs they are about (the start now also writes
+`RunStarted`), and the migration test lists `fact_cutover`.
+
+**5.3 measured (2026-12-05, F11):** `DEV_STACK_DB=rpg_load_facts tools/load_baseline.sh --profile A --runs 4 --parallel 2
+--repeat 3 --transport kafka`, the same workload and machine as kafka-jobs 5.4, with every fact written and published:
+
+| Pass | Steps | Pickup p50 / p95 | Verdict p50 / p95 | Steps/min | Step mean | Run wall p50 |
+|---|---|---|---|---|---|---|
+| 1 | 921 | 26.5 / 99.1 s | 28.0 / 76.7 s | 46.6 | 2.32 s | 603 s |
+| 2 | 872 | 23.2 / 73.3 s | 25.7 / 66.5 s | 45.9 | 2.34 s | 568 s |
+| 3 | 856 | 25.3 / 80.5 s | 27.3 / 65.9 s | 45.5 | 2.32 s | 572 s |
+| 5.4 Kafka A (no facts) | | 25 s (p50) | 27 / 66 s | 48.8 | 2.24-2.31 s | 563 s |
+
+Every step decided, none retried, none dead-lettered. Steps/min is 5-7 % under 5.4, but the Godot step mean is higher in
+these passes too: against its own ceiling (2 slots x 60 / step mean, about 51.5/min) the worker reaches 88-90 %, inside 5.4's
+Kafka range (87-93 %). Pickup and verdict times match 5.4. So the fact rows cost no measurable verification throughput at this
+load, and F11's separate fact loop is not needed now (the shared breaker stays open for a broker failure, review round 2).
+
+**Not yet:** the digest test of 6.1 (G15) goes with PR 2, which reads the digest.

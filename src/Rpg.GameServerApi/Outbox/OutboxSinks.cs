@@ -1,6 +1,9 @@
-﻿using System.Text;
+﻿using System.Globalization;
+using System.Text;
+using System.Text.Json;
 using Confluent.Kafka;
 using Rpg.Contracts.Battle;
+using Rpg.Contracts.Facts;
 using Rpg.GameServerApi.Infrastructure;
 using Rpg.Verification;
 
@@ -27,8 +30,20 @@ public sealed class KafkaOutboxSink(KafkaConnection kafka) : IOutboxSink
 {
     public string Destination => OutboxDestination.Kafka;
 
+    /// <summary>How long a fact topic must be missing before its rows park (F14): longer than a few metadata checks (2 s each).</summary>
+    public static readonly TimeSpan MissingTopicGrace = TimeSpan.FromSeconds(10);
+
+    private static readonly HashSet<string> FactTopicNames =
+        [FactTopics.RunActions, FactTopics.RunFacts, FactTopics.RunVerified];
+
     public async Task PublishAsync(OutboxRow row, CancellationToken ct)
     {
+        if (FactTopicNames.Contains(row.Topic))
+        {
+            await PublishFactsAsync(row, ct);
+            return;
+        }
+
         if (row.Topic != VerifyTopics.Steps)
         {
             throw new OutboxPermanentException($"unknown topic '{row.Topic}'");
@@ -50,5 +65,92 @@ public sealed class KafkaOutboxSink(KafkaConnection kafka) : IOutboxSink
         {
             throw new OutboxPermanentException($"the job is too large for the broker ({ex.Error.Reason})");   // F16
         }
+    }
+
+    /// <summary>
+    /// Spec game-analytics 3.3: a fact row's payload is one envelope, or (<c>RunActionAccepted</c>, <c>ActionVerified</c>) a JSON
+    /// array of them, one Kafka message each (G4). Every message is keyed by the row's key (the player id) and carries its own
+    /// envelope's id. The row counts as published only when every delivery report is in; a failure partway throws and the relay
+    /// republishes the whole row with the same ids (F12: consumers dedupe by id).
+    /// </summary>
+    private async Task PublishFactsAsync(OutboxRow row, CancellationToken ct)
+    {
+        List<Message<string, byte[]>> messages;
+        try
+        {
+            using var document = JsonDocument.Parse(row.PayloadJson);
+            var root = document.RootElement;
+            messages = root.ValueKind == JsonValueKind.Array
+                ? [.. root.EnumerateArray().Select(e => FactMessage(row, e))]
+                : [FactMessage(row, root)];
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+        {
+            throw new OutboxPermanentException($"the payload is not a fact envelope: {ex.Message}");
+        }
+
+        if (messages.Count == 0)
+        {
+            return;   // nothing to say (never written: an empty upload writes no row)
+        }
+
+        // Spec game-analytics F14: a fact topic that is gone parks its rows (redriven once it is recreated). A transient failure
+        // would wait out message.timeout.ms per row and, three in a row, end the relay pass for the step jobs behind them too
+        // (the shared kafka destination). Gone means missing over several checks: one metadata answer with an error (a leader
+        // election) parks nothing; until then the produce fails as transient.
+        if (kafka.MissingFor(row.Topic, MissingTopicGrace))
+        {
+            throw new OutboxPermanentException($"the fact topic '{row.Topic}' is missing");
+        }
+
+        var topic = kafka.Options.Topic(row.Topic);
+        // Produced together, awaited together: the idempotent producer keeps their order in the partition.
+        var all = Task.WhenAll(messages.Select(m => kafka.Producer.ProduceAsync(topic, m, ct)));
+        try
+        {
+            await all;
+        }
+        catch (Exception) when (all.Exception?.InnerExceptions.OfType<ProduceException<string, byte[]>>()
+                                    .FirstOrDefault(e => e.Error.Code is ErrorCode.MsgSizeTooLarge) is { } tooLarge)
+        {
+            // Any one message too large parks the row, whichever failure came first (it would never go through).
+            throw new OutboxPermanentException($"a fact is too large for the broker ({tooLarge.Error.Reason})");
+        }
+
+        FactMetrics.MessagesPublished(row.Type, messages.Count);
+    }
+
+    private static Message<string, byte[]> FactMessage(OutboxRow row, JsonElement envelope)
+    {
+        if (envelope.ValueKind != JsonValueKind.Object)
+        {
+            throw new FormatException("an envelope is not an object");
+        }
+
+        var eventId = envelope.GetProperty("eventId").GetGuid();
+        var type = envelope.GetProperty("type").GetString() ?? throw new FormatException("no type");
+        var version = envelope.GetProperty("schemaVersion").GetInt32();
+        var occurredAt = envelope.GetProperty("occurredAt").GetDateTimeOffset();
+        var headers = new Headers
+        {
+            { FactTopics.MessageIdHeader, Encoding.UTF8.GetBytes(eventId.ToString("D")) },
+            { FactTopics.TypeHeader, Encoding.UTF8.GetBytes(type) },
+            { FactTopics.SchemaVersionHeader, Encoding.UTF8.GetBytes(version.ToString(CultureInfo.InvariantCulture)) },
+            {
+                FactTopics.OccurredAtHeader,
+                Encoding.UTF8.GetBytes(occurredAt.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture))
+            },
+        };
+        if (row.TraceParent is { } trace)
+        {
+            headers.Add(FactTopics.TraceParentHeader, Encoding.UTF8.GetBytes(trace));
+        }
+
+        return new Message<string, byte[]>
+        {
+            Key = row.Key,
+            Value = Encoding.UTF8.GetBytes(envelope.GetRawText()),
+            Headers = headers,
+        };
     }
 }

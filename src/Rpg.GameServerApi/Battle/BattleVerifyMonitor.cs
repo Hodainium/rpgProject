@@ -57,7 +57,7 @@ public sealed class BattleVerifyMonitor(RunStore store, KafkaConnection kafka, R
 
             var options = kafka.Options;
             var partitions = kafka.Partitions;
-            foreach (var topic in Rpg.Verification.VerifyKafka.Topics(options))
+            foreach (var topic in Rpg.Verification.VerifyKafka.AllTopics(options))   // game-analytics: the fact topics too
             {
                 metrics.SetKafkaPartitions(topic.Name, partitions.GetValueOrDefault(topic.Name));   // 0: the topic is missing (F15)
             }

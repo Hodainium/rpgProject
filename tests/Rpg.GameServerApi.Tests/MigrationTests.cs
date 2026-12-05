@@ -22,7 +22,7 @@ public class MigrationTests(StackFixture stack)
 
         Assert.Equal(MigrationRunner.Scripts.Select(s => s.Name), await AppliedAsync(dataSource));
         Assert.Equal(["account_requests", "battle_sessions", "battle_sessions_voided", "card_holdings", "card_ledger", "card_rates",
-                "cards", "catalog_versions", "completion_marks", "outbox", "pack_inventory", "pack_ledger", "pack_openings", "pack_pity",
+                "cards", "catalog_versions", "completion_marks", "fact_cutover", "outbox", "pack_inventory", "pack_ledger", "pack_openings", "pack_pity",
                 "pack_types", "players",
                 "reward_cycle_resets", "reward_rules", "run_actions", "run_actions_voided", "run_floors", "run_rollbacks", "run_steps", "runs",
                 "schema_migrations", "wallet_ledger", "wallets"],
