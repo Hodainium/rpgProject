@@ -577,7 +577,8 @@ tools/load_baseline.sh, tools/load_report.py     new (first commit, on RabbitMQ)
 
 ## 7. Open questions
 
-- Whether Redpanda Console joins the compose file (under the `observability` profile) or stays out.
+- ~~Whether Redpanda Console joins the compose file~~ Decided 2026-12-05 (user) in spec `game-analytics` G21: it joins, under
+  the `observability` profile, on 127.0.0.1:8088.
 - F20's minimum age (10 min) and backoff: to confirm against the baseline's retry and backlog timings.
 - Whether to lower `max.poll.interval.ms` to about 60 s (the loop polls constantly, so a stuck loop would be caught
   sooner); to check against static membership's behaviour on the pinned client first.
