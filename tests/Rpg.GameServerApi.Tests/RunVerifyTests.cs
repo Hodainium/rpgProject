@@ -444,7 +444,7 @@ public class RunVerifyTests(StackFixture stack)
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
         var client = await ClientAsync(factory, "alice");
         await client.StartFencedRunAsync(Start, Ct);
-        var player = Rpg.GameServerApi.Auth.DevTokenIssuer.IdOf("alice");
+        var player = TestTokens.IdOf("alice");
         await ExecuteAsync(factory, $"INSERT INTO wallets (player_id, gems, account_version) VALUES ('{player}', 10, 1)");
         foreach (var (key, status, delta) in new[] { ("k1", "released", 10), ("k2", "pending", 5), ("k3", "voided", 7) })
         {

@@ -100,7 +100,7 @@ func test_the_first_sign_in_starts_a_session_and_a_token_refresh_keeps_it() -> v
 	link.session_changed.connect(func() -> void: heard.append(link.account_session))
 	var packs: Dictionary = await link.get_packs()
 	check(packs["ok"], "answered after one fresh token")
-	eq(bridge.count("GetDevToken"), 2, "the 401 fetched a second token")
+	eq(bridge.count("Refresh"), 2, "the 401 refreshed the token once")
 	eq(bridge.count("StartAccountSession"), 1, "but kept the session: a refreshed token is the same login")
 	eq([link.account_session, link.card_account().account_version], [1, 5], "the session and the snapshot's account version")
 	eq(heard, [1], "session_changed told the screens")

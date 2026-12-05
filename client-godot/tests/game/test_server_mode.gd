@@ -9,8 +9,9 @@ const RUN_ID: String = "019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a3b"
 
 
 ## Stands in for the C# ServerBridge: same methods, same Completed signal, answers from a queue (the last one repeats).
-## Methods without answers (or at an answer "default"): a dev token, uploads acknowledged up to their last seq, the
-## heartbeat's 204, an end answered Won. `offline`: every call gets no answer (status 0).
+## Methods without answers (or at an answer "default"): a stored sign-in for "tester" that refreshes (spec player-auth),
+## uploads acknowledged up to their last seq, the heartbeat's 204, an end answered Won. `offline`: every call gets no answer
+## (status 0).
 class FakeBridge:
 	extends RefCounted
 	signal Completed(request_id: int, ok: bool, json: String)
@@ -29,8 +30,37 @@ class FakeBridge:
 	func SetCompression(enabled: bool) -> void:
 		compression = enabled
 
-	func GetDevToken(json: String) -> int:
-		return _answer("GetDevToken", [json])
+	# Spec player-auth: the sign-in calls. OpenTokenStore and CancelSignIn answer nothing (recorded only).
+	func GetAuthConfig() -> int:
+		return _answer("GetAuthConfig", [])
+
+	func OpenTokenStore(json: String) -> void:
+		calls.append(["OpenTokenStore", json])
+
+	func LoadStoredAccount() -> int:
+		return _answer("LoadStoredAccount", [])
+
+	func Refresh() -> int:
+		return _answer("Refresh", [])
+
+	func SignInTestAccount(json: String) -> int:
+		return _answer("SignInTestAccount", [json])
+
+	func BeginSignIn() -> int:
+		return _answer("BeginSignIn", [])
+
+	func CompleteSignIn(json: String) -> int:
+		return _answer("CompleteSignIn", [json])
+
+	func CancelSignIn() -> void:
+		calls.append(["CancelSignIn"])
+
+	func SignOut() -> int:
+		return _answer("SignOut", [])
+
+	## Sign-in attempts of any kind (reading the token store, the config fetch, a refresh, a test account), for tests that count tries.
+	func sign_ins() -> int:
+		return count("LoadStoredAccount") + count("GetAuthConfig") + count("Refresh") + count("SignInTestAccount")
 
 	func SendActions(run_id: String, json: String) -> int:
 		return _answer("SendActions", [run_id, json])
@@ -128,15 +158,26 @@ class FakeBridge:
 			answer = queue.pop_front() if queue.size() > 1 else queue[0]
 		if answer is String:
 			answer = _default(method, args)
-		if offline:
+		if offline and method != "LoadStoredAccount":   # the token file is local: no network needed
 			answer = [false, {"status": 0, "errorCode": null, "title": "HttpRequestException", "detail": "offline"}]
 		Completed.emit.call_deferred(_next, answer[0], JSON.stringify(answer[1]))
 		return _next
 
 	static func _default(method: String, args: Array) -> Array:
 		match method:
-			"GetDevToken":
-				return [true, {"accessToken": "fake-token", "expiresAt": "2026-10-28T00:00:00+00:00", "playerId": "p"}]
+			"GetAuthConfig":
+				return [true, {"issuer": "http://127.0.0.1:8080/realms/rpg-test", "clientId": "rpg-game",
+					"scopes": ["openid", "offline_access"]}]
+			"LoadStoredAccount":
+				return [true, {"subject": "p", "username": "tester"}]
+			"Refresh", "CompleteSignIn":
+				return [true, {"expiresInSeconds": 300, "subject": "p", "username": "tester"}]
+			"SignInTestAccount":
+				return [true, {"expiresInSeconds": 300, "subject": "p", "username": JSON.parse_string(args[0])["name"]}]
+			"BeginSignIn":
+				return [true, {"authorizeUrl": "http://127.0.0.1:1/realms/rpg-test/auth"}]
+			"SignOut":
+				return [true, true]
 			"SendActions":
 				var batch: Dictionary = JSON.parse_string(args[1])
 				return [true, {"lastSeq": int(batch["actions"][-1]["seq"])}]
@@ -454,7 +495,7 @@ func test_server_link_connection() -> void:
 	check(not link.connected(), "not connected before any request")
 	await link.heartbeat()
 	check(link.connected(), "connected after an answer")
-	eq(link.player_id, "p", "with the player id from the dev token")
+	eq(link.player_id, "p", "with the player id from the token (its sub)")
 	bridge.offline = true
 	await link.heartbeat()
 	check(not link.connected(), "not connected when the server doesn't answer")

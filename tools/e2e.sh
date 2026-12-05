@@ -4,16 +4,20 @@
 #   tools/e2e.sh [scenario ...] [--keep] [-j N]      (default: every client-godot/tests/e2e/*.txt, N = 4)
 #   tools/e2e.sh --check                             (no Docker: lists and validates the scenarios, finds the tools)
 # Per scenario: a fresh Postgres database e2e_<stamp>_<scenario>, Redis index 1-15, a server on its own port
-# (Development, so dev tokens; test seed and token secrets; only the live ruleset version
+# (Development; the test seed secret; players are accounts of the local Keycloak's test realm rpg-test, spec player-auth A6;
+# only the live ruleset version
 # accepted; plus the scenario's "#! env K=V" lines) and a Kafka topic prefix and consumer groups of its own
 # (e2e_<stamp>_<scenario>., 4 partitions: spec kafka-jobs 6, so parallel scenarios never consume each other's verify jobs),
-# then dev_run.tscn --server --player e2e-<scenario> --control <folder>, then the scenario's .sql (every line returns t),
-# .metrics (every line is a regex the final server /metrics scrape matches) and .worker-metrics (the same for the verifier
+# then dev_run.tscn --server --player e2e-<scenario> --roles economy-admin,ops-admin --control <folder> (the test account is
+# created in rpg-test on first use, with the admin roles a scenario's `server reward` needs), then the scenario's .sql (every line returns t),
+# .metrics (every line is a regex the final server /metrics scrape matches; "! <regex>": nothing may match) and .worker-metrics (the same for the verifier
 # worker's /metrics). Fault steps (`e2e <action>` in a script) reach the control loop here: server-stop, server-start,
 # redis-flush, worker-start, worker-stop (a kill), tamper-battle (spec battle-verify 6), tamper-genesis (spec run-verify 4 F23), tamper-conditions (spec run-verify 4 F15), tamper-wave (spec floor-rooms 5), tamper-snapshot-ids (spec hash-id-lists H11), kafka-stop and
 # kafka-start (spec kafka-jobs F3, acceptance scenario 3: the shared Redpanda container is stopped, and started again;
 # start returns once the scenario's outbox has drained into it; run such a scenario alone, other scenarios share the
-# broker). A "#! worker" line starts the
+# broker), keycloak-stop and keycloak-start (spec player-auth 6.4: the shared Keycloak container is stopped while the
+# players' tokens are valid, and started again; start returns once it is healthy; run such a scenario alone too). A
+# "#! worker" line starts the
 # verifier worker (the real headless Godot per job, on the fixtures content) with the server; without it a scenario
 # starts the worker itself with `e2e worker-start`. A "#! content real" line runs the game and the worker on the real
 # res://content/ instead of the fixtures (the worker may load the content folders at any time).
@@ -25,7 +29,7 @@ godot=${GODOT:-/h/Godot/Godot_v4.7.2-stable_mono_win64_console.exe}
 scenarios_dir="$root/client-godot/tests/e2e"
 compose=(docker compose -f "$root/infra/docker-compose.yml")
 seed_secret="e2e-floor-seed-secret-0123456789abcdef"
-signing_key="e2e-jwt-signing-key-0123456789abcdef"
+authority="http://127.0.0.1:8080/realms/rpg-test"
 jobs=4; keep=0; check=0; picked=()
 while [[ $# -gt 0 ]]; do
 	case $1 in
@@ -67,9 +71,9 @@ validate() {  # <scenario>
 }
 for name in "${picked[@]}"; do validate "$name"; done
 if (( ! check )) && (( ${#picked[@]} > 1 )); then
-	for name in "${picked[@]}"; do  # a scenario that stops the shared broker (`e2e kafka-stop`) runs alone
-		grep -qE '^e2e kafka-stop' "$scenarios_dir/$name.txt" 2>/dev/null \
-			&& { echo "e2e.sh: $name stops the shared Redpanda: run it alone"; problems=$((problems + 1)); }
+	for name in "${picked[@]}"; do  # a scenario that stops a shared container (`e2e kafka-stop`, `keycloak-stop`) runs alone
+		grep -qE '^e2e (kafka|keycloak)-stop' "$scenarios_dir/$name.txt" 2>/dev/null \
+			&& { echo "e2e.sh: $name stops a shared container (Redpanda or Keycloak): run it alone"; problems=$((problems + 1)); }
 	done
 fi
 for tool in "$godot" dotnet docker curl; do
@@ -84,7 +88,7 @@ fi
 
 # --- Infra and shared builds -----------------------------------------------------------------------------------------
 [[ -f $root/infra/.env ]] || { echo "e2e.sh: infra/.env missing (copy infra/.env.example)"; exit 1; }
-set -a; source <(tr -d '\r' < "$root/infra/.env"); set +a
+{ _xtrace=$-; set +x; } 2> /dev/null; set -a; source <(tr -d '\r' < "$root/infra/.env"); set +a; [[ $_xtrace == *x* ]] && set -x   # never traced: infra/.env holds secrets
 for service in postgres redis redpanda; do
 	case $service in
 		postgres) probe=(pg_isready -U "$POSTGRES_USER") ;;
@@ -94,6 +98,9 @@ for service in postgres redis redpanda; do
 	"${compose[@]}" exec -T "$service" "${probe[@]}" > /dev/null 2>&1 \
 		|| { echo "e2e.sh: $service is not running: cd infra && docker compose up -d"; exit 1; }
 done
+# Spec player-auth: every scenario signs in through Keycloak's test realm (tools/dev_stack.sh starts it).
+[[ $(docker inspect -f '{{.State.Health.Status}}' rpg-keycloak-1 2> /dev/null | tr -d '\r') == healthy ]] \
+	|| { echo "e2e.sh: keycloak is not running or not healthy yet: tools/dev_stack.sh (or cd infra && docker compose up -d keycloak)"; exit 1; }
 # stdin from /dev/null: `docker compose exec` reads stdin and would swallow the rest of a file being read in a loop.
 psql() { "${compose[@]}" exec -T postgres psql -U "$POSTGRES_USER" -v ON_ERROR_STOP=1 -tA "$@" < /dev/null; }
 redis() { "${compose[@]}" exec -T redis redis-cli "$@" < /dev/null; }
@@ -119,6 +126,14 @@ echo "e2e.sh: ruleset $ruleset"
 # --- Processes -------------------------------------------------------------------------------------------------------
 win() { cygpath -m "$1" 2> /dev/null || echo "$1"; }  # env values are not path-converted by Git Bash
 rpk() { "${compose[@]}" exec -T redpanda rpk "$@" < /dev/null; }   # the one place that names the broker's tool (spec kafka-jobs K1)
+keycloak_healthy() {  # <seconds>: waits until the shared Keycloak's healthcheck says healthy
+	local until=$((SECONDS + $1))
+	while (( SECONDS < until )); do
+		[[ $(docker inspect -f '{{.State.Health.Status}}' rpg-keycloak-1 2> /dev/null | tr -d '\r') == healthy ]] && return 0
+		sleep 1
+	done
+	return 1
+}
 broker_ready() { rpk cluster health 2> /dev/null | grep -qE 'Healthy:.+true'; }   # the exit code alone is no health check
 
 kill_tree() {  # <bash pid>: the whole Windows process tree when there is one
@@ -144,8 +159,8 @@ run_scenario() {  # <name> <index 1-15>
 		"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$db;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"
 		"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false,defaultDatabase=$index"
 		Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2
-		"Seeds__Secret=$seed_secret" "Auth__SigningKey=$signing_key" Ruleset__AcceptAny=false
-		"Ruleset__Accepted__0=$ruleset" "Auth__DevAdmins__0=e2e-$name"
+		"Seeds__Secret=$seed_secret" "Auth__Authority=$authority" Auth__RequireHttpsMetadata=false Ruleset__AcceptAny=false
+		"Ruleset__Accepted__0=$ruleset"
 		"Cards__Enabled=${CARDS_ENABLED:-false}")   # spec card-collection: existing scenarios run on fixture content with no catalog
 	# Spec economy-rewards: what a boss pays is a server-owned rule. Every scenario starts with the fixtures' three bosses at
 	# 10 gems (the old flat amount); a scenario changes them through the admin path (the console's `server reward boss <boss> <amounts>`).
@@ -278,6 +293,11 @@ run_scenario() {  # <name> <index 1-15>
 							if [[ $answer == ok && ! $dead =~ ^[0-9]+$ ]]; then answer="could not count the dead-lettered rows"
 							elif [[ $answer == ok && $dead != 0 ]]; then answer="$dead outbox rows were dead-lettered"; fi
 						fi ;;
+					keycloak-stop)  # spec player-auth 6.4: identity down; signed-in players keep playing on their valid tokens
+						touch "$dir/keycloak-stopped"; docker stop rpg-keycloak-1 > /dev/null 2>&1 || answer="keycloak did not stop" ;;
+					keycloak-start)
+						docker start rpg-keycloak-1 > /dev/null 2>&1 || answer="keycloak did not start"
+						keycloak_healthy 120 || answer="keycloak did not become healthy" ;;
 					tamper-battle)  # the first battle's claimed final hash is replaced, as a cheating client would
 						[[ $(psql -d "$db" -c "UPDATE battle_sessions SET action_log = jsonb_set(action_log, '{claimedFinalHash}', to_jsonb(repeat('0', 64))) WHERE run_seq = (SELECT min(run_seq) FROM battle_sessions) RETURNING 1" 2>&1 | head -1 | tr -d '\r') == 1 ]] \
 							|| answer="no battle to tamper with" ;;
@@ -321,7 +341,7 @@ run_scenario() {  # <name> <index 1-15>
 			"$root/tools/watch.sh" --name "e2e-$name" --timeout 600 --log "$dir/godot.log" -- \
 				"$godot" --headless --path "$root/client-godot" --quit-after 2000000000 res://game/tools/dev_run.tscn -- \
 				--script "$scenarios_dir/$name.txt" --out "$dir/state.json" ${content_root:+--content-root "$content_root"} \
-				--server "http://127.0.0.1:$port" --player "e2e-$name" --control "$control"
+				--server "http://127.0.0.1:$port" --player "e2e-$name" --roles economy-admin,ops-admin --control "$control"
 			code=$?
 			local failures=()
 			(( code == 0 )) || failures+=("dev_run exit $code: $(grep -A3 'failed' "$dir/godot.log" | tail -4 | tr '\n' ' ')")
@@ -339,7 +359,11 @@ run_scenario() {  # <name> <index 1-15>
 				curl -s -m 5 "http://127.0.0.1:$port/metrics" > "$dir/metrics.txt" 2>&1
 				while IFS= read -r line || [[ -n $line ]]; do
 					line=${line%$'\r'}; [[ -z $line ]] && continue
-					grep -qE "$line" "$dir/metrics.txt" || failures+=("metrics: no match for $line")
+					if [[ $line == '! '* ]]; then  # "! <regex>": nothing may match (spec player-auth 6.4: no 401 was counted)
+						grep -qE "${line:2}" "$dir/metrics.txt" && failures+=("metrics: unexpected match for ${line:2}")
+					else
+						grep -qE "$line" "$dir/metrics.txt" || failures+=("metrics: no match for $line")
+					fi
 				done < "$scenarios_dir/$name.metrics"
 			fi
 			if [[ -f $scenarios_dir/$name.worker-metrics ]]; then
@@ -361,6 +385,10 @@ run_scenario() {  # <name> <index 1-15>
 			until (( ping >= 60 )) || broker_ready; do
 				ping=$((ping + 1)); sleep 1
 			done
+		fi
+		if [[ -f $dir/keycloak-stopped ]]; then  # never leave the shared Keycloak down
+			docker start rpg-keycloak-1 > /dev/null 2>&1
+			keycloak_healthy 120
 		fi
 		if (( ! keep )); then psql -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1; fi
 		redis -n "$index" FLUSHDB > /dev/null 2>&1

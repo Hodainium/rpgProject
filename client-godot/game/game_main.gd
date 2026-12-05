@@ -22,6 +22,9 @@ signal content_changed(content: ContentIndex)
 signal sandbox_closed
 ## Spec playtest-fixes B10: server mode switched on (a new link) or off (null).
 signal server_changed(link: ServerLink)
+## Spec player-auth 2.1: the linked server needs the player to sign in (the sign-in screen listens); `reason` as
+## ServerLink.sign_in_needed gives it ("", "expired", "signed_out").
+signal sign_in_needed(reason: String)
 ## Spec class-pick 2.5: the server refused a run start (`error` as ServerLink returns it; 1409 = a class the account lacks).
 signal run_start_refused(error: Dictionary)
 
@@ -66,6 +69,9 @@ var run: RunController
 ## Spec server-authority 3.7: the link to the server (server mode), or null (local mode: no server url in the Settings,
 ## or headless). use_server() sets it.
 var server: ServerLink
+## The save folder (ServerLink.player) of the last server link this session, after Go offline: a signed-in account's
+## username, which no setting holds.
+var last_server_player: String = ""
 var mode: String = "menu"
 ## The current battle's recorder (the party's input), for the dev console's battle commands.
 var recorder: ActionRecorder
@@ -167,30 +173,32 @@ func use_server(link: ServerLink) -> void:
 	var changed := server != link
 	server = link
 	if old != null and old != link:
+		last_server_player = old.player   # review fix 2026-12-05: whose server-mode save local mode's Continue offers
 		old.retire()  # review fix: after the switch, so whatever its give-up wakes sees the new link; kept, never freed early
 	if server != null and server.get_parent() == null:
 		add_child(server)
 	if changed and server != null:
 		server.connection_changed.connect(_on_server_connection.bind(server))
 		server.notice.connect(_on_server_notice.bind(server))
+		server.sign_in_needed.connect(_on_sign_in_needed.bind(server))
 	if changed:
 		server_changed.emit(server)
 
 
 
 ## Spec main-menu M7: links the server `url` as `player_name` and remembers both (only once linked). "" or why not.
-func connect_server(url: String, player_name: String = "dev") -> String:
+func connect_server(url: String, player_name: String = "") -> String:
 	url = url.strip_edges()
 	if url == "":
 		return "Enter the server url"
+	# Spec player-auth: a name (debug builds only) is a test-realm account; none is the player's own account (the sign-in screen).
 	player_name = player_name.strip_edges()
-	if player_name == "":
-		player_name = "dev"
 	var link := ServerLink.create(url, player_name)
 	if link == null:
 		return "can't link (is the C# assembly built? nothing was saved)"
 	save_setting(ServerLink.SETTINGS_SECTION, "url", url)
-	save_setting(ServerLink.SETTINGS_SECTION, "player", player_name)
+	save_setting(ServerLink.SETTINGS_SECTION, ServerLink.TEST_ACCOUNT_KEY, player_name)
+	save_setting(ServerLink.SETTINGS_SECTION, "roles", "")   # review fix 2026-12-05: admin roles only by the console's `admin`
 	use_server(link)
 	return ""
 
@@ -272,6 +280,11 @@ func go_online(link: ServerLink = null) -> String:
 			link.end_wait(GO_ONLINE_WAIT)
 			result = ""
 			break
+		if ServerLink.needs_sign_in_error(signed["error"]):
+			# Spec player-auth: no stored sign-in, or a refused one: the sign-in screen takes over (the link stays).
+			link.end_wait(GO_ONLINE_WAIT)
+			result = signed["error"]["title"]
+			break
 		if not ServerLink.retryable(signed["error"]):
 			# The server refused the sign-in itself: trying again won't help. Back to local mode, the button stays.
 			use_server(null)
@@ -284,6 +297,11 @@ func go_online(link: ServerLink = null) -> String:
 		delay = minf(delay * 2.0, go_online_retry_seconds.y)
 	_going_online = false
 	return result
+
+
+func _on_sign_in_needed(reason: String, link: ServerLink) -> void:
+	if link == server:
+		sign_in_needed.emit(reason)
 
 
 func _on_server_connection(link: ServerLink) -> void:
@@ -610,15 +628,24 @@ func can_continue() -> Dictionary:
 	return {"enabled": true, "reason": "", "tag": "Synced", "subtitle": text, "older": false}
 
 
+## Whose server-mode save local mode offers: the debug test account named in the Settings, else the account of the last
+## server link this session (after Go offline); "" when neither.
+func offline_player_name() -> String:
+	var test_account := str(load_setting(ServerLink.SETTINGS_SECTION, ServerLink.TEST_ACCOUNT_KEY, ""))
+	return test_account if test_account != "" and OS.is_debug_build() else last_server_player
+
+
 ## The Settings player's server-mode save while in local mode, when its run is still active, or {}.
 func _offline_server_save() -> Dictionary:
 	var path := server_save_path
 	if path == "":
 		var url := str(load_setting(ServerLink.SETTINGS_SECTION, "url", ""))
-		var player := str(load_setting(ServerLink.SETTINGS_SECTION, "player", ""))
+		var player := offline_player_name()
 		if url == "":
 			return {}
-		path = "user://saves".path_join(player if player != "" else "dev").path_join("run.json")
+		if player == "":
+			return {}   # spec player-auth: no name is the player's own account; its save is found once linked (username)
+		path = "user://saves".path_join(player).path_join("run.json")
 	var saved := ServerLink.read_save(path)
 	if saved.is_empty() or str(saved.get("snapshot", {}).get("run", {}).get("status", "")) != RunState.ACTIVE:
 		return {}

@@ -6,7 +6,6 @@ using Microsoft.Extensions.Options;
 using Npgsql;
 using Rpg.Client;
 using Rpg.Contracts.Api.V1;
-using Rpg.Contracts.Auth;
 using Rpg.Contracts.Runs;
 using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Runs;
@@ -190,10 +189,10 @@ public class RunTests(StackFixture stack)
         await using var factory = await ApiFactory.RunsAsync(stack);
         var alice = await ClientAsync(factory, "alice");
         var run = await alice.StartFencedRunAsync(Start, Ct);
-        var forged = new DevTokenIssuer(Microsoft.Extensions.Options.Options.Create(new AuthOptions
-        {
-            SigningKey = "another-signing-key-that-is-long-enough",
-        }), TimeProvider.System).Issue("alice").AccessToken;
+        // Spec player-auth F3: a token signed by a key the realm does not publish.
+        var forged = TestTokens.Create(TestTokens.IdOf("alice").ToString("D"), "alice", [],
+            signing: new Microsoft.IdentityModel.Tokens.SigningCredentials(TestTokens.OtherKey,
+                Microsoft.IdentityModel.Tokens.SecurityAlgorithms.RsaSha256));
 
         foreach (var token in new string?[] { null, "not-a-token", forged })
         {
@@ -219,23 +218,6 @@ public class RunTests(StackFixture stack)
         }
 
         Assert.Equal(0, (await alice.GetRunAsync(run.RunId, Ct)).LastSeq);
-    }
-
-    [Fact]
-    public async Task DevToken_IdIsStablePerName_AndBadNamesAre400()
-    {
-        await using var factory = await ApiFactory.RunsAsync(stack);
-        var client = new GameServerClient(factory.CreateClient());
-
-        var first = await client.GetDevTokenAsync(new DevTokenRequest("alice"), Ct);
-        var again = await client.GetDevTokenAsync(new DevTokenRequest("alice"), Ct);
-        var bad = await Assert.ThrowsAsync<GameServerApiException>(() =>
-            client.GetDevTokenAsync(new DevTokenRequest("no spaces"), Ct));
-
-        Assert.Equal(first.PlayerId, again.PlayerId);
-        Assert.Equal(DevTokenIssuer.IdOf("alice").ToString("D"), first.PlayerId);
-        Assert.True(first.ExpiresAt > DateTimeOffset.UtcNow);
-        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
     }
 
     [Fact]
@@ -320,15 +302,9 @@ public class RunTests(StackFixture stack)
             settings: new Dictionary<string, string?>
             {
                 ["Ruleset:AcceptAny"] = "true",
-                ["Auth:DevTokens"] = "true",
             });
 
-        // No dev tokens outside Development, whatever Auth:DevTokens says.
-        var noToken = await Assert.ThrowsAsync<GameServerApiException>(() =>
-            new GameServerClient(factory.CreateClient()).GetDevTokenAsync(new DevTokenRequest("alice"), Ct));
-        Assert.Equal(HttpStatusCode.NotFound, noToken.StatusCode);
-
-        // A properly signed token still works: bearer auth itself isn't a development convenience.
+        // A properly signed token works: bearer auth itself isn't a development convenience.
         var client = new GameServerClient(factory.CreateClient(), Token(factory, "alice"));
 
         // AcceptAny is set, but outside Development only the Accepted list counts.
@@ -404,17 +380,12 @@ public class RunTests(StackFixture stack)
         Assert.Contains("Npgsql", sources.Keys);
     }
 
-    /// <summary>A client holding a dev token for <paramref name="player"/>, fetched through the real endpoint.</summary>
-    internal static async Task<GameServerClient> ClientAsync(ApiFactory factory, string player)
-    {
-        var client = new GameServerClient(factory.CreateClient());
-        client.AccessToken = (await client.GetDevTokenAsync(new DevTokenRequest(player), Ct)).AccessToken;
-        return client;
-    }
+    /// <summary>A client holding a token for <paramref name="player"/> (spec player-auth A13: the test key).</summary>
+    internal static Task<GameServerClient> ClientAsync(ApiFactory factory, string player) =>
+        Task.FromResult(new GameServerClient(factory.CreateClient(), Token(factory, player)));
 
-    /// <summary>A token signed by the server's own issuer (works in any environment).</summary>
-    internal static string Token(ApiFactory factory, string player) =>
-        factory.Services.GetRequiredService<DevTokenIssuer>().Issue(player).AccessToken;
+    /// <summary>A token for <paramref name="player"/> (works in any environment: the factory trusts the test key).</summary>
+    internal static string Token(ApiFactory factory, string player) => factory.TokenFor(player).AccessToken;
 
     private static FloorSeeds Seeds(ApiFactory factory) =>
         new(factory.Services.GetRequiredService<IOptions<SeedOptions>>());

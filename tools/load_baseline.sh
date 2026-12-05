@@ -11,7 +11,7 @@
 #      partitions after the session timeout (10 s).
 # DEV_STACK_DB names a database of the stack's own (passed on to dev_stack.sh and read by the report).
 # Every bot and every build runs through tools/watch.sh. The stack is started with tools/dev_stack.sh (the dev database;
-# the bots are players named load-<stamp>-<profile>-<pass>-<n>, so the report reads only their runs). The worker is
+# the bots are players named l<MMDDhhmmss><profile><pass>-<n>, created before the timer, so the report reads only their runs). The worker is
 # restarted before each pass, so its /metrics histograms hold that pass only.
 # Output: build/load/<stamp>-<transport>-<profile>-<pass>.json (git-ignored) and a short summary per pass, from
 # tools/load_report.py. Bots and the worker's scrapes are kept beside it in build/load/<stamp>-.../.
@@ -68,24 +68,33 @@ restart_worker() {
 	"$dev_stack" start --no-build > /dev/null || { say "the worker did not come back"; return 1; }
 }
 
-set -a; source <(tr -d '\r' < "$root/infra/.env"); set +a
+{ _xtrace=$-; set +x; } 2> /dev/null; set -a; source <(tr -d '\r' < "$root/infra/.env"); set +a; [[ $_xtrace == *x* ]] && set -x   # never traced: infra/.env holds secrets
 psql() { timeout 30 docker compose -f "$root/infra/docker-compose.yml" exec -T postgres psql -U "$POSTGRES_USER" -d "${DEV_STACK_DB:-$POSTGRES_DB}" -tA -c "$1" < /dev/null; }
 pending_of() {  # <prefix>: steps of these players' runs still undecided (Pending, not dead-lettered)
 	psql "SELECT count(*) FROM run_steps s JOIN runs r USING (run_id) JOIN players p USING (player_id) WHERE p.display_name LIKE '$1-%' AND s.status = 'Pending' AND s.dead_lettered_at IS NULL" 2> /dev/null | tr -d '\r '
 }
 
 run_pass() {  # <pass number>
-	local pass=$1 prefix="load-$stamp-$profile-$1" dir="$root/build/load/$stamp-$transport-$profile-$1"
+	# The bots' names are their Keycloak usernames and so the players' display names (spec player-auth 6.4): at most 20
+	# lowercase characters, or TestAccounts hashes them and the report can't find them by prefix. l<MMDDhhmmss><profile><pass>.
+	local pass=$1 prefix dir="$root/build/load/$stamp-$transport-$profile-$1"
+	prefix="l${stamp:4:4}${stamp:9:6}${profile,,}$1"
+	(( ${#prefix} + 1 + ${#runs} <= 20 )) || { say "pass $pass: bot names like $prefix-$runs are over 20 characters (fewer --runs or --repeat)"; return 1; }
 	local script="$dir/bot.txt" crash="" started n
 	mkdir -p "$dir/bots"
 	printf '%s\n' "# spec kafka-jobs 5.3: one bot, The Descent on a fixed four-member party, the smart policy (loadplay: autorun across the stairs)" \
 		"new $party run=demo.run.descent" "wait run" "loadplay $limit" "wait ended 900" > "$script"
 	say "pass $pass ($profile, $runs runs, $parallel at a time): restarting the worker for clean histograms"
 	restart_worker || return 1
+	# Every bot's account exists before the timer starts: the measured window holds only sign-ins, never the Keycloak admin
+	# calls that create users (spec player-auth 6.4).
+	"$root/tools/watch.sh" --name "load-accounts" --timeout 600 --log "$dir/accounts.log" -- \
+		dotnet run "$root/tools/test_accounts.cs" -- "$api_url" $(for n in $(seq 1 "$runs"); do echo "$prefix-$n"; done) > /dev/null 2>&1 \
+		|| { say "pass $pass: the bot accounts could not be created, see $dir/accounts.log"; return 1; }
 	started=$(date +%s)
 	local -a bots=()
 	bot() {  # <n>
-		RPG_DEV_COMMANDS_DIR="$dir/bots/$1-commands" "$root/tools/watch.sh" --name "load-$1" --timeout $((limit + 1200)) --log "$dir/bots/$1.log" -- \
+		RPG_TEST_ACCOUNTS_READY=1 RPG_DEV_COMMANDS_DIR="$dir/bots/$1-commands" "$root/tools/watch.sh" --name "load-$1" --timeout $((limit + 1200)) --log "$dir/bots/$1.log" -- \
 			"$godot" --headless --path "$root/client-godot" --quit-after 2000000000 res://game/tools/dev_run.tscn -- \
 			--script "$script" --commands "$root/tools/load_commands" --out "$dir/bots/$1.json" --server "$api_url" --player "$prefix-$1" > /dev/null 2>&1
 		echo $? > "$dir/bots/$1.exit"

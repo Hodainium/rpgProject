@@ -15,7 +15,7 @@ public sealed record RedriveResponse(int Rows);
 
 /// <summary>
 /// The operator's way back from a dead letter (review fix 2026-11-09; specs settlement-outbox 9.5 and run-verify F8, F24).
-/// Both need the <c>ops-admin</c> role (only Development dev tokens carry it).
+/// Both need the <c>ops-admin</c> role (a Keycloak realm role, spec player-auth A8).
 /// <list type="bullet">
 /// <item><c>POST /api/v1/admin/outbox/redrive</c>: every dead-lettered, unpublished outbox row (of one destination) is
 /// leasable again with its attempts at zero (a permanent failure fixed by hand). Only <c>kafka</c> exists (spec kafka-jobs); a
@@ -35,7 +35,7 @@ public static class RedriveEndpoints
         {
             if (!context.User.IsOpsAdmin())
             {
-                return Forbidden();
+                return Forbidden(metrics);
             }
 
             if (request?.Destination is { } destination && destination is not Rpg.Verification.OutboxDestination.Kafka)
@@ -65,7 +65,7 @@ public static class RedriveEndpoints
         {
             if (!context.User.IsOpsAdmin())
             {
-                return Forbidden();
+                return Forbidden(metrics);
             }
 
             await migrations.EnsureMigratedAsync(ct);
@@ -115,8 +115,11 @@ public static class RedriveEndpoints
         }).RequireAuthorization();
     }
 
-    private static IResult Forbidden() =>
-        Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Ops admin required",
+    private static IResult Forbidden(RpgMetrics metrics)
+    {
+        metrics.AuthForbidden(PlayerAuth.OpsAdminRole);   // spec player-auth 5
+        return Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Ops admin required",
             detail: "This endpoint needs the ops-admin role.",
             extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.AdminRequired });
+    }
 }

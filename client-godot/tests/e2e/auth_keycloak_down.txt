@@ -1,0 +1,16 @@
+# Spec player-auth 6.4 (and target-architecture 9, "Keycloak down"): the identity service goes down while the player is
+# signed in. The API checks tokens against its cached signing keys, so the run goes on: the first floor is played, uploaded
+# and verified (the stairs open only on a verified floor) with Keycloak stopped, and no request is refused. Keycloak comes
+# back and the run ends Won and verified. The whole scenario fits in the access token's 5 minutes (an early refresh that
+# finds Keycloak down keeps the valid token). Run it alone: the Keycloak container is shared with the other scenarios.
+#! worker
+#! env Monitors__Interval=00:00:01
+new fixture.character.titan run=fixture.run.two_floors
+wait run
+e2e keycloak-stop
+autorun policy=smart
+wait floor 1 150
+e2e keycloak-start
+autorun policy=smart
+wait ended 60
+wait verdict all 240

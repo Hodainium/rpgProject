@@ -86,7 +86,9 @@ from C#.**
   physics/movement (in-room walking, later), pathfinding, procedural meshes and other heavy computation with no GAS
   dependency. UI that never reads GAS values may be either. Never put combat math or RNG in C#, and never re-implement
   run rules in C# (the server verifies runs through headless Godot, like battles).
-- **The boundary is coarse and data-only:** C# and GDScript exchange whole `Rpg.Contracts` records as JSON (`WireJson`
+- **The boundary is coarse and data-only:** C# and GDScript exchange whole records as JSON: `Rpg.Contracts` records for
+  server traffic, `Rpg.Client` records for client-local calls that never reach the server (the sign-in and token store,
+  `Rpg.Client/Auth/BridgeRecords.cs`, names pinned by `BridgeRecordsTests`; user 2026-12-05) (`WireJson`
   on the GDScript side) through one adapter, never chatty `Call()`/`Get()` glue. Glue loses compile-time checking,
   converts every value through `Variant`, mixes `await` and `Task` badly, and invites determinism bugs (locale
   `ToString`, `Dictionary` order, float math) that show up as false 2002 rejections.

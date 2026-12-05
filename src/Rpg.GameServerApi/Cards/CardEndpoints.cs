@@ -283,7 +283,7 @@ public static class CardEndpoints
         if (!context.User.IsEconomyAdmin())
         {
             metrics.CardRuleChange("forbidden");
-            return Forbidden();
+            return Forbidden(metrics);
         }
 
         await migrations.EnsureMigratedAsync(ct);
@@ -306,7 +306,7 @@ public static class CardEndpoints
         if (!context.User.IsEconomyAdmin())
         {
             metrics.CardRuleChange("forbidden");
-            return Forbidden();
+            return Forbidden(metrics);
         }
 
         await migrations.EnsureMigratedAsync(ct);
@@ -320,7 +320,7 @@ public static class CardEndpoints
         if (!context.User.IsEconomyAdmin())
         {
             metrics.CardRuleChange("forbidden");
-            return Forbidden();
+            return Forbidden(metrics);
         }
 
         await migrations.EnsureMigratedAsync(ct);
@@ -343,7 +343,7 @@ public static class CardEndpoints
         if (!context.User.IsEconomyAdmin())
         {
             metrics.CardRuleChange("forbidden");
-            return Forbidden();
+            return Forbidden(metrics);
         }
 
         await migrations.EnsureMigratedAsync(ct);
@@ -412,8 +412,11 @@ public static class CardEndpoints
         return Results.Problem(statusCode: status, title: title, detail: problem.Detail, extensions: extensions);
     }
 
-    private static IResult Forbidden() =>
-        Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Economy admin required",
+    private static IResult Forbidden(RpgMetrics metrics)
+    {
+        metrics.AuthForbidden(PlayerAuth.EconomyAdminRole);   // spec player-auth 5
+        return Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Economy admin required",
             detail: "This endpoint needs the economy-admin role.",
             extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.AdminRequired });
+    }
 }

@@ -2,7 +2,8 @@
 ## (the one adapter; whole Rpg.Contracts records as JSON) and everything a linked run needs from the server. Holds no
 ## game rules: the run plays every floor offline from its issued seed.
 ## Part A: floor seeds fetched with backoff while offline, server errors that stop a run.
-## Part B: a dev token for the player name (sent as the bearer token; fetched again once on a 401); the action queue
+## Part B: the player's sign-in (spec player-auth: a Keycloak account, refreshed before it expires and once on a 401; the
+## token itself stays in the C# bridge); the action queue
 ## (every logged action, uploaded in order in batches of up to 50, one request at a time, backoff with jitter on no
 ## answer, 5xx and 429); the local save (user://saves/<player>/run.json, rewritten after every action and ack); the
 ## stairs gate (the floor's log uploaded first, AfterSeq), a won run's end (the queue drained, then POST /end and a
@@ -33,8 +34,18 @@ signal waiting_changed(text: String)
 signal notice(text: String)
 ## Spec playtest-fixes B10: the server answered or stopped answering, or the player signed in (connected(), player_id).
 signal connection_changed
+## Spec player-auth 2.1-2.4: the player has to sign in (the sign-in screen): `reason` is "" (no stored sign-in), "expired"
+## (refused: "Please sign in again") or "signed_out". Debug test accounts never need it.
+signal sign_in_needed(reason: String)
 
 const SETTINGS_SECTION: String = "server"
+## The Settings key of a debug build's test-realm account name (spec player-auth A6). Its own key, not the old dev-token
+## "player" (user, 2026-12-05): a "player" left by an older build is never read, so every install starts on the player's own
+## account and a test account is always a deliberate choice.
+const TEST_ACCOUNT_KEY: String = "test_account"
+## Spec player-auth A8: the realm roles of the admin endpoints (a debug test account can be given them).
+const ECONOMY_ADMIN_ROLE: String = "economy-admin"
+const OPS_ADMIN_ROLE: String = "ops-admin"
 const BRIDGE_SCRIPT: String = "res://net/ServerBridge.cs"
 const TIMEOUT_SECONDS: float = 10.0
 const BATCH_SIZE: int = 50
@@ -52,8 +63,23 @@ var retry_base_seconds: float = 1.0
 var retry_max_seconds: float = 30.0
 
 var bridge: Object
-## The dev player name the token is asked for (spec 3.2), and where its local save lives.
-var player: String = "dev"
+## Where the local save lives: the test account's name (debug), else the signed-in username ("" before the first sign-in).
+var player: String = ""
+## Spec player-auth A6: a debug build linked with a name signs in the test realm's account of that name, with these realm
+## roles (dev_run --roles, the console's `server <url> <name> admin`); never in the player build (no bridge method there).
+var test_account: bool = false
+var test_roles: Array = []
+## The signed-in player's username (Keycloak's preferred_username), "" until signed in.
+var username: String = ""
+## Spec player-auth 2.1: the player must sign in before any call can go out (sign_in_needed was emitted).
+var needs_sign_in: bool = false
+## Opens the sign-in page in the system browser (tests replace it: no browser in a test run).
+var open_url: Callable = func(address: String) -> void: OS.shell_open(address)
+## Refresh this long before the access token expires (spec 2.3).
+var refresh_margin_seconds: float = 60.0
+## The error every call returns while the player has to sign in: no answer as far as retries go (a run waits, it does not
+## stop), marked so Go online and the screens can tell it apart.
+var sign_in_text: String = "Sign in to play online"
 ## The server url this link was made for (the main menu and Settings show it).
 var url: String = ""
 var saves_dir: String = "user://saves"
@@ -77,10 +103,23 @@ var resume_attempts: int = 10
 var poll_seconds: float = 2.0
 ## Rebuilds and conflicts so far (the dev report's server block).
 var resumes: int = 0
-## The player id the server gave the dev token (spec 3.2), "" before signing in.
+## The signed-in player's id (the token's sub), "" before signing in.
 var player_id: String = ""
 var _results: Dictionary = {}
-var _token: String = ""
+## Whether the bridge holds an access token, and when it expires (Time.get_ticks_msec()).
+var _has_token: bool = false
+var _expires_ms: int = 0
+var _auth_ready: bool = false
+var _store_read: bool = false
+## Bumped by every new access token (a 401 for an older one needs no refresh).
+var _token_generation: int = 0
+## After a failed early refresh the still-valid token is used until then (Time.get_ticks_msec()).
+var _refresh_retry_ms: int = 0
+## Request ids of identity calls (see _await_identity).
+var _identity_calls: Dictionary = {}
+## Bumped by every Sign in press and every Cancel: a sign-in whose attempt is no longer current stops (review fix 2026-12-05).
+var _sign_in_attempt: int = 0
+var refresh_retry_seconds: float = 5.0
 ## Spec playtest-fixes B9: what the player waits on, by key, in the order the waits began (the newest one shows).
 var _waits: Dictionary = {}
 ## Whether the last request got an answer (any HTTP status); null before the first one.
@@ -138,7 +177,11 @@ static func from_settings() -> ServerLink:
 	var url := str(GameMain.load_setting(SETTINGS_SECTION, "url", ""))
 	if url == "":
 		return null
-	return create(url, str(GameMain.load_setting(SETTINGS_SECTION, "player", "")))
+	var link := create(url, str(GameMain.load_setting(SETTINGS_SECTION, TEST_ACCOUNT_KEY, "")))
+	var roles := str(GameMain.load_setting(SETTINGS_SECTION, "roles", ""))
+	if link != null and link.test_account and roles != "":
+		link.test_roles = Array(roles.split(",", false))   # the console's `server <url> <name> admin`
+	return link
 
 
 ## A link to `url` as the dev player `player` through the C# bridge, or null when the bridge isn't built. Writes no
@@ -154,9 +197,21 @@ static func create(url: String, player_name: String) -> ServerLink:
 	var bridge_node: Object = script.new()
 	bridge_node.Configure(url, TIMEOUT_SECONDS)
 	var link := ServerLink.new(bridge_node)
-	link.player = player_name if player_name != "" else "dev"
 	link.url = url
+	link.use_test_account(player_name)
 	return link
+
+
+## Spec player-auth A6: a debug build with a name signs in the test realm's account `player_name` (created if missing); a
+## player build, or no name, uses the player's own account. False when that name can't be used here.
+func use_test_account(player_name: String, roles: Array = []) -> bool:
+	if player_name == "" or not OS.is_debug_build() or not bridge.has_method("SignInTestAccount"):
+		test_account = false
+		return player_name == ""
+	test_account = true
+	player = player_name
+	test_roles = roles
+	return true
 
 
 func _ready() -> void:
@@ -385,9 +440,11 @@ func take_account() -> Dictionary:
 ## account session), else asks the server something cheap; never wipes a session it holds (a fresh one would fence this
 ## client's own given-up request with a 1412). ok once the server answered.
 func reconnect() -> Dictionary:
-	if _token == "":
-		return await _sign_in()
-	return await get_collection()
+	if not _has_token:
+		var signed := await _sign_in()
+		if not signed["ok"]:
+			return signed
+	return await get_collection()   # a signed-in link proves the game server answers (the sign-in may only have reached Keycloak)
 
 
 ## True once the game dropped this link (Go offline, another server): it starts no session and is freed once its last
@@ -1005,7 +1062,7 @@ func waiting_text() -> String:
 
 ## Spec playtest-fixes B10: signed in and the last request got an answer.
 func connected() -> bool:
-	return _token != "" and _answered == true
+	return _has_token and _answered == true
 
 
 # --- Presence (spec 3.6) ------------------------------------------------------------------------------------------
@@ -1117,9 +1174,13 @@ func _request(method: String, args: Array) -> Dictionary:
 	var signed := await _sign_in()
 	if not signed["ok"]:
 		return signed
+	var sent_with := _token_generation
 	var result := await _await(bridge.callv(method, args))
 	if not result["ok"] and int(result["error"].get("status", 0)) == 401:
-		_token = ""  # expired or from another server: one fresh token, then once more
+		# Expired or from another server: one refresh, then once more. A call refused with a token that has since been replaced
+		# (concurrent 401s, spec F6) just tries again with the new one.
+		if sent_with == _token_generation:
+			_has_token = false
 		signed = await _sign_in()
 		if not signed["ok"]:
 			return signed
@@ -1127,30 +1188,223 @@ func _request(method: String, args: Array) -> Dictionary:
 	return result
 
 
-## POST /auth/dev-token for `player` once (concurrent callers wait for the same answer).
+## Spec player-auth 2.2-2.3: a usable access token in the bridge, once (concurrent callers wait for the same answer): kept while
+## more than refresh_margin_seconds remain; else the test account (debug), or a refresh of the stored sign-in. No stored
+## sign-in, or a refused one, emits sign_in_needed and returns sign_in_required().
 func _sign_in() -> Dictionary:
-	if _token != "":
+	if _has_token and Time.get_ticks_msec() < _expires_ms - int(refresh_margin_seconds * 1000.0):
 		return {"ok": true, "data": null, "error": {}}
 	if _signing_in:
 		await _signed_in
-		return {"ok": _token != "", "data": null, "error": _sign_in_error}
+		return {"ok": _has_token, "data": null, "error": _sign_in_error}
+	if _has_token and Time.get_ticks_msec() < _refresh_retry_ms:
+		return {"ok": true, "data": null, "error": {}}   # an early refresh failed moments ago: the token still works
 	_signing_in = true
-	var result := await _await(bridge.GetDevToken(WireJson.stringify({"playerName": player})))
+	var still_valid := _has_token and Time.get_ticks_msec() < _expires_ms
+	var result := await _acquire_token()
 	_signing_in = false
 	if result["ok"]:
-		_token = str(result["data"]["accessToken"])
-		player_id = str(result["data"].get("playerId", ""))
-		bridge.SetToken(_token)
+		_take_session(result["data"])
 		_sign_in_error = {}
-		connection_changed.emit()
+	elif still_valid and not needs_sign_in and _has_token:
+		# Review fix 2026-12-05 (spec 2.2.4): Keycloak or the token file can't be reached for an early refresh, but the access
+		# token has not expired yet: keep using it, and try the refresh again in a few seconds.
+		_refresh_retry_ms = Time.get_ticks_msec() + int(refresh_retry_seconds * 1000.0)
+		_signed_in.emit()
+		return {"ok": true, "data": null, "error": {}}
 	else:
+		_has_token = false
 		_sign_in_error = result["error"]
 	_signed_in.emit()
 	# Spec account-session 2.1: the session is the login, started right after the first sign-in (best effort: a fenced call
-	# starts it again if this fails). A token refreshed after a 401 keeps the session: it is the same login.
+	# starts it again if this fails). A refreshed token keeps the session: it is the same login.
 	if result["ok"] and account_session == 0 and not session_replaced and not _starting_session and not retired:
 		start_account_session()   # in the background (review fix): a fenced call waits for it, other calls do not
 	return result if not result["ok"] else {"ok": true, "data": null, "error": {}}
+
+
+func _acquire_token() -> Dictionary:
+	var ready := await _prepare_auth()
+	if not ready["ok"]:
+		return ready
+	var result: Dictionary
+	if test_account:
+		result = await _await_identity(bridge.SignInTestAccount(WireJson.stringify({"name": player, "roles": test_roles})))
+	elif needs_sign_in:
+		return sign_in_required()
+	else:
+		result = await _await_identity(bridge.Refresh())
+		if not result["ok"] and str(result["error"].get("reason", "")) == "SignInExpired":
+			_need_sign_in("expired")
+			return sign_in_required()
+		if result["ok"] and player_id != "" and result["data"] is Dictionary \
+				and str(result["data"].get("subject", player_id)) != player_id:
+			# Review fix 2026-12-05: another window signed another account into the shared token file. This link (maybe
+			# mid-run) never switches accounts on its own: the player signs in again here, on purpose.
+			bridge.SetToken("")
+			_need_sign_in("expired")
+			return sign_in_required()
+	if not result["ok"] and str(result["error"].get("title", "")) == "AuthFailure":
+		# Review fix 2026-12-05: Keycloak's own refusals (a 429, a proxy page, a misconfigured client) are not the game server
+		# refusing the call: retried like no answer (spec F1), never a 4xx that stops a run or Go online.
+		var error: Dictionary = result["error"].duplicate()
+		error["status"] = 0
+		return {"ok": false, "data": null, "error": error}
+	return result
+
+
+## Once per link: (player accounts) the token store and who it holds, read first so the player's save is found even with the
+## server down; then the realm's address from the server.
+func _prepare_auth() -> Dictionary:
+	if _auth_ready:
+		return {"ok": true, "data": null, "error": {}}
+	if not test_account and not _store_read:
+		var machine := OS.get_unique_id()
+		bridge.OpenTokenStore(WireJson.stringify({"directory": ProjectSettings.globalize_path("user://"),
+			"machineId": machine if machine != "" else "rpg-no-machine-id"}))
+		var stored := await _await_identity(bridge.LoadStoredAccount())
+		if not stored["ok"]:
+			return stored   # the token file is busy: try again later
+		_store_read = true
+		if stored["data"] is Dictionary:
+			username = str(stored["data"].get("username", ""))
+			player = username
+			player_id = str(stored["data"].get("subject", ""))
+		else:
+			_need_sign_in("")
+	var config := await _await(bridge.GetAuthConfig())
+	if not config["ok"]:
+		return config
+	_auth_ready = true
+	return {"ok": true, "data": null, "error": {}}
+
+
+## The error a call gets while the player has to sign in (see sign_in_text).
+func sign_in_required() -> Dictionary:
+	return {"ok": false, "data": null, "error": {"status": 0, "errorCode": null, "title": sign_in_text, "detail": "",
+		"signInRequired": true, "local": true}}
+
+
+## True for sign_in_required()'s error.
+static func needs_sign_in_error(error: Dictionary) -> bool:
+	return error.get("signInRequired", false) == true
+
+
+func _need_sign_in(reason: String) -> void:
+	_has_token = false
+	needs_sign_in = true
+	sign_in_needed.emit(reason)
+
+
+## Review fix 2026-12-05: everything this link knows about one account (its session, its run in memory, its save folder), so
+## another account signing in on the same link inherits none of it. The save on disk stays with its owner.
+func _drop_account() -> void:
+	account_session = 0
+	session_replaced = false
+	_sign_in_error = {}
+	player_id = ""
+	username = ""
+	if not test_account:
+		player = ""
+	_run = null
+	_run_id = ""
+	epoch = 0
+	verified_seq = 0
+	_queue.clear()
+	_last_acked = 0
+	_last_sent = {}
+	_end_request = {}
+	_snapshot = {}
+	if _card_account != null:
+		_card_account.give_up()
+		_card_account = null
+
+
+## A signed-in answer from the bridge ({expiresInSeconds, subject, username}): the bridge holds the token from now on.
+func _take_session(data: Variant) -> void:
+	var session: Dictionary = data if data is Dictionary else {}
+	var subject := str(session.get("subject", player_id))
+	if player_id != "" and subject != player_id:
+		_drop_account()   # another account than the one this link held (an interactive sign-in; a refresh never gets here)
+	_has_token = true
+	_token_generation += 1
+	_expires_ms = Time.get_ticks_msec() + int(float(session.get("expiresInSeconds", 0)) * 1000.0)
+	player_id = str(session.get("subject", player_id))
+	username = str(session.get("username", username))
+	if not test_account:
+		player = username
+	needs_sign_in = false
+	connection_changed.emit()
+
+
+## Spec player-auth 2.1: the sign-in screen's Sign in: opens the system browser at Keycloak and waits (up to 5 min) for it to
+## come back. ok once signed in (the account session starts, waiting calls go on); else cancelled, timed out or refused.
+func begin_sign_in() -> Dictionary:
+	_sign_in_attempt += 1
+	var attempt := _sign_in_attempt
+	var ready := await _prepare_auth()
+	if attempt != _sign_in_attempt:
+		return _sign_in_cancelled()
+	if not ready["ok"]:
+		return ready
+	var started := await _await_identity(bridge.BeginSignIn())
+	if attempt != _sign_in_attempt:
+		bridge.CancelSignIn()   # cancelled while the bridge started: close its listener, open no browser
+		return _sign_in_cancelled()
+	if not started["ok"]:
+		return started
+	open_url.call(str(started["data"].get("authorizeUrl", "")))
+	# Spec player-auth 0b: during a run only the run's own account may sign in (the bridge refuses another: WrongAccount).
+	var done := await _await_identity(bridge.CompleteSignIn(WireJson.stringify({"expectedSubject": run_owner_id()})))
+	if done["ok"]:
+		_take_session(done["data"])
+		_sign_in_error = {}
+		if account_session == 0 and not session_replaced and not _starting_session and not retired:
+			start_account_session()
+		return {"ok": true, "data": null, "error": {}}
+	return done
+
+
+## The account a run in progress belongs to (its token's sub), or null when no run is linked: a sign-in then accepts anyone.
+func run_owner_id() -> Variant:
+	return player_id if _run != null and player_id != "" else null
+
+
+## The waiting screen's Cancel: the browser's answer is no longer waited for (begin_sign_in returns Cancelled).
+func cancel_sign_in() -> void:
+	_sign_in_attempt += 1
+	bridge.CancelSignIn()
+
+
+func _sign_in_cancelled() -> Dictionary:
+	return {"ok": false, "data": null, "error": {"status": 0, "errorCode": null, "title": "AuthFailure", "detail": "",
+		"reason": "Cancelled", "local": true}}
+
+
+## Spec player-auth 2.4: Settings' Sign out. The bridge drops the token first, revokes the refresh token (best effort) and
+## deletes the stored sign-in; the run's local save stays.
+## Calls that start meanwhile wait for a sign-in instead of refreshing the token being signed out (review fix 2026-12-05). If
+## the bridge could not delete the stored sign-in (the token file busy), the player is still signed in: the result says so
+## and the next call refreshes from the file again.
+func sign_out() -> Dictionary:
+	_has_token = false
+	_token_generation += 1
+	needs_sign_in = true
+	var result := await _await_identity(bridge.SignOut())
+	if not result["ok"]:
+		needs_sign_in = false
+		connection_changed.emit()
+		return result
+	_drop_account()
+	_need_sign_in("signed_out")
+	connection_changed.emit()
+	return result
+
+
+## A bridge call that talks to Keycloak or the token file, not the game server (its answer says nothing about the server).
+func _await_identity(request_id: int) -> Dictionary:
+	_identity_calls[request_id] = true
+	return await _await(request_id)
 
 
 func _await(request_id: int) -> Dictionary:
@@ -1164,7 +1418,9 @@ func _await(request_id: int) -> Dictionary:
 func _on_completed(request_id: int, ok: bool, json: String) -> void:
 	var parsed: Variant = JSON.parse_string(json)
 	var answered := ok or (parsed is Dictionary and int(parsed.get("status", 0)) > 0)
-	if answered != _answered:
+	if _identity_calls.erase(request_id):
+		pass   # review fix 2026-12-05: Keycloak or the token file answered, not the game server: the connection state stays
+	elif answered != _answered:
 		_answered = answered
 		if _heartbeat != null:
 			_heartbeat.wait_time = heartbeat_seconds if answered else offline_heartbeat_seconds

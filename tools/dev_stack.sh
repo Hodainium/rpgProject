@@ -94,10 +94,11 @@ ensure_db() {  # DEV_STACK_DB: create the database when it does not exist yet
 infra_up() {
 	docker info > /dev/null 2>&1 || die "docker is not running: start Docker Desktop first"
 	say "starting the docker infra"
-	"${compose[@]}" up -d --remove-orphans postgres redis redpanda > "$state/docker.log" 2>&1 || die "docker compose up failed, see $state/docker.log"
+	"${compose[@]}" up -d --remove-orphans postgres redis redpanda keycloak-postgres keycloak mailpit > "$state/docker.log" 2>&1 || die "docker compose up failed, see $state/docker.log"
 	local service tries status
-	for service in postgres redis redpanda; do
-		for tries in $(seq 1 90); do
+	# Keycloak (spec player-auth) imports its realms on a first start: give it up to three minutes.
+	for service in postgres redis redpanda keycloak-postgres keycloak; do
+		for tries in $(seq 1 180); do
 			status=$(docker inspect -f '{{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '
 ')
 			[[ $status == healthy ]] && break
@@ -200,7 +201,7 @@ do_status() {
 		echo "worker   $worker_url  DOWN"
 	fi
 	if docker info > /dev/null 2>&1; then
-		for service in postgres redis redpanda; do
+		for service in postgres redis redpanda keycloak-postgres keycloak; do
 			echo "docker   $service  $(docker inspect -f '{{.State.Status}} / {{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '\r' || echo missing)"
 		done
 	else
@@ -235,7 +236,7 @@ case $command in
 		[[ $command == restart ]] && do_stop
 		# infra/.env: the database credentials for the worker (the server reads its own from user-secrets).
 		[[ -f $root/infra/.env ]] || die "infra/.env is missing (copy infra/.env.example)"
-		set -a; source <(tr -d '\r' < "$root/infra/.env"); set +a
+		{ _xtrace=$-; set +x; } 2> /dev/null; set -a; source <(tr -d '\r' < "$root/infra/.env"); set +a; [[ $_xtrace == *x* ]] && set -x   # never traced: infra/.env holds secrets
 		do_start ;;
 	stop) do_stop ;;
 	status) do_status ;;

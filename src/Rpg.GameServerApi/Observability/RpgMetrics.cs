@@ -25,7 +25,10 @@ public sealed class RpgMetrics
     private readonly Counter<long> _battlesSubmitted;
     private readonly Counter<long> _runEnds;
     private readonly Counter<long> _rateLimited;
-    private readonly Counter<long> _devTokens;
+    // Spec player-auth 5.
+    private readonly Counter<long> _authRejected;
+    private readonly Counter<long> _authForbidden;
+    private long _players = -1;
     // Spec upload-compression 5.
     private readonly Histogram<long> _uploadWire;
     private readonly Histogram<long> _uploadBody;
@@ -125,7 +128,14 @@ public sealed class RpgMetrics
         _battlesSubmitted = meter.CreateCounter<long>("rpg.battles_submitted", description: "Battle sessions stored.");
         _runEnds = meter.CreateCounter<long>("rpg.run_ends", description: "Run ends by status.");
         _rateLimited = meter.CreateCounter<long>("rpg.rate_limited", description: "Requests refused with 429 by bucket.");
-        _devTokens = meter.CreateCounter<long>("rpg.dev_tokens_issued", description: "Development tokens issued.");
+        _authRejected = meter.CreateCounter<long>("rpg.auth_rejected",
+            description: "Requests refused 401 by reason (missing, expired, bad_signature, bad_issuer, bad_audience, bad_algorithm, keys_unavailable, other).");
+        _authForbidden = meter.CreateCounter<long>("rpg.auth_forbidden", description: "Admin requests refused 403 (1302) by the role they lacked.");
+        meter.CreateObservableGauge("rpg.players",
+            () => Interlocked.Read(ref _players) is var count and >= 0
+                ? [new Measurement<long>(count)]
+                : Array.Empty<Measurement<long>>(),
+            description: "Player rows (accounts that reached the game), recomputed every 30 s from Postgres.");
         // Spec upload-compression 5: 256 B to 8 MB, powers of 4, and the log endpoints' limit.
         long[] uploadBuckets = [256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 8388608];
         _uploadWire = meter.CreateHistogram<long>("rpg.upload_wire", unit: "By",
@@ -312,7 +322,13 @@ public sealed class RpgMetrics
     /// <summary>bucket: actions | runs | floors.</summary>
     public void RateLimited(string bucket) => _rateLimited.Add(1, new KeyValuePair<string, object?>("bucket", bucket));
 
-    public void DevTokenIssued() => _devTokens.Add(1);
+    /// <summary>Spec player-auth 5: a request refused 401.</summary>
+    public void AuthRejected(string reason) => _authRejected.Add(1, new KeyValuePair<string, object?>("reason", reason));
+
+    /// <summary>Spec player-auth 5: an admin request refused 403 (1302).</summary>
+    public void AuthForbidden(string role) => _authForbidden.Add(1, new KeyValuePair<string, object?>("role", role));
+
+    public void SetPlayers(long count) => Interlocked.Exchange(ref _players, count);
 
     /// <summary>route: actions | end | other; encoding: br | gzip | identity | other.</summary>
     public void Upload(string route, string encoding, long wireBytes, long bodyBytes)

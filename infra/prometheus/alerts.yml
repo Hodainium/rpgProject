@@ -48,3 +48,31 @@ groups:
         annotations:
           summary: "A verification job topic is missing"
           description: "A job topic that existed at startup is gone (deleted by hand). The API never recreates it (spec kafka-jobs F15): its jobs wait in the outbox and verification stops. Recreate it with the configured partitions and retention (rpk topic create, or restart the API, which creates missing topics at startup); the waiting jobs then go out, and the stale-step sweeper rewrites jobs that were in the deleted topic."
+
+  # Spec player-auth 5: identity.
+  - name: identity
+    rules:
+      - alert: KeycloakDown
+        expr: up{job="keycloak"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Keycloak is down"
+          description: "No new sign-ins; players already signed in keep playing until their access tokens expire (spec player-auth F1)."
+      - alert: AuthKeysUnavailable
+        expr: increase(rpg_auth_rejected_total{reason="keys_unavailable"}[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The API cannot fetch the realm's signing keys"
+          description: "Requests are refused 401 because the JWKS could not be fetched (spec player-auth F2). Check Keycloak and Auth:Authority / Auth:MetadataAddress."
+      - alert: FailedSignInSpike
+        expr: sum(rate(keycloak_user_events_total{event="login",error!=""}[5m])) > 10 * (sum(rate(keycloak_user_events_total{event="login",error!=""}[1h] offset 1h)) or vector(0)) and sum(rate(keycloak_user_events_total{event="login",error!=""}[5m])) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Failed sign-ins are ten times their usual rate"
+          description: "A credential-stuffing signal. Keycloak's brute-force protection locks attacked accounts; look at the realm's login events."

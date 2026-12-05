@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Options;
-using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Runs;
 using Rpg.GameServerApi.Tests.Infrastructure;
 
@@ -38,13 +37,5 @@ public class FloorSeedTests
         var expected = (long)(System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(mac) & long.MaxValue);
 
         Assert.Equal(expected, With(ApiFactory.TestSeedSecret).Derive(runId, 4));
-    }
-
-    [Fact]
-    public void DevPlayer_IdIsStablePerName()
-    {
-        Assert.Equal(DevTokenIssuer.IdOf("alice"), DevTokenIssuer.IdOf("alice"));
-        Assert.NotEqual(DevTokenIssuer.IdOf("alice"), DevTokenIssuer.IdOf("bob"));
-        Assert.Equal(8, DevTokenIssuer.IdOf("alice").Version);
     }
 }

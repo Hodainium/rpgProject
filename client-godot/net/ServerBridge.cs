@@ -1,8 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Godot;
 using Rpg.Client;
+using Rpg.Client.Auth;
+#if DEBUG
+using Rpg.Client.Testing;
+#endif
 using Rpg.Contracts.Auth;
 using Rpg.Contracts.Cards;
 using Rpg.Contracts.Economy;
@@ -21,7 +26,9 @@ namespace rpgDemo.Net;
 /// <c>{"status": int (0 = no response), "errorCode": int|null, "title": string, "detail": string,
 /// "retryAfterSeconds": number|null, "expectedSeq": int|null (1102), "lastSeq": int|null (1103, 1106),
 /// "epoch": int|null, "rollbackSeq": int|null, "reason": string|null (1108, spec run-verify 2.4), "runId": string|null,
-/// "runStatus": string|null (1403, spec card-collection 2.3)}</c>.</para>
+/// "runStatus": string|null (1403, spec card-collection 2.3)}</c>. A sign-in failure (spec player-auth) sets
+/// <c>title</c> "AuthFailure" and <c>reason</c> to the <see cref="AuthFailure"/> name: SignInExpired (status 401),
+/// IdentityUnreachable and StoreBusy (status 0: no answer), Cancelled, TimedOut, Rejected (status 400).</para>
 /// </summary>
 public partial class ServerBridge : Node
 {
@@ -30,6 +37,18 @@ public partial class ServerBridge : Node
 
     private GameServerClient? _client;
     private long _nextRequest;
+    // Spec player-auth 3.6: the identity provider's side. The refresh token lives only in C# (TokenStore); GDScript sees the
+    // access token's expiry and the username, never a token.
+    private readonly System.Net.Http.HttpClient _identityHttp = new() { Timeout = TimeSpan.FromSeconds(30) };
+    private AuthConfigResponse? _authConfig;
+    private OidcClient? _oidc;
+    private TokenStore? _store;
+    private PendingSignIn? _pending;
+    private bool _signInCancelled;
+    private bool _completing;
+#if DEBUG
+    private TestAccounts? _testAccounts;
+#endif
 
     /// <summary>Points the bridge at a server, with no token yet (<see cref="SetToken"/>).</summary>
     public void Configure(string baseUrl, double timeoutSeconds)
@@ -51,9 +70,213 @@ public partial class ServerBridge : Node
         }
     }
 
-    /// <summary>POST /api/v1/auth/dev-token with a DevTokenRequest; completes with a DevTokenResponse.</summary>
-    public long GetDevToken(string requestJson) =>
-        Start(client => client.GetDevTokenAsync(Parse<DevTokenRequest>(requestJson)));
+    // ---- Sign-in (spec player-auth 2.1-2.5, 3.6). Every call is async: the token store's waits (up to 15 s for its lock,
+    // 10 s for a refresh) never block the main thread. A signed-in call sets the bearer token itself, after the store. --------
+
+    /// <summary>Opens the token file store (an <see cref="OpenTokenStoreRequest"/>: the globalized user://, keyed by the machine id).</summary>
+    public void OpenTokenStore(string requestJson)
+    {
+        var request = Parse<OpenTokenStoreRequest>(requestJson);
+        _store?.Dispose();
+        _store = new TokenStore(request.Directory, request.MachineId);
+        _store.Warning += message => GD.PushWarning("[auth] " + message);
+    }
+
+    /// <summary>GET /api/v1/auth/config; completes with an AuthConfigResponse (and remembers it for the calls below).</summary>
+    public long GetAuthConfig() => Start(async client =>
+    {
+        var config = await client.GetAuthConfigAsync();
+        if (_authConfig?.Issuer != config.Issuer || _authConfig?.ClientId != config.ClientId)
+        {
+            _oidc = null;
+#if DEBUG
+            _testAccounts = null;
+#endif
+        }
+
+        _authConfig = config;
+        return config;
+    });
+
+    /// <summary>Starts a browser sign-in; completes with <c>{"authorizeUrl": string}</c> to open.</summary>
+    public long BeginSignIn() => Start(async _ =>
+    {
+        Store();   // before the browser round trip: a sign-in with nowhere to keep its token would be lost
+        _signInCancelled = false;
+        var oidc = await OidcAsync();
+        if (_signInCancelled)
+        {
+            // Cancel pressed while the realm was being looked up (review fix 2026-12-05): no listener, no browser.
+            throw new AuthException(AuthFailure.Cancelled, "The sign-in was cancelled.");
+        }
+
+        if (_pending is { } previous)
+        {
+            previous.Cancel();
+            previous.Dispose();   // its CompleteSignIn (if any) ends Cancelled
+        }
+
+        _pending = NativeSignIn.Begin(oidc, RequireConfig().Scopes);
+        return new AuthorizeStart(_pending.AuthorizeUrl);
+    });
+
+    /// <summary>Waits for the browser to come back (5 min), stores the refresh token, sets the bearer token; completes with a
+    /// <see cref="SignedInSession"/>. A <see cref="CompleteSignInRequest"/> naming the run's account refuses any other account
+    /// (WrongAccount): its token is revoked (best effort), never stored or used.</summary>
+    public long CompleteSignIn(string requestJson) => Start(async _ =>
+    {
+        var request = Parse<CompleteSignInRequest>(requestJson);
+        var pending = _pending ?? throw new AuthException(AuthFailure.Cancelled, "No sign-in was started (or it was cancelled).");
+        _completing = true;
+        try
+        {
+            var tokens = await pending.CompleteAsync();
+            if (_signInCancelled)   // Cancel came after the browser's answer was exchanged (review fix 2026-12-05)
+            {
+                await RevokeRefusedAsync(tokens);
+                throw new AuthException(AuthFailure.Cancelled, "Sign-in cancelled.");
+            }
+
+            if (request.ExpectedSubject is { Length: > 0 } expected && tokens.Subject != expected)
+            {
+                await RevokeRefusedAsync(tokens);
+                throw new AuthException(AuthFailure.WrongAccount, "This run belongs to another account.");
+            }
+
+            await Store().SaveAsync(new StoredToken(tokens.RefreshToken, tokens.Subject, tokens.Username, RequireConfig().Issuer));
+            return SignedIn(tokens);
+        }
+        finally
+        {
+            _completing = false;
+            pending.Dispose();
+            if (ReferenceEquals(_pending, pending))
+            {
+                _pending = null;
+            }
+        }
+    });
+
+    /// <summary>A sign-in the game refuses (cancelled, or another account than the run's): its token is revoked, best effort,
+    /// and never stored or used.</summary>
+    private async Task RevokeRefusedAsync(TokenSet tokens)
+    {
+        try
+        {
+            await (await OidcAsync()).RevokeAsync(tokens.RefreshToken);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            GD.PushWarning("[auth] could not revoke a refused sign-in's token: " + e.Message);
+        }
+    }
+
+    /// <summary>The player pressed Cancel on the waiting screen.</summary>
+    public void CancelSignIn()
+    {
+        _signInCancelled = true;   // a BeginSignIn still looking up the realm stops before it listens
+        if (_pending is { } pending)
+        {
+            pending.Cancel();
+            if (!_completing)
+            {
+                pending.Dispose();   // nobody waits on it: close its loopback listener now
+            }
+        }
+
+        _pending = null;
+    }
+
+    /// <summary>The quit path (review fix 2026-12-05): a refresh token kept in memory after a busy save is written before the
+    /// game exits, waiting at most 3 s for the file's lock. Run off Godot's thread so the wait cannot deadlock on it.</summary>
+    public override void _ExitTree()
+    {
+        if (_store is not { } store)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!Task.Run(() => store.FlushAsync()).Wait(TimeSpan.FromSeconds(3)))
+            {
+                GD.PushWarning("[auth] the sign-in could not be saved before quitting (the token file stayed busy)");
+            }
+        }
+        catch (AggregateException e)
+        {
+            GD.PushWarning("[auth] the sign-in could not be saved before quitting: " + e.InnerException?.Message);
+        }
+    }
+
+    /// <summary>Who the stored sign-in belongs to; completes with <c>{"subject", "username"}</c> or "null" (none, or a file that
+    /// does not decrypt).</summary>
+    public long LoadStoredAccount() => Start(async _ =>
+        await Store().LoadAsync() is { } stored ? new StoredAccount(stored.Subject, stored.Username) : null);
+
+    /// <summary>Refreshes the stored sign-in under the token file's lock and sets the bearer token; completes like
+    /// <see cref="CompleteSignIn"/>. A refresh already in flight is shared.</summary>
+    public long Refresh() => Start(async _ =>
+    {
+        // The token goes back only to the issuer that gave it: a server naming another realm gets the sign-in screen, not the
+        // token (security review 2026-12-05). The file is untouched until the player signs in there (one sign-in per install).
+        if (await Store().LoadAsync() is { } stored && stored.Issuer != RequireConfig().Issuer)
+        {
+            throw new AuthException(AuthFailure.SignInExpired, "The stored sign-in belongs to another realm.");
+        }
+
+        var oidc = await OidcAsync();
+        return SignedIn(await Store().RefreshUnderLockAsync(oidc.RefreshAsync));
+    });
+
+    /// <summary>Sign out (spec player-auth 2.4): drop the bearer token, read the token, clear the store, then revoke it (best
+    /// effort, 10 s). Clearing first (review fix 2026-12-05): a sign-out that can't delete the file fails before anything is
+    /// revoked, so the player stays signed in with a working token. Completes with "true".</summary>
+    public long SignOut() => Start(async _ =>
+    {
+        SetToken("");   // first: whatever the store does below, this game stops calling as that player
+        var stored = await Store().LoadAsync();
+        await Store().ClearAsync();
+        if (stored is not null && _authConfig is not null && stored.Issuer == _authConfig.Issuer)
+        {
+            try
+            {
+                await (await OidcAsync()).RevokeAsync(stored.RefreshToken);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                // Unreachable or a broken discovery answer: the token then dies at its idle expiry (spec player-auth F7).
+                GD.PushWarning("[auth] the sign-out could not revoke the token: " + e.Message);
+            }
+        }
+
+        return true;
+    });
+
+    /// <summary>Writes a sign-in kept in memory after a failed save (on quit). Completes with "true".</summary>
+    public long FlushTokenStore() => Start(async _ =>
+    {
+        if (_store is not null)
+        {
+            await _store.FlushAsync();
+        }
+
+        return true;
+    });
+
+#if DEBUG
+    /// <summary>
+    /// Debug builds only (spec player-auth A6): signs in the test realm's account of a <see cref="TestAccountRequest"/> (created
+    /// if missing, with exactly its realm roles) and sets the bearer token; nothing is stored. Completes like
+    /// <see cref="CompleteSignIn"/>.
+    /// </summary>
+    public long SignInTestAccount(string requestJson) => Start(async _ =>
+    {
+        var request = Parse<TestAccountRequest>(requestJson);
+        _testAccounts ??= new TestAccounts(_identityHttp, RequireConfig().Issuer);
+        return SignedIn(await _testAccounts.SignInAsync(request.Name, request.Roles));
+    });
+#endif
 
     /// <summary>POST /api/v1/runs with a RunStartRequest; completes with a RunStartResponse.</summary>
     public long StartRun(string requestJson) =>
@@ -183,6 +406,35 @@ public partial class ServerBridge : Node
             return null;
         });
 
+    private AuthConfigResponse RequireConfig() =>
+        _authConfig ?? throw new AuthException(AuthFailure.Rejected, "GetAuthConfig was not called.");
+
+    private TokenStore Store() =>
+        _store ?? throw new AuthException(AuthFailure.Rejected, "OpenTokenStore was not called.");
+
+    private async Task<OidcClient> OidcAsync()
+    {
+        if (_oidc is null)
+        {
+            var config = RequireConfig();
+            var endpoints = await OidcClient.DiscoverAsync(_identityHttp, config.Issuer);
+            _oidc = new OidcClient(_identityHttp, endpoints, config.ClientId);
+        }
+
+        return _oidc;
+    }
+
+    private SignedInSession SignedIn(TokenSet tokens)
+    {
+        SetToken(tokens.AccessToken);
+        // Seconds, not a time: GDScript counts them on its own monotonic clock (a wrong system clock can't confuse it).
+        var seconds = Math.Max(0, (tokens.AccessExpiresAt - DateTimeOffset.UtcNow).TotalSeconds);
+        return new SignedInSession(Math.Round(seconds), tokens.Subject, tokens.Username);
+    }
+
+
+
+
     private long Start<T>(Func<GameServerClient, Task<T>> call)
     {
         var id = ++_nextRequest;
@@ -207,6 +459,18 @@ public partial class ServerBridge : Node
                 ex.RetryAfter?.TotalSeconds, ex.Problem?.ExpectedSeq, ex.Problem?.LastSeq, ex.Problem?.Epoch,
                 ex.Problem?.RollbackSeq, ex.Problem?.Reason, ex.Problem?.RunId, ex.Problem?.RunStatus, ex.Problem?.CurrentSession,
                 ex.Problem?.CurrentAccountVersion);
+        }
+        catch (AuthException ex)
+        {
+            ok = false;
+            var status = ex.Failure switch
+            {
+                AuthFailure.SignInExpired => 401,
+                AuthFailure.IdentityUnreachable or AuthFailure.StoreBusy => 0,
+                _ => 400,
+            };
+            json = Error(status, null, "AuthFailure", ex.Message, null, null, null, null, null, ex.Failure.ToString(), null, null,
+                null, null);
         }
         catch (Exception ex)
         {

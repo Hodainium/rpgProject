@@ -159,14 +159,21 @@ func test_admin_calls_stay_out_of_the_player_build() -> void:
 	if skip_in_export():
 		return
 	var bridge := FileAccess.get_file_as_string("res://net/ServerBridge.cs")
+	# Every `#if DEBUG ... #endif` section of the bridge (spec player-auth added more than one).
+	var sections: Array[Vector2i] = []
 	var open_at := bridge.find("#if DEBUG")
-	var close_at := bridge.find("#endif", open_at)
-	check(open_at >= 0 and close_at > open_at, "the bridge has a debug-only section")
-	for method in ["PutRewardRule", "ListRewardRules", "ResetRewardCycle", "PutPackType", "ListPackTypes", "PutCardRate", "ListCardRates"]:
-		var at := bridge.find("public long " + method)
-		check(at > open_at and at < close_at, "%s is compiled only in debug builds" % method)
-	var compression := bridge.find("public void SetCompression")   # spec upload-compression 3: dev builds only
-	check(compression > open_at and compression < close_at, "SetCompression is compiled only in debug builds")
+	while open_at >= 0:
+		var close_at := bridge.find("#endif", open_at)
+		sections.append(Vector2i(open_at, close_at))
+		open_at = bridge.find("#if DEBUG", close_at)
+	check(not sections.is_empty() and sections.all(func(s: Vector2i) -> bool: return s.y > s.x), "the bridge has debug-only sections")
+	var debug_only := func(at: int) -> bool:
+		return at >= 0 and sections.any(func(s: Vector2i) -> bool: return at > s.x and at < s.y)
+	for method in ["PutRewardRule", "ListRewardRules", "ResetRewardCycle", "PutPackType", "ListPackTypes", "PutCardRate", "ListCardRates",
+			"SignInTestAccount"]:   # spec player-auth A6: test accounts only in debug builds
+		check(debug_only.call(bridge.find("public long " + method)), "%s is compiled only in debug builds" % method)
+	# spec upload-compression 3: dev builds only
+	check(debug_only.call(bridge.find("public void SetCompression")), "SetCompression is compiled only in debug builds")
 	var player: Dictionary = _presets()["Windows Desktop"]
 	var files: Array[String] = []
 	_walk("res://", files)

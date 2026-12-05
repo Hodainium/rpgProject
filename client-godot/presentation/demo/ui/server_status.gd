@@ -35,7 +35,7 @@ func _watch(link: ServerLink) -> void:
 
 func refresh() -> void:
 	if _server == null or not is_instance_valid(_server):
-		var player := str(GameMain.load_setting("server", "player", ""))
+		var player: String = ctx.main.offline_player_name() if ctx != null else ""
 		%Text.text = offline_mode_format % player if player != "" else offline_mode_text
 		%Text.add_theme_color_override(&"font_color", offline_color)
 		%Text.show()

@@ -584,7 +584,6 @@ public class RunAuthorityTests(StackFixture stack)
         Assert.True(double.Parse(Value(metrics, "rpg_run_action_upload_lag_seconds_sum")!,
             System.Globalization.CultureInfo.InvariantCulture) >= 90);
         Assert.Contains("rpg_run_action_duration_seconds_bucket", metrics);
-        Assert.Contains("rpg_dev_tokens_issued_total", metrics);
     }
 
     private static async Task<string> Outcome(Task<RunActionAck> call)

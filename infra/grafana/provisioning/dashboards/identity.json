@@ -1,0 +1,145 @@
+{
+  "uid": "rpg-identity",
+  "title": "Identity (Keycloak and token checks)",
+  "tags": [
+    "rpg",
+    "identity"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Keycloak up",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "expr": "up{job=\"keycloak\"}",
+          "legendFormat": "keycloak"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Players (spec player-auth 5)",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "targets": [
+        {
+          "expr": "rpg_players",
+          "legendFormat": "players"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Sign-ins per minute, by realm",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "targets": [
+        {
+          "expr": "sum by (realm) (rate(keycloak_user_events_total{event=\"login\",error=\"\"}[5m])) * 60",
+          "legendFormat": "{{realm}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Failed sign-ins per minute, by error",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by (error) (rate(keycloak_user_events_total{event=\"login\",error!=\"\"}[5m])) * 60",
+          "legendFormat": "{{error}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Registrations and token refreshes per minute",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(keycloak_user_events_total{event=\"register\",error=\"\"}[5m])) * 60",
+          "legendFormat": "registrations"
+        },
+        {
+          "expr": "sum(rate(keycloak_user_events_total{event=\"refresh_token\",error=\"\"}[5m])) * 60",
+          "legendFormat": "refreshes"
+        },
+        {
+          "expr": "sum(rate(keycloak_user_events_total{event=\"refresh_token\",error!=\"\"}[5m])) * 60",
+          "legendFormat": "refused refreshes"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "API requests refused 401, by reason",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "targets": [
+        {
+          "expr": "sum by (reason) (rate(rpg_auth_rejected_total[5m])) * 60",
+          "legendFormat": "{{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Admin requests refused 403, by role",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "targets": [
+        {
+          "expr": "sum by (role) (rate(rpg_auth_forbidden_total[5m])) * 60",
+          "legendFormat": "{{role}}"
+        }
+      ]
+    }
+  ]
+}

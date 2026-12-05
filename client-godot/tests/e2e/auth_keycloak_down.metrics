@@ -1,0 +1,3 @@
+rpg_stairs_gate_total\{[^}]*result="open"[^}]*\} [1-9]
+rpg_steps_pending(\{[^}]*\})? 0( |$)
+! rpg_auth_rejected_total

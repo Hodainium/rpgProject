@@ -76,10 +76,10 @@ public class RunAuthorityContractTests
                     "aa06", Played)])
         },
         { "presence-request.json", new PresenceRequest(PresenceActivity.Battle) },
-        { "dev-token-request.json", new DevTokenRequest("alice") },
+        // Spec player-auth 3.1 (the dev-token records are gone with the endpoint).
         {
-            "dev-token-response.json", new DevTokenResponse("eyJhbGciOiJIUzI1NiJ9.e30.sig",
-                new DateTimeOffset(2026, 10, 28, 0, 0, 0, TimeSpan.Zero), "8f0e7c2a-1b3d-8e4f-9a5b-6c7d8e9f0a1b")
+            "auth-config-response.json", new AuthConfigResponse("http://127.0.0.1:8080/realms/rpg", "rpg-game",
+                ["openid", "offline_access"])
         },
     };
 
