@@ -17,6 +17,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rpg.GameServerApi\Rpg.GameServerApi.csproj" />
     <ProjectReference Include="..\..\src\Rpg.Client\Rpg.Client.csproj" />
+    <!-- Spec player-auth 6.2: test accounts in the test realm (KeycloakAuthTests). -->
+    <ProjectReference Include="..\..\src\Rpg.Client.Testing\Rpg.Client.Testing.csproj" />
   </ItemGroup>
 
   <ItemGroup>

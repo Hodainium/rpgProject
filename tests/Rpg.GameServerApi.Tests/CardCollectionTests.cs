@@ -3,7 +3,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Rpg.Client;
 using Rpg.Contracts.Api.V1;
-using Rpg.Contracts.Auth;
 using Rpg.Contracts.Cards;
 using Rpg.Contracts.Runs;
 using Rpg.Economy.Cards;
@@ -25,7 +24,7 @@ public class CardCollectionTests(StackFixture stack)
         ["Cards:Enabled"] = "true",
         ["Outbox:Enabled"] = "false",
         ["Monitors:Interval"] = "01:00:00",
-        ["Auth:DevAdmins:0"] = "designer",
+        ["Test:Admins:0"] = "designer",
     };
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -49,12 +48,10 @@ public class CardCollectionTests(StackFixture stack)
         return factory;
     }
 
-    private static async Task<(GameServerClient Client, string PlayerId)> PlayerAsync(ApiFactory factory, string name)
+    private static Task<(GameServerClient Client, string PlayerId)> PlayerAsync(ApiFactory factory, string name)
     {
-        var client = new GameServerClient(factory.CreateClient());
-        var token = await client.GetDevTokenAsync(new DevTokenRequest(name), Ct);
-        client.AccessToken = token.AccessToken;
-        return (client, token.PlayerId);
+        var token = factory.TokenFor(name);
+        return Task.FromResult((new GameServerClient(factory.CreateClient(), token.AccessToken), token.PlayerId));
     }
 
     private static async Task<GameServerApiException> RefusedAsync(Func<Task> call) =>
@@ -888,15 +885,16 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Equal("110", Series(metrics, "rpg_pack_refund_gems_total"));
     }
 
-    /// <summary>Postgres is a hard dependency (the user): with it down, a login answers 503, never a token.</summary>
+    /// <summary>Postgres is a hard dependency (the user): with it down, the login's account session answers 503 (spec
+    /// player-auth: the sign-in itself is Keycloak's, so the first game call is where this shows).</summary>
     [Fact]
     public async Task Login_WithPostgresUnreachable_Is503()
     {
         await using var factory = new ApiFactory(StackFixture.Unreachable.Postgres, stack.RedisConnectionString, stack.KafkaBootstrap,
             "Development", Cards);
-        var client = new GameServerClient(factory.CreateClient());
+        var client = new GameServerClient(factory.CreateClient(), factory.TokenFor(Name()).AccessToken);
 
-        var error = await RefusedAsync(() => client.GetDevTokenAsync(new DevTokenRequest(Name()), Ct));
+        var error = await RefusedAsync(() => client.StartAccountSessionAsync(Ct));
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, error.StatusCode);
     }

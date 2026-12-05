@@ -28,6 +28,10 @@ extends UIScreen
 ## Card-ui playtest (2026-11-18): only in local mode with a server in the Settings; links it again behind the connecting
 ## pop-up (whose Go offline returns here).
 @export var go_online_text: String = "Go online"
+## Spec player-auth 2.1: the same button while the linked server waits for the player to sign in; it opens this screen, which
+## also opens by itself when the link asks.
+@export var sign_in_text: String = "Sign in"
+@export var sign_in_scene: PackedScene = preload("res://presentation/demo/ui/sign_in.tscn")
 
 var _server: ServerLink
 var _info: Dictionary = {}
@@ -81,7 +85,8 @@ func refresh() -> void:
 	_generation += 1
 	var generation := _generation
 	%ModeLine.text = ctx.main.mode_line()
-	%GoOnline.visible = ctx.main.can_go_online()
+	%GoOnline.visible = ctx.main.can_go_online() or _needs_sign_in()
+	%GoOnline.text = sign_in_text if _needs_sign_in() else go_online_text
 	if _server != null and is_instance_valid(_server):
 		%ModeLine.add_theme_color_override(&"font_color", synced_tag_color if _server.connected() else offline_color)
 	else:
@@ -113,7 +118,25 @@ func _show_unopened() -> void:
 		%OpenPacks.text = open_packs_count_text % unopened
 
 
+func _needs_sign_in() -> bool:
+	return ctx.main.server != null and ctx.main.server.needs_sign_in
+
+
+## Spec player-auth 2.1: the Sign in button. The screen also opens by itself when the link asks (connecting_popup listens: it
+## lives through runs, this menu does not).
+func _open_sign_in(reason: String = "") -> void:
+	if ctx == null or ctx.ui == null:
+		return
+	var top: UIScreen = ctx.ui.top(&"UI.Layer.Menu")
+	if top != null and top.source_scene == sign_in_scene:
+		return
+	ctx.ui.push(&"UI.Layer.Menu", sign_in_scene, {"reason": reason})
+
+
 func _go_online() -> void:
+	if _needs_sign_in():
+		_open_sign_in()
+		return
 	%Error.text = ""
 	var error: String = await ctx.main.go_online()
 	if not is_instance_valid(self) or error == GameMain.GO_ONLINE_STOPPED:

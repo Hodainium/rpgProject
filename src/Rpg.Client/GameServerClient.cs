@@ -17,7 +17,7 @@ namespace Rpg.Client;
 /// Typed client for Rpg.GameServerApi. The caller owns the <see cref="HttpClient"/> and sets its
 /// <see cref="HttpClient.BaseAddress"/> (with a trailing slash); routes here are relative.
 /// <paramref name="accessToken"/>: the bearer token sent on every request (spec server-authority 3.2), also settable
-/// later through <see cref="AccessToken"/> (e.g. after <see cref="GetDevTokenAsync"/>).
+/// later through <see cref="AccessToken"/> (a Keycloak access token, spec player-auth; see <c>Rpg.Client.Auth</c>).
 /// <paramref name="compression"/>: how request bodies are compressed (spec upload-compression 3); default on.
 /// </summary>
 public sealed class GameServerClient(HttpClient http, string? accessToken = null, UploadCompression? compression = null)
@@ -29,11 +29,9 @@ public sealed class GameServerClient(HttpClient http, string? accessToken = null
     /// <see cref="UploadCompression.CompressAbove"/> bytes and up. Settable, so a dev tool can turn it off.</summary>
     public UploadCompression Compression { get; set; } = compression ?? new UploadCompression();
 
-    /// <summary>POST /api/v1/auth/dev-token (Development only): a token for a player name. Does not set
-    /// <see cref="AccessToken"/>.</summary>
-    public Task<DevTokenResponse> GetDevTokenAsync(DevTokenRequest request, CancellationToken ct = default) =>
-        RequiredAsync<DevTokenResponse>(HttpMethod.Post, "api/v1/auth/dev-token",
-            JsonContent.Create(request, options: RpgJson.Options), ct);
+    /// <summary>GET /api/v1/auth/config (anonymous, spec player-auth A10): the realm and client the game signs in with.</summary>
+    public Task<AuthConfigResponse> GetAuthConfigAsync(CancellationToken ct = default) =>
+        RequiredAsync<AuthConfigResponse>(HttpMethod.Get, "api/v1/auth/config", null, ct);
 
     public Task<ServerInfoResponse> GetInfoAsync(CancellationToken ct = default) =>
         RequiredAsync<ServerInfoResponse>(HttpMethod.Get, "api/v1/info", null, ct);

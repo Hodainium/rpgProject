@@ -1,19 +1,25 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.Protocols;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Rpg.Contracts.Serialization;
+using Rpg.GameServerApi.Auth;
 
 namespace Rpg.GameServerApi.Tests.Infrastructure;
 
 /// <summary>
 /// Hosts the real server in-process with the dependency addresses a test chooses. The environment defaults to
 /// "Testing" (skips appsettings.Development.json and user secrets, so only these settings apply); run tests use
-/// "Development", where dev tokens are issued, with every setting they rely on given here (rate limits far above
-/// what a test does, unless the test sets its own).
+/// "Development", with every setting they rely on given here (rate limits far above what a test does, unless the test sets
+/// its own). Tokens (spec player-auth A13): the API trusts <see cref="TestTokens"/>'s in-process key in place of a realm's
+/// JWKS, unless <see cref="RealIdentityProvider"/> is set (the Keycloak tests).
 /// </summary>
 public sealed class ApiFactory(string postgres, string redis, string kafka, string environment = "Testing",
     IReadOnlyDictionary<string, string?>? settings = null) : WebApplicationFactory<Program>
@@ -25,6 +31,18 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
     public string TopicPrefix { get; } = settings?.GetValueOrDefault("Kafka:TopicPrefix") ?? $"t{Guid.NewGuid():N}.";
 
     public string KafkaBootstrap => kafka;
+
+    /// <summary>Spec player-auth 6.2: validate against the realm at <c>Auth:Authority</c> (a real Keycloak), not the test key.</summary>
+    public bool RealIdentityProvider { get; init; }
+
+    /// <summary>
+    /// A token for a test player (the same id for the same name). Names listed under <c>Test:Admins</c> in this factory's
+    /// settings carry the economy-admin and ops-admin realm roles (they replace the old <c>Auth:DevAdmins</c>).
+    /// </summary>
+    public TestToken TokenFor(string name) => TestTokens.Issue(name,
+        settings?.Any(kv => kv.Key.StartsWith("Test:Admins:", StringComparison.Ordinal) && kv.Value == name) == true
+            ? [PlayerAuth.EconomyAdminRole, PlayerAuth.OpsAdminRole]
+            : []);
 
     /// <summary>
     /// Deletes this factory's topics after the host stopped: the shared broker caps partitions by memory, and a full run starts
@@ -53,7 +71,6 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
 
     public const string TestSeedSecret = "test-floor-seed-secret-0123456789abcdef";
     public const string TestRuleset = "4.7.2.stable.mono+0123456789abcdef";
-    public const string TestSigningKey = "test-jwt-signing-key-0123456789abcdef";
 
     public static ApiFactory AllUp(StackFixture stack) =>
         new(stack.PostgresConnectionString, stack.RedisConnectionString, stack.KafkaBootstrap);
@@ -81,8 +98,7 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
                 ["Seeds:Secret"] = TestSeedSecret,
                 ["Ruleset:AcceptAny"] = "false",
                 ["Ruleset:Accepted:0"] = TestRuleset,
-                ["Auth:SigningKey"] = TestSigningKey,
-                ["Auth:DevTokens"] = "true",
+                ["Auth:Authority"] = TestTokens.Issuer,
                 ["Cards:Enabled"] = "false",   // spec card-collection: the card tests turn it on over their own fixtures
 
             };
@@ -99,6 +115,19 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
 
             config.AddInMemoryCollection(values);
         });
+        if (!RealIdentityProvider)
+        {
+            // The configuration the realm's discovery document would give, with the test key: no metadata fetch.
+            builder.ConfigureTestServices(services => services.PostConfigure<JwtBearerOptions>(
+                JwtBearerDefaults.AuthenticationScheme, jwt =>
+                {
+                    var configuration = new OpenIdConnectConfiguration { Issuer = TestTokens.Issuer };
+                    configuration.SigningKeys.Add(TestTokens.Key);
+                    jwt.Configuration = configuration;
+                    // The handler reads keys through its configuration manager (made from the authority before this runs).
+                    jwt.ConfigurationManager = new StaticConfigurationManager<OpenIdConnectConfiguration>(configuration);
+                }));
+        }
     }
 }
 

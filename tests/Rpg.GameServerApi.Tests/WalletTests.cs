@@ -184,11 +184,8 @@ public class WalletTests(StackFixture stack)
         await command.ExecuteNonQueryAsync(Ct);
     }
 
-    private static async Task<Guid> PlayerIdAsync(ApiFactory factory, string name)
-    {
-        var client = new GameServerClient(factory.CreateClient());
-        return Guid.Parse((await client.GetDevTokenAsync(new Rpg.Contracts.Auth.DevTokenRequest(name), Ct)).PlayerId);
-    }
+    private static Task<Guid> PlayerIdAsync(ApiFactory factory, string name) =>
+        Task.FromResult(Guid.Parse(factory.TokenFor(name).PlayerId));
 
     /// <summary>What the worker's settlement transaction leaves behind for one mark (without the mark row itself).</summary>
     private static async Task GrantAsync(ApiFactory factory, Guid player, string battle, string character, int gems)

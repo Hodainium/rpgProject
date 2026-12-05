@@ -20,11 +20,20 @@ extends UIScreen
 @export var close_text: String = "Close"
 ## Use it here could not reach the server.
 @export var take_failed_text: String = "Your account was opened somewhere else.\nCouldn't take it back: %s"
+## Spec player-auth 2.1 (user, 2026-12-05): the sign-in screen. On the main menu it opens as soon as the server link needs a
+## sign-in; during a run (which plays on offline) it is offered under the pop-up once the run waits on the server, so a battle
+## is never interrupted. This overlay lives through runs; the main menu does not.
+@export var sign_in_scene: PackedScene = preload("res://presentation/demo/ui/sign_in.tscn")
+## The pop-up's text while a wait can't go on without a sign-in.
+@export var sign_in_wait_text: String = "Sign in to continue"
+@export var sign_in_text: String = "Sign in"
 
 var _main: GameMain
 var _server: ServerLink
 var _waited: float = -1.0  # seconds the current wait has lasted; -1 = no wait
 var _taking: bool = false
+## Why the link last asked for a sign-in ("", "expired", "signed_out"), for the screen opened from the Sign in button.
+var _sign_in_reason: String = ""
 
 
 func bind(context: UIContext) -> void:
@@ -37,9 +46,12 @@ func bind(context: UIContext) -> void:
 	%ReplacedOffline.pressed.connect(_replaced_second_button)
 	%UseHere.text = use_here_text
 	%UseHere.pressed.connect(_use_here)
+	%SignIn.text = sign_in_text
+	%SignIn.pressed.connect(func() -> void: _push_sign_in(_sign_in_reason))
 	_main = context.main
 	if context.main == null:
 		return
+	context.main.sign_in_needed.connect(_open_sign_in)
 	context.main.server_changed.connect(_watch)
 	context.main.mode_changed.connect(func(_mode: String) -> void: _update_replaced_offline())
 	_watch(context.main.server)
@@ -70,13 +82,17 @@ func _on_waiting(text: String) -> void:
 	%Text.text = text
 	if _waited < 0.0:
 		_waited = 0.0
-	if _waited >= show_after_seconds:
+	if _waited >= show_after_seconds and not _sign_in_open():
 		%Popup.show()
 		get_viewport().gui_release_focus()  # Enter must not press a button under the pop-up (Go offline takes it when it shows)
 
 
 func _process(delta: float) -> void:
+	if _sign_in_open():
+		%Popup.hide()   # the sign-in screen is on top: the pop-up (which blocks clicks) waits behind it until it closes
+		return
 	if %Popup.visible:
+		_update_sign_in_offer()
 		var offer := _offers_go_offline_now()
 		if offer and not %GoOffline.visible:
 			%GoOffline.show()
@@ -167,3 +183,44 @@ func _use_here() -> void:
 	%UseHere.disabled = false
 	if not taken["ok"] and link == _server:
 		%ReplacedText.text = take_failed_text % ServerLink.describe(taken["error"])
+
+
+## The link needs a sign-in: on the main menu the screen opens now; in a run the pop-up offers it once the run waits.
+func _open_sign_in(reason: String = "") -> void:
+	_sign_in_reason = reason
+	if _main != null and _main.mode == "menu":
+		_push_sign_in(reason)
+
+
+## Pushes the sign-in screen on the Menu layer (once: a second ask while it shows changes nothing).
+func _push_sign_in(reason: String) -> void:
+	if ctx == null or ctx.ui == null or _sign_in_open():
+		return
+	ctx.ui.push(&"UI.Layer.Menu", sign_in_scene, {"reason": reason})
+
+
+func _sign_in_open() -> bool:
+	if ctx == null or ctx.ui == null:
+		return false
+	var top: UIScreen = ctx.ui.top(&"UI.Layer.Menu")
+	return top != null and top.source_scene == sign_in_scene
+
+
+func _needs_sign_in() -> bool:
+	return _server != null and is_instance_valid(_server) and _server.needs_sign_in
+
+
+## While the pop-up shows: "Sign in to continue" and the Sign in button when the wait can't go on without one.
+func _update_sign_in_offer() -> void:
+	var offer := _needs_sign_in()
+	%Text.text = sign_in_wait_text if offer else _server.waiting_text() if _server != null and is_instance_valid(_server) else %Text.text
+	if offer and not %SignIn.visible:
+		%SignIn.show()
+		%SignIn.grab_focus()
+	elif not offer and %SignIn.visible:
+		%SignIn.hide()
+
+
+## Whether the pop-up offers Sign in now (tests).
+func offers_sign_in() -> bool:
+	return %Popup.visible and %SignIn.visible

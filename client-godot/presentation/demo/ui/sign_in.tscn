@@ -1,0 +1,64 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://presentation/demo/ui/sign_in.gd" id="1_sign_in"]
+[ext_resource type="Script" path="res://game/ui/ui_back_button.gd" id="2_back"]
+
+[node name="SignIn" type="CenterContainer"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_sign_in")
+focus_on_activate = NodePath("Panel/Margin/Box/SignIn")
+
+[node name="Panel" type="PanelContainer" parent="."]
+custom_minimum_size = Vector2(460, 0)
+layout_mode = 2
+
+[node name="Margin" type="MarginContainer" parent="Panel"]
+layout_mode = 2
+theme_override_constants/margin_left = 24
+theme_override_constants/margin_top = 24
+theme_override_constants/margin_right = 24
+theme_override_constants/margin_bottom = 24
+
+[node name="Box" type="VBoxContainer" parent="Panel/Margin"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Title" type="Label" parent="Panel/Margin/Box"]
+layout_mode = 2
+theme_type_variation = &"Title"
+text = "Sign in"
+horizontal_alignment = 1
+
+[node name="Status" type="Label" parent="Panel/Margin/Box"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(412, 0)
+layout_mode = 2
+theme_type_variation = &"Warning"
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="SignIn" type="Button" parent="Panel/Margin/Box"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Sign in"
+
+[node name="Cancel" type="Button" parent="Panel/Margin/Box"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+text = "Cancel"
+
+[node name="GoOffline" type="Button" parent="Panel/Margin/Box"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Go offline"
+
+[node name="Back" type="Button" parent="Panel/Margin/Box"]
+layout_mode = 2
+text = "Back"
+script = ExtResource("2_back")

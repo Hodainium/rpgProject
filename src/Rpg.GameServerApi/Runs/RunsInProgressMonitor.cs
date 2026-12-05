@@ -16,6 +16,7 @@ public sealed class RunsInProgressMonitor(RunStore store, RpgMetrics metrics, IO
             try
             {
                 metrics.SetRunsInProgress(await store.CountActiveAsync(stoppingToken));
+                metrics.SetPlayers(await store.CountPlayersAsync(stoppingToken));   // spec player-auth 5
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Spec player-auth 3.5: reloads realm files into the local Keycloak. --import-realm keeps a realm that already exists, so a
+# changed infra/keycloak/realms/<realm>.json needs this: the named realms are deleted (WITH THEIR ACCOUNTS: local dev only)
+# and Keycloak restarts, importing them again.
+#   tools/keycloak_reimport.sh [realm ...]     (default: rpg rpg-test)
+# Reads the admin login from infra/.env (KEYCLOAK_ADMIN, KEYCLOAK_ADMIN_PASSWORD); never prints it.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+compose=(docker compose -f "$root/infra/docker-compose.yml")
+base=http://127.0.0.1:8080
+[[ -f $root/infra/.env ]] || { echo "keycloak_reimport.sh: no infra/.env (copy infra/.env.example)"; exit 1; }
+{ _xtrace=$-; set +x; } 2> /dev/null; set -a; source <(tr -d '\r' < "$root/infra/.env"); set +a; [[ $_xtrace == *x* ]] && set -x   # never traced: infra/.env holds secrets
+(( $# )) && realms=("$@") || realms=(rpg rpg-test)
+
+# printf, not <<<: --data-urlencode name@- keeps a trailing newline.
+token=$(printf '%s' "$KEYCLOAK_ADMIN_PASSWORD" | curl -sf "$base/realms/master/protocol/openid-connect/token" \
+	-d grant_type=password -d client_id=admin-cli --data-urlencode "username=$KEYCLOAK_ADMIN" --data-urlencode "password@-" \
+	| python -c "import sys, json; print(json.load(sys.stdin)['access_token'])") \
+	|| { echo "keycloak_reimport.sh: cannot sign in to the admin API on $base (is Keycloak up?)"; exit 1; }
+
+for realm in "${realms[@]}"; do
+	[[ $realm == master ]] && { echo "keycloak_reimport.sh: refusing to delete master"; exit 1; }
+	code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $token" "$base/admin/realms/$realm")
+	case $code in
+		204) echo "deleted realm $realm" ;;
+		404) echo "realm $realm did not exist" ;;
+		*) echo "keycloak_reimport.sh: deleting $realm answered $code"; exit 1 ;;
+	esac
+done
+
+echo "restarting keycloak (imports the missing realms)"
+"${compose[@]}" restart keycloak > /dev/null
+for _ in $(seq 1 180); do
+	status=$(docker inspect -f '{{.State.Health.Status}}' rpg-keycloak-1 2> /dev/null | tr -d '\r')
+	[[ $status == healthy ]] && { echo "keycloak is ready"; exit 0; }
+	sleep 1
+done
+echo "keycloak_reimport.sh: keycloak is not healthy, see: docker compose logs keycloak"
+exit 1

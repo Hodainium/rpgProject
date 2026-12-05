@@ -1,7 +1,5 @@
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
-using Microsoft.IdentityModel.Tokens;
 using Npgsql;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
@@ -65,26 +63,9 @@ builder.Services.AddSingleton<RunSummaryCache>();
 builder.Services.AddOptions<MonitorOptions>().BindConfiguration(MonitorOptions.Section);
 builder.Services.AddHostedService<RunsInProgressMonitor>();
 
-// Part B: bearer tokens, the action log, battle sessions, presence and rate limits.
-builder.Services.AddOptions<AuthOptions>().BindConfiguration(AuthOptions.Section)
-    .Validate(o => o.SigningKey.Length >= 32, "Auth:SigningKey must be at least 32 characters (user-secrets in development).")
-    .ValidateOnStart();
-builder.Services.AddSingleton<DevTokenIssuer>();
-builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
-builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
-    .Configure<IOptions<AuthOptions>>((jwt, auth) =>
-    {
-        jwt.MapInboundClaims = false;  // keep "sub" and "name" as issued
-        jwt.TokenValidationParameters = new TokenValidationParameters
-        {
-            ValidIssuer = AuthOptions.Issuer,
-            ValidAudience = AuthOptions.Audience,
-            IssuerSigningKey = auth.Value.Key(),
-            ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
-            ClockSkew = TimeSpan.FromSeconds(30),
-        };
-    });
-builder.Services.AddAuthorization();
+// Part B: bearer tokens (spec player-auth: Keycloak's, checked locally against its JWKS), the action log, battle sessions,
+// presence and rate limits.
+builder.Services.AddPlayerAuth();
 builder.Services.AddOptions<RunOptions>().BindConfiguration(RunOptions.Section);
 builder.Services.AddOptions<Rpg.Economy.RunVerifyOptions>().BindConfiguration(Rpg.Economy.RunVerifyOptions.Section);
 builder.Services.AddSingleton<BattleSessionCache>();

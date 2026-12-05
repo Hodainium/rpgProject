@@ -28,7 +28,7 @@ public class RewardRuleTests(StackFixture stack)
     {
         ["Outbox:Enabled"] = "false",
         ["Monitors:Interval"] = "01:00:00",
-        ["Auth:DevAdmins:0"] = "designer",
+        ["Test:Admins:0"] = "designer",
     };
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -176,30 +176,6 @@ public class RewardRuleTests(StackFixture stack)
         Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM reward_rules"));
         Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM reward_cycle_resets"));
         Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));
-    }
-
-    [Fact]
-    public async Task DevAdmins_HasNoEffectOutsideDevelopment()
-    {
-        var options = Options.Create(new AuthOptions { SigningKey = ApiFactory.TestSigningKey, DevAdmins = ["designer"] });
-
-        var production = new DevTokenIssuer(options, TimeProvider.System, new StubEnvironment(Environments.Production)).Issue("designer");
-        var development = new DevTokenIssuer(options, TimeProvider.System, new StubEnvironment(Environments.Development)).Issue("designer");
-        var other = new DevTokenIssuer(options, TimeProvider.System, new StubEnvironment(Environments.Development)).Issue("alice");
-
-        Assert.False(HasRole(production.AccessToken));
-        Assert.True(HasRole(development.AccessToken));
-        Assert.False(HasRole(other.AccessToken));
-
-        // And a real server outside Development refuses the dev-token endpoint, so no token with the role exists at all.
-        await using var testing = await ApiFactory.RunsAsync(stack, environment: "Testing", settings: Admin);
-        var error = await Assert.ThrowsAsync<GameServerApiException>(
-            () => new GameServerClient(testing.CreateClient()).GetDevTokenAsync(new Rpg.Contracts.Auth.DevTokenRequest("designer"), Ct));
-        Assert.Equal(HttpStatusCode.NotFound, error.StatusCode);
-
-        static bool HasRole(string token) =>
-            new Microsoft.IdentityModel.JsonWebTokens.JsonWebToken(token).Claims
-                .Any(c => c.Type == "role" && c.Value == "economy-admin");
     }
 
     [Fact]

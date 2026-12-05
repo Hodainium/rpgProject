@@ -108,6 +108,12 @@ layout_mode = 2
 size_flags_horizontal = 3
 text = "Disconnect"
 
+[node name="SignOut" type="Button" parent="Panel/Margin/Box/ServerButtons"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Sign out"
+
 [node name="ServerNote" type="Label" parent="Panel/Margin/Box"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(320, 0)

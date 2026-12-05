@@ -5,7 +5,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Rpg.Client;
 using Rpg.Contracts.Api.V1;
-using Rpg.Contracts.Auth;
 using Rpg.Contracts.Cards;
 using Rpg.Contracts.Runs;
 using Rpg.GameServerApi.Tests.Infrastructure;
@@ -31,7 +30,7 @@ public class AccountSessionTests(StackFixture stack)
         ["Cards:Enabled"] = "true",
         ["Outbox:Enabled"] = "false",
         ["Monitors:Interval"] = "01:00:00",
-        ["Auth:DevAdmins:0"] = "designer",
+        ["Test:Admins:0"] = "designer",
     };
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -50,12 +49,10 @@ public class AccountSessionTests(StackFixture stack)
     }
 
     /// <summary>A device of the player: a client of its own with its own token (the same player id for the same name).</summary>
-    private static async Task<(GameServerClient Client, string PlayerId)> DeviceAsync(ApiFactory factory, string name)
+    private static Task<(GameServerClient Client, string PlayerId)> DeviceAsync(ApiFactory factory, string name)
     {
-        var client = new GameServerClient(factory.CreateClient());
-        var token = await client.GetDevTokenAsync(new DevTokenRequest(name), Ct);
-        client.AccessToken = token.AccessToken;
-        return (client, token.PlayerId);
+        var token = factory.TokenFor(name);
+        return Task.FromResult((new GameServerClient(factory.CreateClient(), token.AccessToken), token.PlayerId));
     }
 
     private static async Task<GameServerApiException> RefusedAsync(Func<Task> call) =>

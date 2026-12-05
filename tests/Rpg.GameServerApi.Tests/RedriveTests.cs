@@ -19,7 +19,7 @@ public class RedriveTests(StackFixture stack)
     {
         ["Outbox:Enabled"] = "false",
         ["Monitors:Interval"] = "01:00:00",
-        ["Auth:DevAdmins:0"] = "operator",
+        ["Test:Admins:0"] = "operator",
     };
 
     private static readonly Rpg.Contracts.Runs.RunStartRequest Start =

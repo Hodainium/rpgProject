@@ -1,5 +1,5 @@
 # Local dev infrastructure. Secrets come from infra/.env (copy .env.example).
-#   Core only:            docker compose up -d
+#   Core only:            docker compose up -d   (Postgres, Redis, Redpanda, Keycloak + its Postgres, Mailpit)
 #   With Prom + Grafana:  docker compose --profile observability up -d
 # All ports bind to 127.0.0.1 only.
 name: rpg
@@ -56,6 +56,69 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+
+  # Spec player-auth A2: Keycloak's own Postgres server (its own version, volume and credentials; not published to the host,
+  # only Keycloak reaches it). Target architecture: each service owns its database.
+  keycloak-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?set KEYCLOAK_DB_PASSWORD in infra/.env (see .env.example)}
+      POSTGRES_DB: keycloak
+    volumes:
+      - keycloakdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Spec player-auth A1: the identity provider. Realms rpg (players) and rpg-test (+ the dev-tools client and test accounts)
+  # are imported from infra/keycloak/realms at start; an existing realm is kept, so a changed
+  # realm file needs tools/keycloak_reimport.sh. start-dev is local only (production deployment: not in this slice).
+  # Fixed hostname (3.5): every token's iss is http://127.0.0.1:8080/realms/<realm> whichever address a request used; a
+  # service in a container fetches discovery and keys from http://keycloak:8080 (the back channel).
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://keycloak-postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?set KEYCLOAK_DB_PASSWORD in infra/.env (see .env.example)}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:?set KEYCLOAK_ADMIN in infra/.env (see .env.example)}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set KEYCLOAK_ADMIN_PASSWORD in infra/.env (see .env.example)}
+      KC_HOSTNAME: http://127.0.0.1:8080
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "true"
+      KC_EVENT_METRICS_USER_ENABLED: "true"
+      # Read by the realm files' ${...} placeholders.
+      KC_SMTP_HOST: mailpit
+      KC_SMTP_PORT: "1025"
+    volumes:
+      - ./keycloak/realms:/opt/keycloak/data/import:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9000:9000"   # management: /health/ready, /metrics
+    depends_on:
+      keycloak-postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    healthcheck:
+      # The image has no curl; bash's /dev/tcp asks the management port.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+  # Spec player-auth A11: catches the realms' verification and reset mails locally (web inbox and API on :8025).
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
 
   prometheus:
     image: prom/prometheus:v2.53.0
@@ -127,5 +190,6 @@ services:
 
 volumes:
   pgdata:
+  keycloakdata:
   grafanadata:
   redpandadata:

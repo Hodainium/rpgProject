@@ -295,6 +295,14 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
         return await ReadOneAsync(command, ct);
     }
 
+    /// <summary>Spec player-auth 5: the player rows (accounts that reached the game).</summary>
+    public async Task<long> CountPlayersAsync(CancellationToken ct)
+    {
+        await migrations.EnsureMigratedAsync(ct);
+        await using var command = dataSource.CreateCommand("SELECT count(*) FROM players");
+        return (long)(await command.ExecuteScalarAsync(ct))!;
+    }
+
     /// <summary>Runs with status Active, for the rpg_runs_in_progress gauge.</summary>
     public async Task<long> CountActiveAsync(CancellationToken ct)
     {

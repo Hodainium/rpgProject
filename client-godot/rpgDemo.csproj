@@ -11,4 +11,8 @@
     <!-- C# here is networking only; Rpg.Client brings Rpg.Contracts with it. No combat logic in C#. -->
     <ProjectReference Include="..\src\Rpg.Client\Rpg.Client.csproj" />
   </ItemGroup>
+  <ItemGroup Condition=" '$(Configuration)' != 'ExportRelease' ">
+    <!-- Spec player-auth A6: test-realm accounts for debug builds; the player export (ExportRelease) never contains it. -->
+    <ProjectReference Include="..\src\Rpg.Client.Testing\Rpg.Client.Testing.csproj" />
+  </ItemGroup>
 </Project>

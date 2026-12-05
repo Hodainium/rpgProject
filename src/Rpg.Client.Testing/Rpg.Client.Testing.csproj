@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Spec player-auth A6: test accounts in the test realm (rpg-test). Its own assembly so the player build never contains it:
+    the Godot project references it only outside ExportRelease, and tools/release_check.py fails if it is in the player export.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\Rpg.Client\Rpg.Client.csproj" />
+  </ItemGroup>
+</Project>

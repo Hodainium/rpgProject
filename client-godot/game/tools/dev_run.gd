@@ -6,8 +6,9 @@
 ##   godot --headless --path client-godot --quit-after 100000 res://game/tools/dev_run.tscn -- --script run.txt
 ##     [--out state.json] [--content-root res://content/] [--commands <folder of throwaway commands>] [--manual]
 ##     [--window --shots <folder>]   (--window: run without --headless so `shot <name>` can capture the screen)
-##     [--server <url> [--player <name>] | --local] [--control <folder>]   (spec dev-tools E3: server mode without touching the
-##     Settings, and the folder for `e2e` fault requests; tools/e2e.sh passes both)
+##     [--server <url> [--player <name>] [--roles economy-admin,ops-admin] | --local] [--control <folder>]   (spec dev-tools E3:
+##     server mode without touching the Settings, and the folder for `e2e` fault requests; tools/e2e.sh passes them. Spec
+##     player-auth A6: the player is the test realm's account <name> (default dev), created with those realm roles if missing)
 extends Node
 
 const GAME := preload("res://game/game_main.tscn")
@@ -52,6 +53,8 @@ func _ready() -> void:
 			print("dev_run: can't link to %s (is the C# assembly built?)" % server_url)
 			get_tree().quit(1)
 			return
+		var roles := _arg(args, "--roles", "")
+		link.test_roles = Array(roles.split(",", false)) if roles != "" else []
 		game.use_server(link)
 	if _arg(args, "--shots", "") != "":
 		console.shots_dir = _arg(args, "--shots", "")

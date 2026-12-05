@@ -85,6 +85,12 @@ visible = false
 layout_mode = 2
 text = "Go offline"
 
+[node name="SignIn" type="Button" parent="Popup/Center/Window/Margin/Box"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+text = "Sign in"
+
 [node name="Replaced" type="Control" parent="."]
 unique_name_in_owner = true
 visible = false

@@ -521,7 +521,7 @@ func test_go_online_retries_behind_the_pop_up_until_it_answers() -> void:
 	var result := {}
 	var press := func() -> void: result["error"] = await game.go_online(_link(bridge))
 	press.call()
-	check(await _until(func() -> bool: return bridge.count("GetDevToken") >= 3, 3000), "it keeps trying")
+	check(await _until(func() -> bool: return bridge.sign_ins() >= 3, 3000), "it keeps trying")
 	await _frames(2)
 	check(popup.showing() and popup.offers_go_offline(), "behind the pop-up, with Go offline")
 	eq(game.server.waiting_text(), "Connecting to the server…", "its text")
@@ -546,9 +546,9 @@ func test_go_offline_while_going_online_stays_local() -> void:
 	check(await _until(func() -> bool: return popup.offers_go_offline(), 600), "Go offline is offered")
 	popup.get_node("%GoOffline").pressed.emit()
 	eq(game.server, null, "local mode at once")
-	var tries := bridge.count("GetDevToken")
+	var tries := bridge.sign_ins()
 	await _frames(10)
-	check(bridge.count("GetDevToken") <= tries + 1, "and no more sign-in tries")
+	check(bridge.sign_ins() <= tries + 1, "and no more sign-in tries")
 	check(not popup.showing(), "the pop-up is gone")
 	# Review fix (round 3): the first Go online ended, so a second one works (it used to stay "stopped" for good).
 	await _frames(10)
@@ -562,14 +562,15 @@ func test_go_online_retries_server_errors_and_keeps_the_session() -> void:
 	game.go_online_retry_seconds = Vector2(0.02, 0.05)
 	await _frames(2)
 	var bridge := _bridge()
-	bridge.answers["GetDevToken"] = [[false, {"status": 503, "errorCode": null, "title": "Database unavailable", "detail": ""}],
+	# Spec player-auth: the API call a sign-in makes is the realm's config.
+	bridge.answers["GetAuthConfig"] = [[false, {"status": 503, "errorCode": null, "title": "Service unavailable", "detail": ""}],
 		"default"]
 	var result := {}
 	var press := func() -> void: result["error"] = await game.go_online(_link(bridge))
 	press.call()
 	check(await _until(func() -> bool: return result.has("error"), 3000), "it answers in the end")
 	eq(result["error"], "", "a 503 was retried, not taken as a refusal")
-	check(bridge.count("GetDevToken") >= 2, "signed in again after the 503")
+	check(bridge.count("GetAuthConfig") >= 2, "signed in again after the 503")
 	check(await _until(func() -> bool: return game.server.account_session == 1), "a session")
 	var sessions := bridge.count("StartAccountSession")
 	bridge.offline = true
@@ -753,7 +754,7 @@ func test_shop_offline_go_online_then_opens_the_shop() -> void:
 	await _frames(2)
 	var dialog := game.ui.top(&"UI.Layer.Modal")
 	dialog.get_node("%Yes").pressed.emit()
-	check(await _until(func() -> bool: return bridge.count("GetDevToken") >= 2, 3000), "Go online signs in, retrying")
+	check(await _until(func() -> bool: return bridge.sign_ins() >= 2, 3000), "Go online signs in, retrying")
 	bridge.offline = false
 	check(await _until(func() -> bool: return game.ui.top(MENU) != menu, 3000), "once online, the Shop opens")
 	eq(String(game.ui.top(MENU).name), "Shop", "the Shop")

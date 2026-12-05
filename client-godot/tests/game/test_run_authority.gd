@@ -222,7 +222,7 @@ func test_actions_sent_in_order() -> void:
 	var next_floor := _uploaded(bridge).filter(func(request) -> bool: return request["action"]["type"] == "next_floor")
 	eq(JSON.parse_string(bridge.of("GetFloorSeed")[0][3])["afterSeq"], int(next_floor[0]["seq"]),
 		"the stairs ask after the floor's last seq (the next_floor)")
-	eq(bridge.token, "fake-token", "with the dev token")
+	eq(bridge.count("Refresh"), 1, "signed in once (the refreshed token is the bridge's)")
 	check(bridge.of("Heartbeat").size() >= 2, "heartbeats on link and battles")
 
 
@@ -399,9 +399,8 @@ func test_token_refreshed_on_401() -> void:
 	bridge.answers["GetRun"] = [ServerMode._error(401, null, "Unauthorized"), [true, {"runId": RUN_ID}]]
 	var link := _link(bridge)
 	var result := await link.get_run(RUN_ID)
-	check(result["ok"], "a 401 fetches a fresh token and tries once more")
-	eq(bridge.of("GetDevToken").size(), 2, "two tokens")
-	eq(JSON.parse_string(bridge.of("GetDevToken")[0][1]), {"playerName": "tester"}, "for the player's name")
+	check(result["ok"], "a 401 refreshes the token and tries once more")
+	eq(bridge.of("Refresh").size(), 2, "two refreshes")
 
 
 # --- Spec run-verify: epoch, the stairs gate, rollback, a resume before the first upload -------------------------------
