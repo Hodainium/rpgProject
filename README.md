@@ -115,12 +115,12 @@ docker compose up -d                         # Postgres, Redis, Redpanda
 docker compose --profile observability up -d # + Prometheus (9090) and Grafana (3000)
 ```
 
-The server needs two development secrets (see `infra/.env.example`):
+The server needs one development secret (see `infra/.env.example`); player accounts live in Keycloak (admin console on
+http://127.0.0.1:8080/admin, local mail in Mailpit on http://127.0.0.1:8025):
 
 ```sh
 cd src/Rpg.GameServerApi
 dotnet user-secrets set Seeds:Secret <32+ characters>
-dotnet user-secrets set Auth:SigningKey <32+ characters>
 ```
 
 Then `tools/dev_stack.sh start` runs the infrastructure, the API (port 5000) and a verifier worker (port 5100) in one

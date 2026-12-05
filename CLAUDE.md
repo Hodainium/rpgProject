@@ -25,16 +25,17 @@ here it affects, and keep this file under 24 KB (checked by `RepoDocsTests` in `
 | `client-godot/tests/` | In-house GDScript test runner (`run_tests.tscn`, ~1490 tests), fixtures and goldens in `tests/fixtures/`, e2e scenarios in `tests/e2e/`. |
 | `Rpg.slnx` + `global.json` | Root solution (all .NET projects plus `rpgDemo.csproj`); .NET SDK 10.0.402; Microsoft.Testing.Platform; versions in `Directory.Packages.props`. |
 | `src/Rpg.Contracts/` | Wire contracts only (records, `RpgJson`, `ApiErrors`): runs, battles, steps, auth, presence, economy, cards. No game logic. |
-| `src/Rpg.Client/` | `GameServerClient`, the typed HTTP client over the contracts (bearer token, Brotli uploads from 1 KB, `GameServerApiException`). No Godot, no game logic. |
+| `src/Rpg.Client/` | `GameServerClient`, the typed HTTP client over the contracts (bearer token, Brotli uploads from 1 KB, `GameServerApiException`); `Auth/`: the sign-in (PKCE through the system browser, OIDC client, encrypted `TokenStore`, bridge records; spec `player-auth`). No Godot, no game logic. |
+| `src/Rpg.Client.Testing/` | Debug-only test accounts on the `rpg-test` realm (`TestAccounts`); never in the player build (`tools/release_check.sh`). |
 | `src/Rpg.GameServerApi/` | ASP.NET Core 10 API on :5000: runs, floor seeds, action uploads, the stairs gate, end, resume, battles, steps, wallet, cards and packs, the account session, admin endpoints, presence, rate limits, upload limits, metrics; embedded SQL migrations (0001-0015); Redis cache-aside with Postgres fallback; the outbox relay to Kafka `verify.steps` (spec `kafka-jobs`), the lag monitor and the stale-step sweeper. **Open: no outbox or step-table retention (7b).** |
 | `src/Rpg.Economy/` | The one module for rewards, wallets, ledgers, completion marks, pending gems, the run aggregator and cards / packs (specs `economy-rewards`, `economy-challenges`, `run-verify`, `card-collection`). No game logic. |
 | `src/Rpg.Verification/` | What the API and the worker share: the Kafka job topics and client settings (`VerifyKafka`), the outbox writer, `StoredBattle`, the migration runner. No game logic. |
 | `src/Rpg.VerifierWorker/` | The verifier worker on :5100: `StepConsumer` on Kafka `verify.steps` and `RetryRelay` for the retry topics (spec `kafka-jobs`), headless Godot per step (`GodotStepRunner`), one transaction for verdict, settlement and the aggregator's decision; `infra/verifier/Dockerfile`. **Not yet: routing by ruleset version (slice 9).** |
-| `tests/` | `Rpg.Contracts.Tests` (goldens, purity guards, `RepoDocsTests`), `Rpg.GameServerApi.Tests` (Testcontainers, **Docker required**), `Rpg.VerifierWorker.Tests`; ~680 .NET tests. |
+| `tests/` | `Rpg.Contracts.Tests` (goldens, purity guards, `RepoDocsTests`), `Rpg.GameServerApi.Tests` (Testcontainers, **Docker required**), `Rpg.VerifierWorker.Tests`, `Rpg.Client.Tests`; ~790 .NET tests. |
 | `load-test/`, `web-dashboard/` | **Empty.** |
 | `specs/` | Slice specs; `specs/roadmap.md` (**build order and status: read it to know what's next**); `specs/design/` (design intent: game design, combat design, run authority decisions, target architecture, the Kafka decision, the system map). |
 | `tools/` | Watched runs (`watch.sh`), the local backend (`dev_stack.sh`), the suites (`godot_tests.sh`, `dotnet_test.sh`), exports (`export.sh`, `build_tools/*.bat`), e2e (`e2e.sh`), the Linux verifier image check, audio import, the release check. Details: `specs/dev-tools.md` and the system map. |
-| `infra/docker-compose.yml` | Postgres, Redis, Redpanda (Kafka API); Prometheus and Grafana under `observability`; the verifier under `workers`. |
+| `infra/docker-compose.yml` | Postgres, Redis, Redpanda (Kafka API), Keycloak (realms `rpg`, `rpg-test`; spec `player-auth`) on its own Postgres, Mailpit; Prometheus and Grafana under `observability`; the verifier under `workers`. |
 | `.gitattributes` | LF everywhere (CRLF only for `.sln` / `.ps1` / `.cmd` / `.bat`), binaries marked. |
 
 Do not describe or code against components listed as empty as though they exist. Update this table when that changes.
@@ -44,7 +45,7 @@ Do not describe or code against components listed as empty as though they exist.
   `POST /api/v1/runs/{id}/floors/{n}` (floor seed at the stairs), `POST /api/v1/runs/{id}/actions` (batched async
   quick messages; battles travel here), `POST /api/v1/runs/{id}/end`, `GET /api/v1/runs/current`,
   `GET /api/v1/runs/{id}/resume`, `GET /api/v1/runs/{id}/battles/{seq}` (session and, from slice 3, its verdict).
-  Auth: `POST /api/v1/auth/dev-token` (development). Cards (slice 5): collection, packs, dust and craft endpoints. Analytics read API for the
+  Auth: Keycloak accounts (spec `player-auth`; `GET /api/v1/auth/config`, tokens checked against the realm's JWKS). Cards (slice 5): collection, packs, dust and craft endpoints. Analytics read API for the
   dashboard (player behaviour aggregates). Spec for battles and runs: `specs/server-authority.md`.
 - **`src/Rpg.Contracts`**: .NET 10 class library holding only the wire contracts: HTTP request/response `record` DTOs and
   queue/event message schemas. Referenced by the server and `Rpg.Client`.

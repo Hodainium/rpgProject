@@ -5,7 +5,7 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 
 ## Next up
 The build order from here (user, 2026-11-29). The table below is sorted by slice number, not by this order.
-1. **4f `player-auth`** on Keycloak (spec drafted 2026-12-01, `specs/player-auth.md`, awaiting review).
+1. **4f `player-auth`** on Keycloak (spec `specs/player-auth.md` committed 2026-12-04; built 2026-12-05 on `feat/player-auth`, four review rounds, all suites green; PR open, awaiting the user's merge).
 2. **4b `game-analytics`**: its own service, the first Kafka fact topics and consumers.
 3. **4e `player-inbox`**: a consumer of run and economy facts.
 4. **4h `economy-split`**: Economy's own service and database, stateless verifier workers.
@@ -69,7 +69,7 @@ change log together.
 | 5j. `second-pack` | 🔨 Built 2026-11-27 on `feat/second-pack`, spec synced the same day, awaiting the user's playtest and PR; gate 346 of 600 (57.67%) against main's 296; open: one drain stalemate (seed 211944, see 5j3) (spec written 2026-11-22, roster changed 2026-11-26; `specs/second-pack.md`; the Blood Moon pack, 58 cards (30 more items in three batches of 10, all approved): the Vampire Vlad (lifesteal, HP costs), the Bloodbinder (HP-cost healer, party lifesteal, Blood Pool meter), the Vampire Hunter (crits: Focus, Silvered), the Werewolf (break and follow-ups, Wolf Form with an alternate look, permanent at level 40), the Bloodletter (DoT and support, Bleeds heal the party); 53 items, none for a single character; hooks B1-B7 (B6 bleed on hit, B7 a lifesteal stat), presentation hook P1 (state looks); all five looks and the Werewolf's transform approved (PRs #95 and the roster PR); next: `/implement second-pack`) | 2026-11-26 |
 | 5j2. `descent-lifebinder` | 🔨 Built 2026-11-28, merged the same day (PR #99), awaiting the user's playtest (D1-D5: the meter is the ult bar, Verdant Heart +30% `energy_regen`, the shapes renamed, the Crown on `bloom_meter`, the new kernel hook row aims; gate 52 of 100, Lifebinder parties 18 of 23; after the final review's Auto fixes 344 of 600; open tunable: Auto's urgent-heal threshold `HEAL_URGENT_BELOW` 35% (40 or 45 after the playtest); open, for future content: Auto and a targeted ally move with an aimed hit, and self or party ults with an aimed hit, spec 2b); spec written 2026-11-26 (`specs/descent-lifebinder.md`; after 5j: the Lifebinder moves to the Descent Pack unchanged, with its three items and its approved look, Descent 79 → 83 cards; needs 5j's B2-B4) | 2026-11-26 |
 | 5j3. `overtime-all` | ✅ Done (merged PR #105 2026-11-29; `specs/overtime-all.md`: one clock in `BattleRules` for every fight from turn 50, bosses included, the 14 per-enemy clocks removed; gate 344 of 600, unchanged, no turn limit) (user, 2026-11-27: every enemy gets an overtime clock, not only bosses and the Reflection, so no battle can stall to the 500-turn cap; closes the drain stalemates: seed 137548 (auto-support) and seed 211944 (second-pack: a lone Pyromancer against the Bound Demon's Fire drain, Auto Blocks to the cap); small, not urgent: about 1 seed in 600, a verified loss) | 2026-11-27 |
-| 4f. `player-auth` | ⏭️ Next, spec drafted 2026-12-01 (`specs/player-auth.md`, awaiting review) (user, 2026-11-28: real player accounts, email and password like Honkai and Google sign-in, in place of the Development-only dev token; 2026-11-29, user: on Keycloak, after 4i `kafka-jobs`; spec to write) | 2026-11-28 |
+| 4f. `player-auth` | 🔨 Built 2026-12-05, PR open (`specs/player-auth.md` section 0b "As built"; Google sign-in removed by the user 2026-12-05) (user, 2026-11-28: real player accounts, email and password like Honkai and Google sign-in, in place of the Development-only dev token; 2026-11-29, user: on Keycloak, after 4i `kafka-jobs`; spec to write) | 2026-11-28 |
 | 5c. `card-balance` | ⬜ Not started (after 5g-5j) | |
 | 5d. `event-pass` + `unique-events` | ✅ Done, both parts playtested (`event-pass` merged #83, signed off and spec synced 2026-11-22; `unique-events` merged #84, playtested 2026-11-22: a query event once per run, the normal-room fallback, drained pools give food; event rooms ~15 per run; gate measured, not tuned, `event-pass` section 8) | 2026-11-22 |
 | 5d2. `hash-id-lists` | ✅ Done, playtested 2026-11-22 (PR #86, `feat/hash-id-lists` (`specs/hash-id-lists.md`; run hash `run-v3`: the snapshot encoded one to one (`RunCanonical`, `RunHash`), so merged or split ids hash differently; H12: steps and resumes start from the verifier's own checkpoint state (`run_actions.verified_snapshot`, migration 0013); Godot 1226, .NET 625, e2e `snapshot_ids_forged`) | 2026-11-22 |
@@ -98,6 +98,15 @@ verification). Fix one when its code is next touched, or batch them in a `fix/` 
 - **`RunAggregator`'s `kind` argument is unused** (found 2026-11-29): `EndRunAsync` and `RollBackCoreAsync` take `kind`
   ("Step" / "Genesis") and nothing reads it; `run_rollbacks.rejected_step_no = -1` is what marks a failed start. Fix: drop
   the parameter, or store it in `run_rollbacks` if a reader needs it.
+
+## Stretch goals
+Not on the build order; picked up only if there is time and a reason (user, 2026-12-05).
+- **`deploy`: a first public deployment.** A host for the API, the verifiers and Keycloak, a domain, TLS, the deployment's
+  secret store, and real email for Keycloak's verification and reset mails (an SMTP provider such as Amazon SES or
+  Postmark: the realms' `smtpServer` gains `auth` / `starttls` / user / password from env, SPF, DKIM and DMARC on the
+  domain, a Keycloak email theme, bounces via the provider's suppression list). Until then Mailpit catches every mail
+  locally. Why a stretch goal: the project is judged on its design, tests and failure handling, which a local stack, CI
+  and a demo show; a hosted server mainly adds a link few would use (the client is a downloaded game).
 
 ## Changing the roadmap
 The roadmap is a living plan. Slices can be reordered, split, merged, added or dropped whenever the user decides.
@@ -297,6 +306,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   (workers x slots at a fixed total) and the crash test at higher slot counts.
 - 2026-12-01: 4i `kafka-jobs` merged (PR #107), its baseline measured (spec 5.4); removed from "Next up", where 4f
   `player-auth` is now first.
+- 2026-12-05: new section "Stretch goals" with `deploy` (a first public deployment with real email for Keycloak), off
+  the build order (user: deployment matters little for the project's purpose; Mailpit covers email until then).
 
 
 ## Design tuning: any time, not just in breaks
