@@ -1,0 +1,1 @@
+{"eventId":"7b664629-3fc1-5d24-857d-ecd682b6c716","type":"RunEnded","schemaVersion":1,"occurredAt":"2026-12-05T12:03:05.25+00:00","playerId":"019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a01","runId":"019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a3b","payload":{"status":"Lost","epoch":1,"lastSeq":88,"verifiedSeq":60,"floorReached":5,"endedAt":"2026-12-05T12:03:05.25+00:00"}}

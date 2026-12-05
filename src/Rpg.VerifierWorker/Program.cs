@@ -14,6 +14,7 @@ builder.Services.AddOpenTelemetry()
         .AddAspNetCoreInstrumentation()
         .AddMeter("System.Runtime")
         .AddMeter(WorkerMetrics.MeterName)
+        .AddMeter(Rpg.Verification.FactMetrics.MeterName)   // spec game-analytics 5.1: the aggregator writes facts here too
         .AddPrometheusExporter())
     .WithTracing(tracing =>
     {

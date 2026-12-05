@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Npgsql;
+using Rpg.Contracts.Facts;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
 using Rpg.Verification;
@@ -59,6 +60,63 @@ public static class RunAggregator
             return AggregateResult.NoOp();
         }
 
+        var result = await RunCoreAsync(connection, transaction, runId, run, options, now, ct);
+        if (result.Changed)
+        {
+            await WriteFactsAsync(connection, transaction, runId, run, result, now, ct);
+        }
+        else if (run.Status is "Lost" or "Abandoned" && run.LastSeq == 0)
+        {
+            // An ended run with nothing left to verify but its genesis step (abandoned before any upload): that step's verdict
+            // is what makes it a verified run (G22's shared check; a no-op once written).
+            await RunFacts.RunVerifiedIfCompleteAsync(connection, transaction, runId, now, ct);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Spec game-analytics G10, G22: the facts of what this pass changed, in its transaction, from the run as it was locked
+    /// (<paramref name="before"/>) and as the tables hold it now. Every id is deterministic, so a pass run again writes nothing new.
+    /// </summary>
+    private static async Task WriteFactsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
+        RunRow before, AggregateResult result, DateTimeOffset now, CancellationToken ct)
+    {
+        if (await RunFacts.ReadRunAsync(connection, transaction, runId, ct) is not { } after)
+        {
+            return;
+        }
+
+        if (after.VerifiedSeq > before.VerifiedSeq)
+        {
+            // The prefix moved within the epoch the pass started in (a rollback in this pass starts the next one after it).
+            await RunFacts.PrefixAdvancedAsync(connection, transaction, after.PlayerId, runId,
+                new PrefixAdvanced(before.Epoch, after.VerifiedSeq), now, ct);
+            await RunFacts.ActionsVerifiedAsync(connection, transaction, after.PlayerId, runId, before.VerifiedSeq + 1,
+                after.VerifiedSeq, now, ct);
+        }
+
+        if (result.FloorsVerified > 0)
+        {
+            await RunFacts.FloorsVerifiedAtAsync(connection, transaction, after.PlayerId, runId, before.Epoch, now, ct);
+        }
+
+        if (result.Result is "rolled_back" or "rejected")
+        {
+            await RunFacts.RunRolledBackAsync(connection, transaction, after.PlayerId, runId, after.Epoch, now, ct);
+        }
+
+        if (result.StatusChanged)
+        {
+            await RunFacts.RunEndedAsync(connection, transaction, runId, now, ct);
+        }
+
+        await RunFacts.RunVerifiedIfCompleteAsync(connection, transaction, runId, now, ct);
+    }
+
+    private static async Task<AggregateResult> RunCoreAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid runId, RunRow run, RunVerifyOptions options, DateTimeOffset now, CancellationToken ct)
+    {
         var verified = run.VerifiedSeq;
         var floorsVerified = 0;
         var released = new PendingGems.ReleaseResult(0, 0, 0);

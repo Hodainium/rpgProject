@@ -1,0 +1,656 @@
+{
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "type": {
+      "type": "string"
+    },
+    "schemaVersion": {
+      "type": [
+        "string",
+        "integer"
+      ],
+      "pattern": "^-?(?:0|[1-9]\\d*)$"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "playerId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "runId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "payload": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "epoch": {
+          "type": [
+            "string",
+            "integer"
+          ],
+          "pattern": "^-?(?:0|[1-9]\\d*)$"
+        },
+        "seq": {
+          "type": [
+            "string",
+            "integer"
+          ],
+          "pattern": "^-?(?:0|[1-9]\\d*)$"
+        },
+        "floor": {
+          "type": [
+            "string",
+            "integer"
+          ],
+          "pattern": "^-?(?:0|[1-9]\\d*)$"
+        },
+        "action": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "floor": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "pattern": "^-?(?:0|[1-9]\\d*)$"
+            },
+            "cell": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ],
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "default": null
+            },
+            "page": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ],
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "default": null
+            },
+            "choice": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ],
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "default": null
+            },
+            "placement": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ],
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "default": null
+            },
+            "slot": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ],
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "default": null
+            },
+            "ability": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "target": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ],
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "default": null
+            },
+            "itemId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "kind": {
+              "enum": [
+                "Item",
+                "Equipment",
+                "Keys",
+                null
+              ],
+              "default": null
+            },
+            "characterId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "equipmentId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "equipmentSlot": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "fromSlot": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ],
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "default": null
+            },
+            "toSlot": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ],
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "default": null
+            },
+            "swapItemId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "chestId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "serial": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ],
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "default": null
+            },
+            "unlock": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "chapter": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "price": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ],
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "default": null
+            },
+            "priceItemId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "coinsAfter": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ],
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "default": null
+            },
+            "offers": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "placement": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$"
+                  },
+                  "itemId": {
+                    "type": "string"
+                  },
+                  "price": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$"
+                  },
+                  "source": {
+                    "enum": [
+                      "Treasure",
+                      "Shop",
+                      "BossReward",
+                      "Other",
+                      "Chest",
+                      "Armory",
+                      "Challenge",
+                      "Drop",
+                      "Reward"
+                    ]
+                  },
+                  "kind": {
+                    "enum": [
+                      "Item",
+                      "Equipment",
+                      "Keys"
+                    ],
+                    "default": "Item"
+                  }
+                },
+                "required": [
+                  "placement",
+                  "itemId",
+                  "price",
+                  "source"
+                ]
+              },
+              "default": null
+            },
+            "battle": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "battleId": {
+                  "type": "string"
+                },
+                "conditions": {
+                  "type": "object",
+                  "properties": {
+                    "schemaVersion": {
+                      "type": [
+                        "string",
+                        "integer"
+                      ],
+                      "pattern": "^-?(?:0|[1-9]\\d*)$"
+                    },
+                    "battleId": {
+                      "type": "string"
+                    },
+                    "seed": {
+                      "type": "string"
+                    },
+                    "encounterId": {
+                      "type": "string"
+                    },
+                    "party": {
+                      "type": "array",
+                      "items": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "slot": {
+                            "type": [
+                              "string",
+                              "integer"
+                            ],
+                            "pattern": "^-?(?:0|[1-9]\\d*)$"
+                          },
+                          "unitDefId": {
+                            "type": "string"
+                          },
+                          "level": {
+                            "type": [
+                              "string",
+                              "integer"
+                            ],
+                            "pattern": "^-?(?:0|[1-9]\\d*)$"
+                          },
+                          "hp": {
+                            "type": [
+                              "string",
+                              "integer",
+                              "null"
+                            ],
+                            "pattern": "^-?(?:0|[1-9]\\d*)$",
+                            "default": null
+                          },
+                          "mp": {
+                            "type": [
+                              "string",
+                              "integer",
+                              "null"
+                            ],
+                            "pattern": "^-?(?:0|[1-9]\\d*)$",
+                            "default": null
+                          },
+                          "energy": {
+                            "type": [
+                              "string",
+                              "integer",
+                              "null"
+                            ],
+                            "pattern": "^-?(?:0|[1-9]\\d*)$",
+                            "default": null
+                          },
+                          "skills": {
+                            "type": [
+                              "array",
+                              "null"
+                            ],
+                            "items": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "default": null
+                          },
+                          "equipmentIds": {
+                            "type": [
+                              "array",
+                              "null"
+                            ],
+                            "items": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "default": null
+                          },
+                          "items": {
+                            "type": [
+                              "array",
+                              "null"
+                            ],
+                            "items": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "default": null
+                          },
+                          "useSlots": {
+                            "type": [
+                              "array",
+                              "null"
+                            ],
+                            "items": {
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "itemId": {
+                                  "type": "string"
+                                },
+                                "ready": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "itemId",
+                                "ready"
+                              ]
+                            },
+                            "default": null
+                          }
+                        },
+                        "required": [
+                          "slot",
+                          "unitDefId",
+                          "level"
+                        ]
+                      }
+                    },
+                    "enemies": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "slot": {
+                            "type": [
+                              "string",
+                              "integer"
+                            ],
+                            "pattern": "^-?(?:0|[1-9]\\d*)$"
+                          },
+                          "unitDefId": {
+                            "type": "string"
+                          },
+                          "loadoutRef": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "variantId": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "slot",
+                          "unitDefId",
+                          "loadoutRef",
+                          "variantId"
+                        ]
+                      },
+                      "default": null
+                    },
+                    "scalingId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "default": null
+                    },
+                    "depth": {
+                      "type": [
+                        "string",
+                        "integer",
+                        "null"
+                      ],
+                      "pattern": "^-?(?:0|[1-9]\\d*)$",
+                      "default": null
+                    }
+                  },
+                  "required": [
+                    "schemaVersion",
+                    "battleId",
+                    "seed",
+                    "encounterId",
+                    "party"
+                  ]
+                },
+                "actionLog": {
+                  "type": "object",
+                  "properties": {
+                    "schemaVersion": {
+                      "type": [
+                        "string",
+                        "integer"
+                      ],
+                      "pattern": "^-?(?:0|[1-9]\\d*)$"
+                    },
+                    "actions": {
+                      "type": "array",
+                      "items": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "turn": {
+                            "type": [
+                              "string",
+                              "integer"
+                            ],
+                            "pattern": "^-?(?:0|[1-9]\\d*)$"
+                          },
+                          "actor": {
+                            "type": "string"
+                          },
+                          "ability": {
+                            "type": "string"
+                          },
+                          "target": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "extra": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ],
+                            "default": null
+                          },
+                          "interrupt": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ],
+                            "default": null
+                          }
+                        },
+                        "required": [
+                          "turn",
+                          "actor",
+                          "ability",
+                          "target"
+                        ]
+                      }
+                    },
+                    "claimedOutcome": {
+                      "enum": [
+                        "Victory",
+                        "Defeat",
+                        "TurnLimit",
+                        "Ongoing"
+                      ]
+                    },
+                    "claimedFinalHash": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "schemaVersion",
+                    "actions",
+                    "claimedOutcome",
+                    "claimedFinalHash"
+                  ]
+                }
+              },
+              "required": [
+                "battleId",
+                "conditions",
+                "actionLog"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "type",
+            "floor"
+          ]
+        },
+        "playedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "receivedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "verifiedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "epoch",
+        "seq",
+        "floor",
+        "action",
+        "playedAt",
+        "receivedAt",
+        "verifiedAt"
+      ]
+    }
+  },
+  "required": [
+    "eventId",
+    "type",
+    "schemaVersion",
+    "occurredAt",
+    "playerId",
+    "runId",
+    "payload"
+  ]
+}

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Rpg.Contracts.Battle;
 using Rpg.GameServerApi.Ops;
 using Rpg.GameServerApi.Outbox;
 using Rpg.GameServerApi.Tests.Infrastructure;
@@ -53,7 +54,8 @@ public class RedriveTests(StackFixture stack)
         var client = await ClientAsync(factory, "alice");
         var run = await client.StartFencedRunAsync(Start, Ct);   // writes the genesis job (kafka) to the outbox
         await ExecuteAsync(factory,
-            "UPDATE outbox SET dead_lettered_at = now(), dead_letter_reason = 'attempts', attempts = 20 WHERE published_at IS NULL");
+            // The step job only: the start's RunStarted fact (spec game-analytics) is not what this test parks.
+            "UPDATE outbox SET dead_lettered_at = now(), dead_letter_reason = 'attempts', attempts = 20 WHERE published_at IS NULL AND topic = 'verify.steps'");
 
         using var rabbit = await Http(factory, "operator").PostAsJsonAsync("/api/v1/admin/outbox/redrive",
             new RedriveRequest(Destination: "rabbit"), Ct);
@@ -66,8 +68,9 @@ public class RedriveTests(StackFixture stack)
         Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox WHERE dead_lettered_at IS NOT NULL"));
         var leased = await factory.Services.GetRequiredService<OutboxStore>().LeaseAsync(10, TimeSpan.FromSeconds(30),
             DateTimeOffset.UtcNow, Ct);
-        Assert.Equal($"{run.RunId}/0/0", Assert.Single(leased).Key);
-        Assert.Equal(1, leased[0].Attempts);   // counted from zero again
+        var job = Assert.Single(leased, r => r.Topic == VerifyTopics.Steps);
+        Assert.Equal($"{run.RunId}/0/0", job.Key);
+        Assert.Equal(1, job.Attempts);   // counted from zero again
     }
 
     /// <summary>Spec kafka-jobs 3 (Postgres): a RabbitMQ step job dead-lettered before the switch comes back as a Kafka row.</summary>
@@ -78,7 +81,7 @@ public class RedriveTests(StackFixture stack)
         var client = await ClientAsync(factory, "alice");
         var run = await client.StartFencedRunAsync(Start, Ct);
         await ExecuteAsync(factory,
-            "UPDATE outbox SET dead_lettered_at = now(), dead_letter_reason = 'old', destination = 'rabbit', topic = 'segment' WHERE published_at IS NULL");
+            "UPDATE outbox SET dead_lettered_at = now(), dead_letter_reason = 'old', destination = 'rabbit', topic = 'segment' WHERE published_at IS NULL AND type = 'VerifyStepJob'");
         await ExecuteAsync(factory,
             "INSERT INTO outbox (id, destination, topic, key, type, payload, dead_lettered_at, dead_letter_reason) VALUES (gen_random_uuid(), 'rabbit', 'battle', 'r/f0/c2', 'VerifyBattleJob', '{}', now(), 'kafka-jobs: a legacy battle job has no topic (K8)')");
 

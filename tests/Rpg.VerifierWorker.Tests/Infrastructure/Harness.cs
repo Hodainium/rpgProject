@@ -167,6 +167,8 @@ public sealed class WorkerHarness : IAsyncDisposable
             ["Kafka:TopicPrefix"] = $"w{Guid.NewGuid():N}.",
             ["Kafka:Partitions"] = "4",
             ["Kafka:RetryPartitions"] = "2",
+            ["Kafka:FactPartitions"] = "2",   // spec game-analytics G3 (12 in a deployment): keeps the test broker small
+            ["Kafka:FactDeadLetterPartitions"] = "1",
             ["Verifier:InstanceId"] = $"worker-{Guid.NewGuid():N}",
             ["Verifier:RulesetVersion"] = FakeGodotProcess.Version,
         };

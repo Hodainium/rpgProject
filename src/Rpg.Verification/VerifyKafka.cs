@@ -6,6 +6,7 @@ using Confluent.Kafka;
 using Confluent.Kafka.Admin;
 using Microsoft.Extensions.Logging;
 using Rpg.Contracts.Battle;
+using Rpg.Contracts.Facts;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
 
@@ -33,6 +34,12 @@ public sealed class KafkaOptions
     /// <summary>librdkafka's default; never reached by the worker's poll loop (K3). Tests lower it (F5).</summary>
     public int MaxPollIntervalMs { get; set; } = 300000;
 
+    /// <summary>The partition count of each fact topic (spec game-analytics G3): keyed by player id.</summary>
+    public int FactPartitions { get; set; } = 12;
+
+    /// <summary>The partition count of <c>analytics.dlq</c>.</summary>
+    public int FactDeadLetterPartitions { get; set; } = 4;
+
     /// <summary>How long a crashed member's partitions wait before they move (K7).</summary>
     public int SessionTimeoutMs { get; set; } = 10000;
 
@@ -41,8 +48,14 @@ public sealed class KafkaOptions
     public string Group(string name) => TopicPrefix + name;
 }
 
-/// <summary>One job topic: its (unprefixed) name, the partitions it is created with, how long messages are kept.</summary>
-public sealed record JobTopic(string Name, int Partitions, TimeSpan Retention);
+/// <summary>
+/// One topic Runs creates: its (unprefixed) name, the partitions it is created with, how long messages are kept
+/// (<see cref="Forever"/>: <c>retention.ms=-1</c>, the fact topics).
+/// </summary>
+public sealed record JobTopic(string Name, int Partitions, TimeSpan Retention)
+{
+    public static readonly TimeSpan Forever = TimeSpan.FromMilliseconds(-1);
+}
 
 /// <summary>
 /// What the API and the worker share about the job topics (spec kafka-jobs 3): client settings, topic creation, the message
@@ -98,14 +111,39 @@ public static class VerifyKafka
     ];
 
     /// <summary>
+    /// The fact topics (spec game-analytics G3, G22), kept forever so a new consumer can replay them all, and analytics' parking
+    /// topic. Created by the API only, and apart from the job topics: verification never waits on them.
+    /// </summary>
+    public static IReadOnlyList<JobTopic> FactTopicList(KafkaOptions options) =>
+    [
+        new(FactTopics.RunActions, options.FactPartitions, JobTopic.Forever),
+        new(FactTopics.RunFacts, options.FactPartitions, JobTopic.Forever),
+        new(FactTopics.RunVerified, options.FactPartitions, JobTopic.Forever),
+        new(FactTopics.AnalyticsDeadLetter, options.FactDeadLetterPartitions, TimeSpan.FromDays(30)),
+    ];
+
+    /// <summary>The job topics and the fact topics: what the API watches (the partition gauge, <c>Missing</c>).</summary>
+    public static IReadOnlyList<JobTopic> AllTopics(KafkaOptions options) => [.. Topics(options), .. FactTopicList(options)];
+
+    /// <summary>
     /// Creates the missing job topics (idempotent; both the API and the worker call it at startup) and returns each topic's
     /// actual partition count. No service ever changes a count: fewer than configured only logs a warning (F14).
     /// </summary>
-    public static async Task<IReadOnlyDictionary<string, int>> EnsureTopicsAsync(IAdminClient admin, KafkaOptions options,
-        ILogger logger, CancellationToken ct)
+    public static Task<IReadOnlyDictionary<string, int>> EnsureTopicsAsync(IAdminClient admin, KafkaOptions options,
+        ILogger logger, CancellationToken ct) => EnsureAsync(admin, options, Topics(options), logger, ct);
+
+    /// <summary>
+    /// Spec game-analytics G3: creates the missing fact topics, as <see cref="EnsureTopicsAsync"/> does the job topics. The API
+    /// calls it after the job topics; a failure (a broker policy refusing <c>retention.ms=-1</c>, a quota) throws to the caller,
+    /// which logs it and tries again, and never holds up verification. Fact rows for a topic that does not exist park (F14).
+    /// </summary>
+    public static Task<IReadOnlyDictionary<string, int>> EnsureFactTopicsAsync(IAdminClient admin, KafkaOptions options,
+        ILogger logger, CancellationToken ct) => EnsureAsync(admin, options, FactTopicList(options), logger, ct);
+
+    private static async Task<IReadOnlyDictionary<string, int>> EnsureAsync(IAdminClient admin, KafkaOptions options,
+        IReadOnlyList<JobTopic> wanted, ILogger logger, CancellationToken ct)
     {
-        var wanted = Topics(options);
-        var counts = PartitionCounts(admin, options);
+        var counts = PartitionCounts(admin, options, wanted);
         var missing = wanted.Where(t => !counts.ContainsKey(t.Name)).ToList();
         if (missing.Count > 0)
         {
@@ -122,7 +160,7 @@ public static class VerifyKafka
                         ["cleanup.policy"] = "delete",
                     },
                 }), new CreateTopicsOptions { RequestTimeout = TimeSpan.FromSeconds(10) });
-                logger.LogInformation("Created the job topics {Topics}", string.Join(", ", missing.Select(t => options.Topic(t.Name))));
+                logger.LogInformation("Created the topics {Topics}", string.Join(", ", missing.Select(t => options.Topic(t.Name))));
             }
             catch (CreateTopicsException ex) when (ex.Results.All(r => r.Error.Code is ErrorCode.NoError or ErrorCode.TopicAlreadyExists))
             {
@@ -130,7 +168,7 @@ public static class VerifyKafka
             }
 
             ct.ThrowIfCancellationRequested();
-            counts = PartitionCounts(admin, options);
+            counts = PartitionCounts(admin, options, wanted);
         }
 
         foreach (var topic in wanted)
@@ -146,13 +184,17 @@ public static class VerifyKafka
     }
 
     /// <summary>The partition count of each job topic that exists, by unprefixed name.</summary>
-    public static Dictionary<string, int> PartitionCounts(IAdminClient admin, KafkaOptions options)
+    public static Dictionary<string, int> PartitionCounts(IAdminClient admin, KafkaOptions options) =>
+        PartitionCounts(admin, options, Topics(options));
+
+    /// <summary>The partition count of each of <paramref name="topics"/> that exists, by unprefixed name.</summary>
+    public static Dictionary<string, int> PartitionCounts(IAdminClient admin, KafkaOptions options, IEnumerable<JobTopic> topics)
     {
         var metadata = admin.GetMetadata(TimeSpan.FromSeconds(5));
         var byName = metadata.Topics.Where(t => t.Error.Code == ErrorCode.NoError)
             .ToDictionary(t => t.Topic, t => t.Partitions.Count, StringComparer.Ordinal);
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var topic in Topics(options))
+        foreach (var topic in topics)
         {
             if (byName.TryGetValue(options.Topic(topic.Name), out var count))
             {

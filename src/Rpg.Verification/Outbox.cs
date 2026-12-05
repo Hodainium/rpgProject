@@ -33,8 +33,11 @@ public sealed record OutboxMessage(Guid Id, string Destination, string Topic, st
 /// </summary>
 public static class OutboxWriter
 {
-    public static async Task InsertAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, OutboxMessage message,
-        CancellationToken ct)
+    /// <param name="skipIfExists">Spec game-analytics 3.3: a row whose id is already stored is skipped (<c>ON CONFLICT (id) DO
+    /// NOTHING</c>). Facts have deterministic ids (G5), so the same fact written twice is one row.</param>
+    /// <returns>True when the row was inserted.</returns>
+    public static async Task<bool> InsertAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, OutboxMessage message,
+        CancellationToken ct, bool skipIfExists = false)
     {
         await using var command = new NpgsqlCommand(
             """
@@ -42,7 +45,7 @@ public static class OutboxWriter
               SELECT pg_advisory_xact_lock_shared(hashtextextended('outbox:' || $2::text || ':' || $4::text, 0)))
             INSERT INTO outbox (id, destination, topic, key, type, payload, traceparent)
             SELECT $1, $2, $3, $4, $5, $6, $7 FROM key_lock
-            """, connection, transaction);
+            """ + (skipIfExists ? " ON CONFLICT (id) DO NOTHING" : ""), connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = message.Id });
         command.Parameters.Add(new NpgsqlParameter { Value = message.Destination });
         command.Parameters.Add(new NpgsqlParameter { Value = message.Topic });
@@ -50,6 +53,6 @@ public static class OutboxWriter
         command.Parameters.Add(new NpgsqlParameter { Value = message.Type });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = message.PayloadJson });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)(message.TraceParent ?? Activity.Current?.Id) ?? DBNull.Value });
-        await command.ExecuteNonQueryAsync(ct);
+        return await command.ExecuteNonQueryAsync(ct) == 1;
     }
 }

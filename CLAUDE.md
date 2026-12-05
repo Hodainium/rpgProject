@@ -27,7 +27,7 @@ here it affects, and keep this file under 24 KB (checked by `RepoDocsTests` in `
 | `src/Rpg.Contracts/` | Wire contracts only (records, `RpgJson`, `ApiErrors`): runs, battles, steps, auth, presence, economy, cards. No game logic. |
 | `src/Rpg.Client/` | `GameServerClient`, the typed HTTP client over the contracts (bearer token, Brotli uploads from 1 KB, `GameServerApiException`); `Auth/`: the sign-in (PKCE through the system browser, OIDC client, encrypted `TokenStore`, bridge records; spec `player-auth`). No Godot, no game logic. |
 | `src/Rpg.Client.Testing/` | Debug-only test accounts on the `rpg-test` realm (`TestAccounts`); never in the player build (`tools/release_check.sh`). |
-| `src/Rpg.GameServerApi/` | ASP.NET Core 10 API on :5000: runs, floor seeds, action uploads, the stairs gate, end, resume, battles, steps, wallet, cards and packs, the account session, admin endpoints, presence, rate limits, upload limits, metrics; embedded SQL migrations (0001-0015); Redis cache-aside with Postgres fallback; the outbox relay to Kafka `verify.steps` (spec `kafka-jobs`), the lag monitor and the stale-step sweeper. **Open: no outbox or step-table retention (7b).** |
+| `src/Rpg.GameServerApi/` | ASP.NET Core 10 API on :5000: runs, floor seeds, action uploads, the stairs gate, end, resume, battles, steps, wallet, cards and packs, the account session, admin endpoints, presence, rate limits, upload limits, metrics; embedded SQL migrations (0001-0016); Redis cache-aside with Postgres fallback; the outbox relay to Kafka `verify.steps` (spec `kafka-jobs`) and the run fact topics `run.actions`, `run.facts`, `run.verified` (spec `game-analytics` PR 1: `RunFacts` in `Rpg.Verification`, no consumer yet), the lag monitor and the stale-step sweeper. **Open: no outbox or step-table retention (7b).** |
 | `src/Rpg.Economy/` | The one module for rewards, wallets, ledgers, completion marks, pending gems, the run aggregator and cards / packs (specs `economy-rewards`, `economy-challenges`, `run-verify`, `card-collection`). No game logic. |
 | `src/Rpg.Verification/` | What the API and the worker share: the Kafka job topics and client settings (`VerifyKafka`), the outbox writer, `StoredBattle`, the migration runner. No game logic. |
 | `src/Rpg.VerifierWorker/` | The verifier worker on :5100: `StepConsumer` on Kafka `verify.steps` and `RetryRelay` for the retry topics (spec `kafka-jobs`), headless Godot per step (`GodotStepRunner`), one transaction for verdict, settlement and the aggregator's decision; `infra/verifier/Dockerfile`. **Not yet: routing by ruleset version (slice 9).** |
@@ -66,8 +66,9 @@ Do not describe or code against components listed as empty as though they exist.
   floor of the last verified floor. Action policy table: "Run authority model" in `specs/roadmap.md`.
 - **Kafka (Redpanda locally), since slice 4i `kafka-jobs`**: the verification jobs (`verify.steps`, keyed by step, retry and
   dead-letter topics); RabbitMQ is gone. Measured against a RabbitMQ baseline (spec `kafka-jobs` 5.4).
-- **No event log today (spec `drop-kafka`, 2026-11-29):** Redpanda and the domain events are gone; nothing consumed them and
-  every one repeated a fact a table records.
+- **Run facts on Kafka (spec `game-analytics`, 2026-12-05; replaces the "no event log" of spec `drop-kafka`):** Runs publishes
+  facts to Kafka (`run.actions`, `run.facts`, `run.verified`) through the outbox; Analytics consumes them (`Rpg.Analytics`,
+  4b PR 2, not built yet). The old domain events stay gone.
 - **Target architecture (decided 2026-11-29; only 4i `kafka-jobs` built so far):** under the stated premise that each service is owned by
   a separate team, the system splits into Keycloak (identity, slice 4f), Runs (run authority), a stateless verifier pool,
   Economy (4h), Inbox (4e) and Analytics (4b), each with its own database. Kafka is the one messaging platform: facts

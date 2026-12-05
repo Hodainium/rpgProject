@@ -68,7 +68,11 @@ public class KafkaRecoveryTests : IAsyncLifetime
 
         Assert.Equal(3L, await ScalarAsync(factory, "SELECT count(*) FROM run_steps WHERE status = 'Pending'"));
         await Task.Delay(TimeSpan.FromSeconds(12), Ct);   // longer than message.timeout.ms: the relay has tried and failed
-        Assert.Equal(3L, await ScalarAsync(factory, "SELECT count(*) FROM outbox WHERE published_at IS NULL AND dead_lettered_at IS NULL"));
+        Assert.Equal(3L, await ScalarAsync(factory,
+            "SELECT count(*) FROM outbox WHERE published_at IS NULL AND dead_lettered_at IS NULL AND topic = 'verify.steps'"));
+        // Spec game-analytics: the facts of those starts wait in the outbox the same way, and drain with the jobs below.
+        Assert.Equal(3L, await ScalarAsync(factory,
+            "SELECT count(*) FROM outbox WHERE published_at IS NULL AND dead_lettered_at IS NULL AND topic = 'run.facts'"));
         Assert.True(await ScalarAsync(factory, "SELECT max(attempts)::bigint FROM outbox") >= 1, "the relay tried during the outage");
 
         await _redpanda.UnpauseAsync(Ct);
