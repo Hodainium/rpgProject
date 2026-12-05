@@ -5,12 +5,13 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 
 ## Next up
 The build order from here (user, 2026-11-29). The table below is sorted by slice number, not by this order.
-1. **4f `player-auth`** on Keycloak (spec `specs/player-auth.md` committed 2026-12-04; built 2026-12-05 on `feat/player-auth`, four review rounds, all suites green; PR open, awaiting the user's merge).
-2. **4b `game-analytics`**: its own service, the first Kafka fact topics and consumers.
-3. **4e `player-inbox`**: a consumer of run and economy facts.
+1. **4b `game-analytics`**: its own service, the first Kafka fact topics and consumers.
+2. **4j `challenges`**: the main menu's Challenges screen; one-time, tiered kill-count and weekly challenges on the
+   existing challenge rewards (added 2026-12-05, user).
+3. **4e `player-inbox`**: a consumer of run and economy facts (challenge completions among them).
 4. **4h `economy-split`**: Economy's own service and database, stateless verifier workers.
 
-Design for 1-4: `specs/design/target-architecture.md`. Built and **awaiting the user's playtest**, any time alongside:
+Design for 1, 3 and 4: `specs/design/target-architecture.md`. Built and **awaiting the user's playtest**, any time alongside:
 1f4 `event-items`, 5f `upload-compression`, 5h `item-power`, 5i `level-cap`, 5j `second-pack`, 5j2 `descent-lifebinder`.
 **Claude keeps this list current:** when a slice is done, remove it; when the order changes, change it here and in the
 change log together.
@@ -45,6 +46,7 @@ change log together.
 | 4g. `drop-kafka` | ✅ Done, merged 2026-11-29 (PR #100) (`specs/drop-kafka.md`; Redpanda, `Confluent.Kafka` and the 18 domain events removed, the outbox carries only verification jobs, `run_rollbacks` and the void columns hold what only the events held, migration 0014 backfills them; acceptance scenario 3 is now "RabbitMQ down", .NET `RabbitDown_JobsDrainInOrderWhenItReturns` and e2e `outbox_rabbit_down`) | 2026-11-29 |
 | 4i. `kafka-jobs` | ✅ Done (merged PR #107 2026-12-01; `specs/kafka-jobs.md`; verification jobs on Kafka (Redpanda): `verify.steps` keyed `runId:stepNo` over 64 partitions, retry topics held by the worker's `RetryRelay`, `verify.steps.dlq`, the offset committed after the Postgres commit, the stale-step sweeper, migration 0015; RabbitMQ removed; acceptance scenario 3 is now "Kafka down during uploads", e2e `outbox_kafka_down`; the load-test baseline is part of it, its tools `tools/load_baseline.sh` and `tools/load_report.py` built, its numbers measured 2026-11-30 (5.4): about 7 % lower throughput than RabbitMQ at 2 slots, verdict time better at the median) (spec drafted 2026-11-29; added 2026-11-29, user, on a mentor's advice: Kafka in, RabbitMQ out; the verification jobs' transport swapped and nothing else, measured against the load-test baseline; after the baseline, before 4f, `specs/design/target-architecture.md`) | 2026-11-29 |
 | 4b. `game-analytics` | ⬜ Not started (2026-11-29, user: its own service and store, consuming `run.actions` and run facts from Kafka; after 4f, `specs/design/target-architecture.md`) | |
+| 4j. `challenges` | ⬜ Not started (added 2026-12-05, user: a Challenges screen on the main menu; one-time, tiered kill-count and weekly class challenges on 4d's challenge rewards; after 4b, before 4e) | 2026-12-05 |
 | 4h. `economy-split` | ⬜ Not started (added 2026-11-29, user: Economy as its own service and database, payouts from run facts, stateless verifier workers with `verify.verdicts`; after 4e, `specs/design/target-architecture.md`) | 2026-11-29 |
 | 5. `card-collection` | ✅ Done (spec synced; the account's cards on the server: catalog, packs with Epic / Legendary / Mythic pity and a Rare guarantee, dust and craft, the run lock, the run's item pool as a verified input, `POST /runs/{id}/abandon`; Godot: the pool in the run hash and steps, card tags on all 160 demo cards, core-set proposal, console commands, run-end gate; no Vault pool; 535 .NET, 626 Godot, 5 card e2e scenarios; not built: the Grafana row; the screens are 5b, the numbers 5c) | 2026-11-09 |
 | 5a. `vfx-framework` | ✅ Done, accepted by the user 2026-11-15 (`specs/vfx-framework.md`; data-driven FX in 2D, 3D and hybrid, the GodotGAS cue bridge, the hybrid stage, a shader library, a proof set of 12 effects, dev tools, the gallery; built on by 5a2 `vfx-content-pass` and 5a3 `vfx-stencil`) | 2026-11-15 |
@@ -69,7 +71,7 @@ change log together.
 | 5j. `second-pack` | 🔨 Built 2026-11-27 on `feat/second-pack`, spec synced the same day, awaiting the user's playtest and PR; gate 346 of 600 (57.67%) against main's 296; open: one drain stalemate (seed 211944, see 5j3) (spec written 2026-11-22, roster changed 2026-11-26; `specs/second-pack.md`; the Blood Moon pack, 58 cards (30 more items in three batches of 10, all approved): the Vampire Vlad (lifesteal, HP costs), the Bloodbinder (HP-cost healer, party lifesteal, Blood Pool meter), the Vampire Hunter (crits: Focus, Silvered), the Werewolf (break and follow-ups, Wolf Form with an alternate look, permanent at level 40), the Bloodletter (DoT and support, Bleeds heal the party); 53 items, none for a single character; hooks B1-B7 (B6 bleed on hit, B7 a lifesteal stat), presentation hook P1 (state looks); all five looks and the Werewolf's transform approved (PRs #95 and the roster PR); next: `/implement second-pack`) | 2026-11-26 |
 | 5j2. `descent-lifebinder` | 🔨 Built 2026-11-28, merged the same day (PR #99), awaiting the user's playtest (D1-D5: the meter is the ult bar, Verdant Heart +30% `energy_regen`, the shapes renamed, the Crown on `bloom_meter`, the new kernel hook row aims; gate 52 of 100, Lifebinder parties 18 of 23; after the final review's Auto fixes 344 of 600; open tunable: Auto's urgent-heal threshold `HEAL_URGENT_BELOW` 35% (40 or 45 after the playtest); open, for future content: Auto and a targeted ally move with an aimed hit, and self or party ults with an aimed hit, spec 2b); spec written 2026-11-26 (`specs/descent-lifebinder.md`; after 5j: the Lifebinder moves to the Descent Pack unchanged, with its three items and its approved look, Descent 79 → 83 cards; needs 5j's B2-B4) | 2026-11-26 |
 | 5j3. `overtime-all` | ✅ Done (merged PR #105 2026-11-29; `specs/overtime-all.md`: one clock in `BattleRules` for every fight from turn 50, bosses included, the 14 per-enemy clocks removed; gate 344 of 600, unchanged, no turn limit) (user, 2026-11-27: every enemy gets an overtime clock, not only bosses and the Reflection, so no battle can stall to the 500-turn cap; closes the drain stalemates: seed 137548 (auto-support) and seed 211944 (second-pack: a lone Pyromancer against the Bound Demon's Fire drain, Auto Blocks to the cap); small, not urgent: about 1 seed in 600, a verified loss) | 2026-11-27 |
-| 4f. `player-auth` | 🔨 Built 2026-12-05, PR open (`specs/player-auth.md` section 0b "As built"; Google sign-in removed by the user 2026-12-05) (user, 2026-11-28: real player accounts, email and password like Honkai and Google sign-in, in place of the Development-only dev token; 2026-11-29, user: on Keycloak, after 4i `kafka-jobs`; spec to write) | 2026-11-28 |
+| 4f. `player-auth` | ✅ Done (merged PR #109 2026-12-05; `specs/player-auth.md`, section 0b "As built": Keycloak accounts with email verification and the password on the sign-up page, PKCE sign-in through the system browser, an encrypted token store, JWKS validation in the API, debug-only test accounts on the `rpg-test` realm, e2e `auth_keycloak_down`; Google sign-in removed by the user) | 2026-12-05 |
 | 5c. `card-balance` | ⬜ Not started (after 5g-5j) | |
 | 5d. `event-pass` + `unique-events` | ✅ Done, both parts playtested (`event-pass` merged #83, signed off and spec synced 2026-11-22; `unique-events` merged #84, playtested 2026-11-22: a query event once per run, the normal-room fallback, drained pools give food; event rooms ~15 per run; gate measured, not tuned, `event-pass` section 8) | 2026-11-22 |
 | 5d2. `hash-id-lists` | ✅ Done, playtested 2026-11-22 (PR #86, `feat/hash-id-lists` (`specs/hash-id-lists.md`; run hash `run-v3`: the snapshot encoded one to one (`RunCanonical`, `RunHash`), so merged or split ids hash differently; H12: steps and resumes start from the verifier's own checkpoint state (`run_actions.verified_snapshot`, migration 0013); Godot 1226, .NET 625, e2e `snapshot_ids_forged`) | 2026-11-22 |
@@ -306,6 +308,12 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   (workers x slots at a fixed total) and the crash test at higher slot counts.
 - 2026-12-01: 4i `kafka-jobs` merged (PR #107), its baseline measured (spec 5.4); removed from "Next up", where 4f
   `player-auth` is now first.
+- 2026-12-05: 4f `player-auth` merged (PR #109); removed from "Next up".
+- 2026-12-05: added slice 4j `challenges` after 4b, before 4e (user): a main-menu Challenges screen with one-time,
+  tiered kill-count and weekly class challenges on 4d's rewards; the inbox shows their notices.
+- 2026-12-05: 4j's open questions answered (user): verified runs only, counted from the slice on, every challenge and
+  tier pays one pack's gem price, a class win means the class is in the winning party, one-time wins with 1, 2 or 3
+  characters, one fully random weekly party from the week's seed.
 - 2026-12-05: new section "Stretch goals" with `deploy` (a first public deployment with real email for Keycloak), off
   the build order (user: deployment matters little for the project's purpose; Mailpit covers email until then).
 
@@ -617,6 +625,8 @@ the save and uploaded when the game is back online; every wait on the server off
 own database, notices and read state) **that consumes run facts from Runs and economy facts from Economy on Kafka**
 (`specs/design/target-architecture.md`): a reward notice comes from Economy's `GemsCredited`, no longer written by the
 verifier worker in the paying transaction. `specs/player-inbox.md` is revised to this before it is built.
+**2026-12-05 (user):** built after 4j `challenges`, whose completions (one-time, a kill-count tier, a weekly win) are
+among the notices the player clicks through after a run.
 
 ### 4f. `player-auth`
 Added 2026-11-28 at the user's request. Real player accounts instead of the Development-only dev token: email and password
@@ -679,6 +689,33 @@ column store (ClickHouse)? A separate store isolates analytics queries from game
 for streaming through Kafka; the main Postgres is simpler for a demo. A separate database or schema on the same
 Postgres server is the cheap middle ground. (2026-11-29: the main Postgres is out, since Analytics owns its own store;
 a separate database or a column store remains open; Kafka or Redpanda is decided in 4i.)
+
+### 4j. `challenges`
+Added 2026-12-05 at the user's request (spec to write: `/spec challenges`). Puts 4d `economy-challenges` (a reward per
+challenge id, paid once per cycle after verification, weekly ISO-week cycles, conditions as Godot content) to real use
+with a **Challenges** button on the main menu: a screen listing every challenge, its progress and what it pays.
+- **One-time challenges:** completed once per account, never reset. Examples: hold item X and item Y together; beat The
+  Void for the first time; reach floor N for the first time; beat a boss for the first time.
+- **Tiered kill counts**, per enemy and per boss, counted across the account's runs: a tier completes and the next goal
+  appears, the count never drops. Enemies 10 → 50 → 100 → 250 → 500 → 1000; bosses 1 → 5 → 10 → 20 → 50 → 100 (five
+  or more tiers, continuing upward). 4d says "no tiers"; this slice changes that rule.
+- **Weekly challenges** (Isaac-style completions), reset every ISO week: win a run with a class (win a Void run with
+  the Archer, a chest run with the Pyromancer), and randomized compositions: beat a run with a set party drawn from a
+  seed the server issues for the week, the same for every player.
+- **Notices:** completing a challenge shows a click-through notice when the run ends. Until 4e the Challenges screen
+  marks what is new; with 4e the notices come from the inbox (challenge completions are among the economy facts it
+  consumes).
+- **Why after 4b:** progress (kills per enemy, floors, items held, wins by class) is counted from verified runs' facts,
+  the fact topics 4b creates. **Why before 4e:** the inbox spec is revised for Kafka anyway, so it is written once with
+  challenge notices in it.
+- **Decided (user, 2026-12-05):**
+  - Only verified server runs count; offline runs never do.
+  - Counting starts when the slice ships: runs before it are not counted, even though their logs are stored.
+  - Every challenge and every tier pays the gem price of one pack, for now (a server-owned reward rule, so it can be
+    tuned later).
+  - "Win with the Archer" means the Archer is in the winning party; solo or not doesn't matter.
+  - One-time challenges also include winning with a party of only 1, only 2 and only 3 characters.
+  - One weekly random-party challenge: a fully random party, drawn from the week's server seed (the same for everyone).
 
 ### 4h. `economy-split`
 Added 2026-11-29 at the user's request (`specs/design/target-architecture.md`; spec to write). Economy becomes its own
