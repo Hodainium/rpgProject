@@ -423,3 +423,31 @@ PRs 1-3 change no service boundary and can each be reverted alone; PR 4 is the o
   The start and abandon fences already stop a stale device.
 
 **Still open:** none.
+
+## 9. Build record
+
+### PR 1, shared hosting (built 2026-12-06, `feat/economy-split-hosting`)
+What moved into `Rpg.Hosting` (E14), each piece configured per service, behaviour unchanged:
+- **`Kafka/`:** `KafkaOptions` and `KafkaClients` (the producer, consumer and admin settings, from `VerifyKafka`).
+  `Rpg.Verification` now references `Rpg.Hosting`; `VerifyKafka` keeps the job topics, their ensure, the job body and headers.
+- **`Outbox/`:** `OutboxWriter` (a `table` argument, Runs' `outbox` by default), `OutboxStore` (the table is given in code,
+  never in configuration, since Runs' own SQL names `outbox`; the advisory locks are named after the table, so Runs'
+  stay `outbox:…`), `OutboxRelay` (instruments through `IOutboxMetrics`), `KafkaOutboxSink` over `IOutboxKafka` and a
+  `KafkaOutboxRouting` (fact topics, and a message builder per job topic; a builder's own exception dead-letters the row).
+  Runs' routing is `Rpg.GameServerApi/Outbox/RunsOutbox.cs`; its `OutboxMonitor` and redrive stay in the API.
+- **`Facts/`:** `FactConsumerHost<THandler>` (4b's loop, unchanged), `IFactHandler`, `FactConsumerSettings<THandler>`,
+  `AddFactConsumer`, `FactParking<T>` (the service's parked table and dead-letter topic), `FactRedrive<T>` (a handler's
+  after-commit work is best effort: it never fails a redrive that committed), `FactMessage`, `FactFailure`, `FactResults`,
+  `DeterministicIds` (the UUIDv5 namespace; `FactIds.Of` delegates to it), `FactMetrics`. `SqlName` checks and quotes
+  configured table names. Analytics registers its projector as the handler and no longer references `Rpg.Verification`.
+- **Tests:** both suites unchanged in substance (namespace and type-name updates only); new `tests/Rpg.Hosting.Tests`: a dummy
+  ledger service with its own tables and topics (batches over two topics, a replay all duplicates, poison parked into its
+  own table and dead-letter topic with the partition moving on, the redrive with a failing after-commit step, a database that
+  is down pausing without parking, its own outbox table and routing, a missing fact topic, a builder that throws, table names).
+
+**Differences from the text above, for the user to confirm (raised 2026-12-06):**
+- Section 5 lists shared `rpg_consumer_*` / `rpg_outbox_*` metrics with `group` / `service` labels. PR 1 keeps each
+  service's own names (`rpg_analytics_*`, `rpg_outbox_*`) behind `IFactConsumerMetrics` / `IOutboxMetrics`, so no
+  dashboard or alert changed; shared names would be decided when Economy gets its consumer (PR 3/4).
+- The relay's trace source is now `Rpg.Hosting.Outbox` (was `Rpg.GameServerApi.Outbox`); the span name `outbox.publish` is
+  unchanged.

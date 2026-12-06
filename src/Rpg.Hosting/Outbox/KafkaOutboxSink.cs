@@ -2,12 +2,11 @@
 using System.Text;
 using System.Text.Json;
 using Confluent.Kafka;
-using Rpg.Contracts.Battle;
 using Rpg.Contracts.Facts;
-using Rpg.GameServerApi.Infrastructure;
-using Rpg.Verification;
+using Rpg.Hosting.Facts;
+using Rpg.Hosting.Kafka;
 
-namespace Rpg.GameServerApi.Outbox;
+namespace Rpg.Hosting.Outbox;
 
 /// <summary>A failure that retrying cannot fix: a row that cannot be serialised, an unknown topic, a message too large.</summary>
 public sealed class OutboxPermanentException(string reason) : Exception(reason);
@@ -20,46 +19,73 @@ public interface IOutboxSink
     Task PublishAsync(OutboxRow row, CancellationToken ct);
 }
 
+/// <summary>The service's Kafka producer, as the sink needs it (Runs: its <c>KafkaConnection</c>).</summary>
+public interface IOutboxKafka
+{
+    KafkaOptions Options { get; }
+
+    /// <summary>The idempotent producer with <c>acks=all</c> (<see cref="KafkaClients.Producer"/>).</summary>
+    IProducer<string, byte[]> Producer { get; }
+
+    /// <summary>Whether <paramref name="topic"/> (unprefixed) has been missing for at least <paramref name="span"/> (game-analytics F14).</summary>
+    bool MissingFor(string topic, TimeSpan span);
+}
+
 /// <summary>
-/// Kafka: step jobs onto <c>verify.steps</c> (spec kafka-jobs 2, step 3), key <c>runId:stepNo</c>, the job JSON as value,
-/// headers <c>message-id</c> (the row id), <c>x-attempt</c> 0 and <c>traceparent</c>. The idempotent producer with
-/// <c>acks=all</c> waits for the delivery report: that is the confirm, then the relay marks the row. librdkafka retries a
-/// send itself within <c>message.timeout.ms</c> (10 s) before this throws; the relay then backs the row off (transient).
+/// What a service's outbox publishes (spec economy-split E14): its fact topics (rows of fact envelopes, game-analytics 3.3) and
+/// its job topics, each with the function that turns a row into its message (it throws <see cref="OutboxPermanentException"/>
+/// for a payload it cannot read). A row for any other topic is dead-lettered.
 /// </summary>
-public sealed class KafkaOutboxSink(KafkaConnection kafka) : IOutboxSink
+public sealed class KafkaOutboxRouting
+{
+    /// <summary>Unprefixed fact topics.</summary>
+    public required IReadOnlySet<string> FactTopics { get; init; }
+
+    /// <summary>Unprefixed job topics and their message builders.</summary>
+    public IReadOnlyDictionary<string, Func<OutboxRow, Message<string, byte[]>>> Jobs { get; init; } =
+        new Dictionary<string, Func<OutboxRow, Message<string, byte[]>>>();
+}
+
+/// <summary>
+/// Kafka. A job row (Runs: a step job onto <c>verify.steps</c>, spec kafka-jobs 2, step 3) becomes the one message its
+/// <see cref="KafkaOutboxRouting.Jobs"/> builder makes; a fact row becomes one message per envelope. The idempotent producer
+/// with <c>acks=all</c> waits for the delivery report: that is the confirm, then the relay marks the row. librdkafka retries a
+/// send itself within <c>message.timeout.ms</c> (10 s) before this throws; the relay then backs the row off (transient).
+/// Shared since spec economy-split E14.
+/// </summary>
+public sealed class KafkaOutboxSink(IOutboxKafka kafka, KafkaOutboxRouting routing) : IOutboxSink
 {
     public string Destination => OutboxDestination.Kafka;
 
     /// <summary>How long a fact topic must be missing before its rows park (F14): longer than a few metadata checks (2 s each).</summary>
     public static readonly TimeSpan MissingTopicGrace = TimeSpan.FromSeconds(10);
 
-    private static readonly HashSet<string> FactTopicNames =
-        [FactTopics.RunActions, FactTopics.RunFacts, FactTopics.RunVerified];
-
     public async Task PublishAsync(OutboxRow row, CancellationToken ct)
     {
-        if (FactTopicNames.Contains(row.Topic))
+        if (routing.FactTopics.Contains(row.Topic))
         {
             await PublishFactsAsync(row, ct);
             return;
         }
 
-        if (row.Topic != VerifyTopics.Steps)
+        if (!routing.Jobs.TryGetValue(row.Topic, out var build))
         {
             throw new OutboxPermanentException($"unknown topic '{row.Topic}'");
         }
 
-        var value = Encoding.UTF8.GetBytes(row.PayloadJson);
-        var job = VerifyKafka.ParseStepJob(value) ?? throw new OutboxPermanentException("the payload is not a step job");
-        var message = new Message<string, byte[]>
-        {
-            Key = VerifyKafka.Key(job),
-            Value = value,
-            Headers = VerifyKafka.Headers(row.Id.ToString("D"), 0),
-        };
+        Message<string, byte[]> message;
         try
         {
-            await kafka.Producer.ProduceAsync(kafka.Options.Topic(VerifyTopics.Steps), message, ct);
+            message = build(row);
+        }
+        catch (Exception ex) when (ex is not (OutboxPermanentException or OperationCanceledException))
+        {
+            // A builder only reads the row: whatever it throws, the payload is unreadable and will stay so.
+            throw new OutboxPermanentException($"the job cannot be built: {ex.GetType().Name}: {ex.Message}");
+        }
+        try
+        {
+            await kafka.Producer.ProduceAsync(kafka.Options.Topic(row.Topic), message, ct);
         }
         catch (ProduceException<string, byte[]> ex) when (ex.Error.Code is ErrorCode.MsgSizeTooLarge)
         {
@@ -95,7 +121,7 @@ public sealed class KafkaOutboxSink(KafkaConnection kafka) : IOutboxSink
         }
 
         // Spec game-analytics F14: a fact topic that is gone parks its rows (redriven once it is recreated). A transient failure
-        // would wait out message.timeout.ms per row and, three in a row, end the relay pass for the step jobs behind them too
+        // would wait out message.timeout.ms per row and, three in a row, end the relay pass for the jobs behind them too
         // (the shared kafka destination). Gone means missing over several checks: one metadata answer with an error (a leader
         // election) parks nothing; until then the produce fails as transient.
         if (kafka.MissingFor(row.Topic, MissingTopicGrace))

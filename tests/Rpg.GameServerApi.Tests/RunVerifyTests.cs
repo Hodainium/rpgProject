@@ -134,7 +134,7 @@ public class RunVerifyTests(StackFixture stack)
 
         await factory.KafkaReadyAsync();
         // The genesis job, and the run's RunStarted fact on run.facts (spec game-analytics G10), keyed apart.
-        Assert.Equal(2, await factory.Services.GetRequiredService<Rpg.GameServerApi.Outbox.OutboxRelay>().RunOnceAsync(Ct));
+        Assert.Equal(2, await factory.Services.GetRequiredService<Rpg.Hosting.Outbox.OutboxRelay>().RunOnceAsync(Ct));
         var message = Assert.Single(probe.Read());
 
         Assert.Equal((Guid.Parse(run.RunId), 0, 0), (message.Job!.RunId, message.Job.Epoch, message.Job.StepNo));

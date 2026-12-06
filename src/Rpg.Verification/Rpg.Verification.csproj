@@ -3,6 +3,14 @@
        message handling for verify jobs (spec kafka-jobs), and the cached battle shape. No game logic; Rpg.Contracts holds the wire records. -->
   <ItemGroup>
     <ProjectReference Include="..\Rpg.Contracts\Rpg.Contracts.csproj" />
+    <!-- Spec economy-split E14: the Kafka settings, the outbox writer and the fact ids' namespace are shared hosting. -->
+    <ProjectReference Include="..\Rpg.Hosting\Rpg.Hosting.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Rpg.Hosting.Facts" />
+    <Using Include="Rpg.Hosting.Kafka" />
+    <Using Include="Rpg.Hosting.Outbox" />
   </ItemGroup>
 
   <ItemGroup>

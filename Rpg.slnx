@@ -20,6 +20,7 @@
     <Project Path="tests/Rpg.Client.Tests/Rpg.Client.Tests.csproj" />
     <Project Path="tests/Rpg.Contracts.Tests/Rpg.Contracts.Tests.csproj" />
     <Project Path="tests/Rpg.GameServerApi.Tests/Rpg.GameServerApi.Tests.csproj" />
+    <Project Path="tests/Rpg.Hosting.Tests/Rpg.Hosting.Tests.csproj" />
     <Project Path="tests/Rpg.VerifierWorker.Tests/Rpg.VerifierWorker.Tests.csproj" />
   </Folder>
 </Solution>

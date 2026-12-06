@@ -9,44 +9,9 @@ using Rpg.Contracts.Battle;
 using Rpg.Contracts.Facts;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
+using Rpg.Hosting.Kafka;
 
 namespace Rpg.Verification;
-
-/// <summary>Configuration section <c>Kafka</c> (spec kafka-jobs 3), read by the API and the worker.</summary>
-public sealed class KafkaOptions
-{
-    public const string Section = "Kafka";
-
-    public string BootstrapServers { get; set; } = "127.0.0.1:19092";
-
-    /// <summary>Put before every topic and group name (e2e and tests isolate on it); empty in a real deployment.</summary>
-    public string TopicPrefix { get; set; } = "";
-
-    /// <summary>The partition count <c>verify.steps</c> is created with (K2). The topic's own count is the truth afterwards.</summary>
-    public int Partitions { get; set; } = 64;
-
-    /// <summary>The partition count of each retry topic and the dead-letter topic.</summary>
-    public int RetryPartitions { get; set; } = 8;
-
-    /// <summary>1 locally (one broker); a production setting would be 3 with min.insync.replicas=2.</summary>
-    public short ReplicationFactor { get; set; } = 1;
-
-    /// <summary>librdkafka's default; never reached by the worker's poll loop (K3). Tests lower it (F5).</summary>
-    public int MaxPollIntervalMs { get; set; } = 300000;
-
-    /// <summary>The partition count of each fact topic (spec game-analytics G3): keyed by player id.</summary>
-    public int FactPartitions { get; set; } = 12;
-
-    /// <summary>The partition count of <c>analytics.dlq</c>.</summary>
-    public int FactDeadLetterPartitions { get; set; } = 4;
-
-    /// <summary>How long a crashed member's partitions wait before they move (K7).</summary>
-    public int SessionTimeoutMs { get; set; } = 10000;
-
-    public string Topic(string name) => TopicPrefix + name;
-
-    public string Group(string name) => TopicPrefix + name;
-}
 
 /// <summary>
 /// One topic Runs creates: its (unprefixed) name, the partitions it is created with, how long messages are kept
@@ -58,49 +23,14 @@ public sealed record JobTopic(string Name, int Partitions, TimeSpan Retention)
 }
 
 /// <summary>
-/// What the API and the worker share about the job topics (spec kafka-jobs 3): client settings, topic creation, the message
+/// What the API and the worker share about the job topics (spec kafka-jobs 3): topic creation, the message
 /// value and headers, the retry policy, and the producer's partitioner (so the stale-step sweeper can compute where a key
 /// lands). Replaces <c>VerifyMessaging</c> (RabbitMQ).
 /// </summary>
 public static class VerifyKafka
 {
     /// <summary>The producer partitioner named explicitly: the Java client's default, which <see cref="Partition"/> mirrors.</summary>
-    public const Partitioner KeyPartitioner = Partitioner.Murmur2Random;
-
-    public static ProducerConfig Producer(KafkaOptions options, string clientId) => new()
-    {
-        BootstrapServers = options.BootstrapServers,
-        ClientId = clientId,
-        Acks = Acks.All,
-        EnableIdempotence = true,
-        MessageTimeoutMs = 10000,   // fits the relay's publish timeout instead of librdkafka's 300 s default
-        LingerMs = 0,   // the relay sends one job and awaits its confirm: there is never a second to batch (user, 2026-11-29)
-        CompressionType = CompressionType.None,   // jobs are about 200 bytes
-        Partitioner = KeyPartitioner,
-    };
-
-    /// <summary>
-    /// A consumer of one group. <paramref name="instanceId"/> set = static membership (the main consumer, K7); null =
-    /// dynamic (the retry consumer, K4). Manual commits only (K6).
-    /// </summary>
-    public static ConsumerConfig Consumer(KafkaOptions options, string group, string? instanceId, string clientId) => new()
-    {
-        BootstrapServers = options.BootstrapServers,
-        ClientId = clientId,
-        GroupId = options.Group(group),
-        GroupInstanceId = instanceId,
-        EnableAutoCommit = false,
-        EnableAutoOffsetStore = false,
-        AutoOffsetReset = AutoOffsetReset.Earliest,   // F21: an expired group offset rereads, never skips
-        PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
-        MaxPollIntervalMs = options.MaxPollIntervalMs,
-        SessionTimeoutMs = options.SessionTimeoutMs,
-        HeartbeatIntervalMs = Math.Max(1000, options.SessionTimeoutMs / 3),
-        FetchMinBytes = 1,          // the broker answers as soon as one job exists (5.3: fair against RabbitMQ's push)
-        FetchWaitMaxMs = 100,
-    };
-
-    public static AdminClientConfig Admin(KafkaOptions options) => new() { BootstrapServers = options.BootstrapServers };
+    public const Partitioner KeyPartitioner = KafkaClients.KeyPartitioner;
 
     /// <summary>Every job topic with the partitions it is created with (spec kafka-jobs 3, "Topics").</summary>
     public static IReadOnlyList<JobTopic> Topics(KafkaOptions options) =>

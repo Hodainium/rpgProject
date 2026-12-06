@@ -1,5 +1,4 @@
-using System.Security.Cryptography;
-using System.Text;
+using Rpg.Hosting.Facts;
 
 namespace Rpg.Verification;
 
@@ -10,21 +9,11 @@ namespace Rpg.Verification;
 /// </summary>
 public static class FactIds
 {
-    /// <summary>Our own namespace, fixed forever: changing it changes every id (a golden vector pins it).</summary>
-    public static readonly Guid Namespace = Guid.Parse("3b0f6c3e-4b1d-4a63-9e1c-6a2f0c4b8d10");
+    /// <summary>Our own namespace, fixed forever: the system's one (<see cref="DeterministicIds"/>, spec economy-split E14).</summary>
+    public static readonly Guid Namespace = DeterministicIds.Namespace;
 
     /// <summary>UUID v5 of the UTF-8 <paramref name="name"/> in <see cref="Namespace"/>.</summary>
-    public static Guid Of(string name)
-    {
-        Span<byte> input = stackalloc byte[16 + Encoding.UTF8.GetByteCount(name)];
-        Namespace.TryWriteBytes(input[..16], bigEndian: true, out _);
-        Encoding.UTF8.GetBytes(name, input[16..]);
-        Span<byte> hash = stackalloc byte[20];
-        SHA1.HashData(input, hash);
-        hash[6] = (byte)((hash[6] & 0x0F) | 0x50);   // version 5
-        hash[8] = (byte)((hash[8] & 0x3F) | 0x80);   // variant RFC 9562
-        return new Guid(hash[..16], bigEndian: true);
-    }
+    public static Guid Of(string name) => DeterministicIds.Of(name);
 
     private static string Id(Guid id) => id.ToString("D");
 

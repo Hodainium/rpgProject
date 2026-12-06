@@ -120,14 +120,15 @@ public static class AnalyticsEndpoints
         }).RequireAuthorization();
 
         app.MapPost("/api/v1/analytics/admin/redrive", async (HttpContext context, RedriveRequest? request,
-            FactRedrive redrive, AnalyticsMetrics metrics, CancellationToken ct) =>
+            FactRedrive<FactProjector> redrive, AnalyticsMetrics metrics, CancellationToken ct) =>
         {
             if (!context.User.IsOpsAdmin())
             {
                 return Forbidden(metrics, PlayerAuth.OpsAdminRole);
             }
 
-            return Results.Ok(await redrive.RunAsync(request?.EventId, ct));
+            var result = await redrive.RunAsync(request?.EventId, ct);
+            return Results.Ok(new RedriveResponse(result.Redriven, result.StillParked));
         }).RequireAuthorization();
 
         app.MapGet("/api/v1/analytics/{area}", async (HttpContext context, string area, bool? verified, string? from,

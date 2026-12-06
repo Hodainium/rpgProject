@@ -8,8 +8,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Rpg.Analytics.Tests" />
     <ProjectReference Include="..\Rpg.Contracts\Rpg.Contracts.csproj" />
-    <!-- The shared Kafka settings (KafkaOptions, header helpers) and FactIds. -->
-    <ProjectReference Include="..\Rpg.Verification\Rpg.Verification.csproj" />
     <ProjectReference Include="..\Rpg.Hosting\Rpg.Hosting.csproj" />
   </ItemGroup>
 
@@ -20,6 +18,9 @@
 
   <ItemGroup>
     <Using Include="Rpg.Hosting.Auth" />
+    <!-- Spec economy-split E14: the fact consumer loop and the Kafka settings moved to the shared Rpg.Hosting. -->
+    <Using Include="Rpg.Hosting.Facts" />
+    <Using Include="Rpg.Hosting.Kafka" />
   </ItemGroup>
 
   <ItemGroup>

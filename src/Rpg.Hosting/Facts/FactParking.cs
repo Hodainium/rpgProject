@@ -1,32 +1,35 @@
 using Confluent.Kafka;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Rpg.Contracts.Facts;
-using Rpg.Verification;
+using Rpg.Hosting.Kafka;
 
-namespace Rpg.Analytics;
+namespace Rpg.Hosting.Facts;
 
 /// <summary>
-/// Spec game-analytics G8, F5: a message that failed for its content is parked: a <c>parked_events</c> row (the record the
-/// redrive reads), then a copy on <c>analytics.dlq</c> with an <c>x-reason</c> header (for inspection and the alert; best
-/// effort, Postgres is the record). Parking writes Postgres, so during an outage it fails and the caller treats the message as
-/// down (the backstop).
+/// Spec game-analytics G8, F5 (shared since spec economy-split E14): a message that failed for its content is parked: a row in
+/// the consumer's parked table (the record the redrive reads), then a copy on its dead-letter topic with an <c>x-reason</c>
+/// header (for inspection and the alert; best effort, Postgres is the record). Parking writes Postgres, so during an outage it
+/// fails and the caller treats the message as down (the backstop).
 /// </summary>
-public sealed class FactParking(NpgsqlDataSource dataSource, AnalyticsMigrations migrations, IOptions<KafkaOptions> kafka,
-    AnalyticsMetrics metrics, ILogger<FactParking> logger) : IDisposable
+public sealed class FactParking<THandler>(FactConsumerSettings<THandler> settings, IOptions<KafkaOptions> kafka,
+    ILogger<FactParking<THandler>> logger) : IDisposable where THandler : IFactHandler
 {
+    private readonly string _table = SqlName.Quoted(settings.ParkedTable);
+
     private readonly Lazy<IProducer<byte[]?, byte[]>> _producer = new(() =>
-        new ProducerBuilder<byte[]?, byte[]>(VerifyKafka.Producer(kafka.Value, "rpg-analytics-dlq"))
+        new ProducerBuilder<byte[]?, byte[]>(KafkaClients.Producer(kafka.Value, settings.DeadLetterClientId))
             .SetLogHandler((_, message) => logger.LogDebug("librdkafka {Facility}: {Message}", message.Facility, message.Message))
             .Build());
 
     /// <summary>Writes the row (once: a message parked again keeps its first row), then the dead letter.</summary>
     public async Task ParkAsync(FactMessage message, string reason, int attempts, CancellationToken ct)
     {
-        await migrations.EnsureMigratedAsync(ct);
-        await using (var command = dataSource.CreateCommand(
-            """
-            INSERT INTO parked_events (event_id, topic, partition, "offset", type, key, value, headers, reason, attempts)
+        await settings.Migrations.EnsureMigratedAsync(ct);
+        await using (var command = settings.DataSource.CreateCommand(
+            $"""
+            INSERT INTO {_table} (event_id, topic, partition, "offset", type, key, value, headers, reason, attempts)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10) ON CONFLICT (event_id) DO NOTHING
             """))
         {
@@ -58,25 +61,25 @@ public sealed class FactParking(NpgsqlDataSource dataSource, AnalyticsMigrations
             }
 
             headers.Add(FactTopics.ReasonHeader, System.Text.Encoding.UTF8.GetBytes(Truncate(reason)));
-            // Fire and forget: a slow broker or a missing analytics.dlq must not hold the consumer thread past
+            // Fire and forget: a slow broker or a missing dead-letter topic must not hold the consumer thread past
             // max.poll.interval.ms (one wait per parked message); the delivery report counts a failure.
             var eventId = message.EventId;
-            _producer.Value.Produce(kafka.Value.Topic(FactTopics.AnalyticsDeadLetter),
+            _producer.Value.Produce(kafka.Value.Topic(settings.DeadLetterTopic),
                 new Message<byte[]?, byte[]> { Key = message.Key, Value = message.Value, Headers = headers }, report =>
                 {
                     if (report.Error.IsError)
                     {
-                        metrics.DlqFailure();
-                        logger.LogWarning("The dead letter of {EventId} was not produced ({Reason}); parked_events holds it",
-                            eventId, report.Error.Reason);
+                        settings.Metrics.DlqFailure();
+                        logger.LogWarning("The dead letter of {EventId} was not produced ({Reason}); {Table} holds it",
+                            eventId, report.Error.Reason, _table);
                     }
                 });
         }
         catch (Exception ex) when (ex is KafkaException or ProduceException<byte[]?, byte[]>)
         {
-            metrics.DlqFailure();
-            logger.LogWarning("The dead letter of {EventId} was not produced ({Message}); parked_events holds it", message.EventId,
-                ex.Message);
+            settings.Metrics.DlqFailure();
+            logger.LogWarning("The dead letter of {EventId} was not produced ({Message}); {Table} holds it", message.EventId,
+                ex.Message, _table);
         }
     }
 

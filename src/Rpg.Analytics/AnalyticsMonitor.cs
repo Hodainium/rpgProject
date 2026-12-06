@@ -3,7 +3,6 @@ using Confluent.Kafka.Admin;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Rpg.Contracts.Facts;
-using Rpg.Verification;
 
 namespace Rpg.Analytics;
 
@@ -30,7 +29,7 @@ public sealed class AnalyticsMonitor(IOptions<KafkaOptions> kafkaOptions, IOptio
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var kafka = kafkaOptions.Value;
-        using var admin = new AdminClientBuilder(VerifyKafka.Admin(kafka))
+        using var admin = new AdminClientBuilder(KafkaClients.Admin(kafka))
             .SetLogHandler((_, message) => logger.LogDebug("librdkafka {Facility}: {Message}", message.Facility, message.Message))
             .Build();
         using var reader = new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig

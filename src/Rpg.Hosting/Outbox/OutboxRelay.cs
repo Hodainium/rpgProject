@@ -1,19 +1,32 @@
 using System.Diagnostics;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Rpg.GameServerApi.Observability;
-using Rpg.Verification;
 
-namespace Rpg.GameServerApi.Outbox;
+namespace Rpg.Hosting.Outbox;
+
+/// <summary>
+/// The relay's instruments (spec settlement-outbox 5). Each service keeps its own metric names (Runs: <c>rpg_outbox_*</c>);
+/// labels are the destination, the row type and the result: small fixed sets.
+/// </summary>
+public interface IOutboxMetrics
+{
+    /// <param name="result">ok | failed.</param>
+    void OutboxPublished(string destination, string type, string result);
+
+    void OutboxPublishDuration(string destination, TimeSpan duration);
+}
 
 /// <summary>
 /// The outbox relay (spec settlement-outbox 2.1): leases rows, publishes each to its destination with a confirm, marks
 /// it published. At-least-once: a crash between the confirm and the mark publishes the row again, with the same message id.
-/// A permanent failure dead-letters the row at once; a transient one backs off and blocks only that row's key.
+/// A permanent failure dead-letters the row at once; a transient one backs off and blocks only that row's key. Shared since
+/// spec economy-split E14: one relay per service, over its own table and sinks.
 /// </summary>
 public sealed class OutboxRelay(OutboxStore store, IEnumerable<IOutboxSink> sinks, IOptions<OutboxOptions> options,
-    RpgMetrics metrics, TimeProvider clock, ILogger<OutboxRelay> logger) : BackgroundService
+    IOutboxMetrics metrics, TimeProvider clock, ILogger<OutboxRelay> logger) : BackgroundService
 {
-    public static readonly ActivitySource Source = new("Rpg.GameServerApi.Outbox");
+    public static readonly ActivitySource Source = new("Rpg.Hosting.Outbox");
 
     private readonly IReadOnlyDictionary<string, IOutboxSink> _sinks = sinks.ToDictionary(s => s.Destination);
 
@@ -57,7 +70,7 @@ public sealed class OutboxRelay(OutboxStore store, IEnumerable<IOutboxSink> sink
     {
         var settings = options.Value;
         var rows = await store.LeaseAsync(settings.BatchSize, settings.Lease, clock.GetUtcNow(), ct);
-        // Destinations run side by side (only RabbitMQ since spec drop-kafka). Within one destination rows go in
+        // Destinations run side by side (only Kafka since spec kafka-jobs). Within one destination rows go in
         // order; a transient failure backs off only its own key, and a run of failures (the destination is down) ends the
         // pass so the rest of the batch is not made to wait out a timeout each.
         await Task.WhenAll(rows.GroupBy(r => r.Destination).Select(group => PublishGroupAsync(group.ToList(), ct)));

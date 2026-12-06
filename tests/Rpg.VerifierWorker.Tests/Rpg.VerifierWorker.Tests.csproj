@@ -24,6 +24,8 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="Rpg.Hosting.Auth" />
+    <Using Include="Rpg.Hosting.Kafka" />
+    <Using Include="Rpg.Hosting.Outbox" />
     <None Include="stubs\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

@@ -1,13 +1,46 @@
 using System.Globalization;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Confluent.Kafka;
 using Npgsql;
 using Rpg.Contracts.Facts;
-using Rpg.Verification;
 
-namespace Rpg.Analytics;
+namespace Rpg.Hosting.Facts;
+
+/// <summary>What became of one consumed message (the <c>result</c> label of a consumer's event counter).</summary>
+public static class FactResults
+{
+    public const string Processed = "processed";
+    public const string Duplicate = "duplicate";
+    public const string Parked = "parked";
+    public const string Ignored = "ignored";
+    public const string Unused = "unused";
+}
+
+/// <summary>
+/// Deterministic ids (spec game-analytics G5, 3.2): a name-based UUID, version 5 (SHA-1, RFC 9562), of a natural key. Every
+/// service's facts use this one namespace (spec economy-split E14, 3.4); <c>Rpg.Verification.FactIds</c> names the run facts' keys.
+/// </summary>
+public static class DeterministicIds
+{
+    /// <summary>Our own namespace, fixed forever: changing it changes every id (a golden vector pins it).</summary>
+    public static readonly Guid Namespace = Guid.Parse("3b0f6c3e-4b1d-4a63-9e1c-6a2f0c4b8d10");
+
+    /// <summary>UUID v5 of the UTF-8 <paramref name="name"/> in <see cref="Namespace"/>.</summary>
+    public static Guid Of(string name)
+    {
+        Span<byte> input = stackalloc byte[16 + Encoding.UTF8.GetByteCount(name)];
+        Namespace.TryWriteBytes(input[..16], bigEndian: true, out _);
+        Encoding.UTF8.GetBytes(name, input[16..]);
+        Span<byte> hash = stackalloc byte[20];
+        SHA1.HashData(input, hash);
+        hash[6] = (byte)((hash[6] & 0x0F) | 0x50);   // version 5
+        hash[8] = (byte)((hash[8] & 0x3F) | 0x80);   // variant RFC 9562
+        return new Guid(hash[..16], bigEndian: true);
+    }
+}
 
 /// <summary>
 /// One consumed fact message, as received: what the consumer projects, what <c>parked_events</c> keeps and the redrive reads
@@ -35,7 +68,7 @@ public sealed record FactMessage(string Topic, string Name, int Partition, long 
     public string? Type => Header(FactTopics.TypeHeader);
 
     /// <summary>The id the message is known by: its <c>message-id</c>, or one derived from where it lies when it has none.</summary>
-    public Guid EventId => MessageId ?? FactIds.Of($"unreadable:{Topic}:{Partition}:{Offset}");
+    public Guid EventId => MessageId ?? DeterministicIds.Of($"unreadable:{Topic}:{Partition}:{Offset}");
 
     /// <summary>When the change was made (<c>occurred-at</c>, unix ms), for the end-to-end delay; null when missing.</summary>
     public DateTimeOffset? OccurredAt =>
@@ -65,13 +98,13 @@ public sealed record FactMessage(string Topic, string Name, int Partition, long 
 /// <summary>A message that is wrong in itself (G8, "poison at once"): retrying it can never help.</summary>
 public sealed class PoisonFactException(string message, Exception? inner = null) : Exception(message, inner);
 
-/// <summary>How a failed projection is treated (G8).</summary>
+/// <summary>How a failed fact is treated (G8).</summary>
 public enum FailureClass
 {
     /// <summary>Deterministic: parked on the first failure.</summary>
     PoisonNow,
 
-    /// <summary>Maybe the content, maybe not: retried, parked after <c>Analytics:MaxAttempts</c>.</summary>
+    /// <summary>Maybe the content, maybe not: retried, parked after the consumer's <c>MaxAttempts</c>.</summary>
     PoisonAfterAttempts,
 
     /// <summary>A dependency is down: never parked, attempts not counted; the consumer pauses and retries with backoff.</summary>

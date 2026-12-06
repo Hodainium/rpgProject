@@ -55,7 +55,7 @@ public class PurityTests
     [Fact]
     public void TheOutbox_HasOnlyTheKafkaDestination()
     {
-        var destinations = typeof(Rpg.Verification.OutboxDestination)
+        var destinations = typeof(Rpg.Hosting.Outbox.OutboxDestination)
             .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
             .Where(field => field.IsLiteral).Select(field => (string)field.GetRawConstantValue()!);
         Assert.Equal(["kafka"], destinations);

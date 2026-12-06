@@ -16,6 +16,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rpg.Analytics\Rpg.Analytics.csproj" />
+    <!-- FactIds and the fact topics' creation (the tests play the API's part). -->
+    <ProjectReference Include="..\..\src\Rpg.Verification\Rpg.Verification.csproj" />
     <ProjectReference Include="..\..\src\Rpg.Client\Rpg.Client.csproj" />
   </ItemGroup>
 
@@ -28,6 +30,8 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="Rpg.Hosting.Auth" />
+    <Using Include="Rpg.Hosting.Facts" />
+    <Using Include="Rpg.Hosting.Kafka" />
   </ItemGroup>
 
 </Project>

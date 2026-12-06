@@ -56,7 +56,7 @@ public class StaleStepTests(StackFixture stack)
             $"SELECT count(*) FROM outbox WHERE key = '{runId}/0/0' AND published_at IS NULL AND destination = 'kafka' AND topic = 'verify.steps'"));
         Assert.Equal(1L, await ScalarAsync(factory, "SELECT requeues::bigint FROM run_steps"));
         Assert.Equal(0, await sweeper.SweepOnceAsync(Ct));   // the fresh job is in the outbox: left alone
-        await factory.Services.GetRequiredService<Rpg.GameServerApi.Outbox.OutboxRelay>().RunOnceAsync(Ct);
+        await factory.Services.GetRequiredService<Rpg.Hosting.Outbox.OutboxRelay>().RunOnceAsync(Ct);
         using var probe = KafkaProbe.For(factory);
         Assert.Equal(runId, Assert.Single(probe.Read()).Job!.RunId);   // exactly one fresh job reached Kafka
     }

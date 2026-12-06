@@ -100,7 +100,7 @@ public sealed class StepConsumer(StepProcessor processor, StepStore store, Verdi
     private void Loop(CancellationToken stoppingToken)
     {
         var settings = options.Value;
-        var config = VerifyKafka.Consumer(kafka.Options, VerifyTopics.VerifierGroup, settings.EffectiveInstanceId,
+        var config = KafkaClients.Consumer(kafka.Options, VerifyTopics.VerifierGroup, settings.EffectiveInstanceId,
             "rpg-verifier-worker");
         config.StatisticsIntervalMs = 5000;   // readiness: whether a broker is up (Kafka has no connection to watch)
         var consumer = new ConsumerBuilder<string, byte[]>(config)
