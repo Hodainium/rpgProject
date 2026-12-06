@@ -670,10 +670,10 @@ the machine agrees with itself. Step goldens as committed files were not added.
     run, had any been written, would stay (facts are keyed by player; a published one is already in Kafka). A player whose
     current run was a legacy one simply has none and starts a new run; Redis may still name that run until its keys
     expire (30 min) or the dev Redis is flushed. In a database created after 0007 the migration changes nothing. Every run
-    is now verified the same way; the code paths for `legacy` are gone. **The column `runs.legacy` stays, unread and always
-    false, until a later migration drops it** (expand/contract, review 2026-12-06): the verifier worker does not run
-    migrations, so a worker of the previous build, which still reads the column, keeps working while the services move to
-    this build. Open item 8.
+    is now verified the same way; the code paths for `legacy` are gone. **The column `runs.legacy` stayed, unread and always
+    false, until migration `0019_drop_legacy_column.sql` dropped it in the next PR** (expand/contract, review 2026-12-06):
+    the verifier worker does not run migrations, so a worker of the previous build, which still read the column, kept
+    working while the services moved to the new build.
 9. **`RewardGranted` moves to release time**; `RewardPending` is new, so consumers of `RewardGranted` never see gems the
    player does not have.
 
@@ -696,6 +696,6 @@ state (5), warm Godot processes, load tests (8), a review tool for the voided ar
 6. **Retention**: the outbox, `run_steps`, the voided archives and settled sessions grow without bound. Roadmap slice 7b
    `data-retention` owns it.
 7. **Routing by ruleset version** (slice 9): a step job for another ruleset dead-letters and its run waits at the stairs gate.
-8. **Drop `runs.legacy`** (decision 14, the contract step): migration 0019 in the PR right after `fix/drop-legacy-runs`
-   (the user, 2026-12-06), deployed once every service runs that branch's build (locally: rebuild the compose verifier
-   image, or run `tools/dev_stack.sh`, which builds everything).
+8. ~~**Drop `runs.legacy`**~~ Done: migration 0019 (`fix/drop-legacy-column`), deployed once every service runs the build
+   of `fix/drop-legacy-runs` or later (locally: rebuild the compose verifier image, or run `tools/dev_stack.sh`, which
+   builds everything).

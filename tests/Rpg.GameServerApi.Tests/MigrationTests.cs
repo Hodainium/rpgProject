@@ -126,7 +126,9 @@ public class MigrationTests(StackFixture stack)
                 $"VALUES ('{player}', 'gems', 5, 'completion_mark', 'k2', 'pending')");
         }
 
-        Assert.Equal(["Abandoned:false"], await ListAsync(dataSource, "SELECT status || ':' || legacy FROM runs"));
+        Assert.Equal(["Abandoned"], await ListAsync(dataSource, "SELECT status FROM runs"));
+        Assert.Empty(await ListAsync(dataSource,
+            "SELECT column_name::text FROM information_schema.columns WHERE table_name = 'runs' AND column_name = 'legacy'"));   // 0019
         Assert.Equal(["10"], await ListAsync(dataSource,
             $"SELECT COALESCE(sum(delta), 0)::text FROM wallet_ledger WHERE player_id = '{player}' AND status = 'released'"));
         var badStatus = await Assert.ThrowsAsync<PostgresException>(async () =>
@@ -141,8 +143,8 @@ public class MigrationTests(StackFixture stack)
 
     /// <summary>
     /// Spec run-verify decision 14: 0018 deletes the legacy runs with every row of theirs (actions, floors, battles, their old
-    /// battle jobs); another run and its rows stay, and so does the column (dropped later: expand/contract). A completion mark
-    /// on a legacy battle stops it.
+    /// battle jobs); another run and its rows stay; 0019 then drops the column (expand/contract). A completion mark on a legacy
+    /// battle stops it.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -203,7 +205,8 @@ public class MigrationTests(StackFixture stack)
         }
 
         Assert.Equal([$"{kept}/f0/c1"], await ListAsync(dataSource, "SELECT key FROM outbox WHERE topic = 'battle'"));
-        Assert.Equal(["false"], await ListAsync(dataSource, "SELECT legacy::text FROM runs"));   // unread; a later migration drops it
+        Assert.Empty(await ListAsync(dataSource,
+            "SELECT column_name::text FROM information_schema.columns WHERE table_name = 'runs' AND column_name = 'legacy'"));   // 0019
     }
 
     /// <summary>Spec pack-shop 6: 0011 applies on top of slice 5's schema with its data, and a buy is a new request kind.</summary>
