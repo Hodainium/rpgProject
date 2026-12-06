@@ -742,6 +742,15 @@ tools/e2e.sh [scenario ...] [--keep] [-j N]            (default: every client-go
   → build/e2e/<stamp>/<scenario>/ {server.log, godot.log, state.json, metrics.txt, sql.txt, control.log}
   → one line per scenario "ok|FAIL <scenario> (<seconds>s)", exit 0 all ok, 1 any failure, 124 a stall
 ```
+**Analytics (spec `game-analytics` 6.4, 2026-12-05):** a scenario with a `#! analytics` line also gets Rpg.Analytics
+(port 5300+i, not watched, like the server) on its own database `e2e_<stamp>_<scenario>` in `analytics-postgres` (compose
+profile `analytics`; `ANALYTICS_POSTGRES_PASSWORD` in `infra/.env`), the scenario's topic prefix (group
+`<prefix>rpg-analytics`) and views refreshed every 2 s. Its `<scenario>.analytics-sql` lines (selects against that database)
+are each retried until they return `t` or 90 s pass, and the scenario's facts on `run.actions`, `run.facts` and `run.verified`
+are written to `facts.jsonl` (`rpk topic consume ... --format json --pretty-print=false`, one record per line): the capture
+the golden stream `tests/fixtures/analytics/stream-1.jsonl` comes from (scenario `analytics`). The database and the group
+are dropped at the end (the database kept with `--keep`).
+
 **The server is not run through `tools/watch.sh`:** the watcher kills anything quiet for 180 s, and a server is
 legitimately quiet. The harness owns its lifetime instead: its pid lives in a file (`server.pid`), so the control loop
 (a subshell) can stop and restart it; the scenario stops it at the end, and a trap stops it on Ctrl+C. The Godot run is

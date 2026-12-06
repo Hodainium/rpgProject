@@ -65,6 +65,7 @@ public class RealmFileTests
         var roles = realm["roles"]!["realm"]!.AsArray().Select(r => (string)r!["name"]!).ToList();
         Assert.Contains("economy-admin", roles);
         Assert.Contains("ops-admin", roles);
+        Assert.Contains("analytics-reader", roles);   // spec game-analytics G13
 
         Assert.False(realm.ContainsKey("identityProviders"));
 

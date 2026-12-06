@@ -1,0 +1,17 @@
+select count(*) = 3 from runs
+select count(*) = 1 from runs where status = 'Won' and epoch = 1 and verified_seq = last_seq
+select count(*) = 1 from runs where status = 'Lost' and verified_seq = last_seq
+select count(*) = 1 from runs where status = 'Abandoned'
+select count(*) >= 2 from verified_runs where status in ('Won', 'Lost')
+select count(*) = 1 from rollbacks
+select count(*) = 0 from parked_events
+select count(*) > 0 from floors where floor = 1
+select count(*) > 0 from floor_rooms
+select (select refreshed_at from view_refreshes) is not null
+select coalesce(sum(runs), 0) = 1 from agg_runs where verified and status = 'Won'
+select coalesce(sum(runs), 0) = 1 from agg_runs where verified and status = 'Lost'
+select coalesce(sum(runs), 0) = 1 from agg_runs where status = 'Abandoned'
+select coalesce(sum(runs), 0) = 1 from agg_parties where verified and party_key = 'fixture.character.titan'
+select coalesce(sum(runs), 0) = 1 from agg_characters where verified and character_id = 'fixture.character.medic'
+select coalesce(sum(uses), 0) > 0 from agg_moves where verified
+select (select count(*) from action_facts where verified) = (select count(*) from live_actions l join runs r using (run_id) where l.seq <= r.verified_seq)

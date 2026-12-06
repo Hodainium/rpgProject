@@ -49,6 +49,34 @@ groups:
           summary: "A verification job topic or a fact topic is missing"
           description: "A job topic that existed at startup is gone (deleted by hand). The API never recreates it (spec kafka-jobs F15): its jobs wait in the outbox and verification stops. Recreate it with the configured partitions and retention (rpk topic create, or restart the API, which creates missing topics at startup); the waiting jobs then go out, and the stale-step sweeper rewrites jobs that were in the deleted topic. A fact topic (run.actions, run.facts, run.verified; spec game-analytics F14): after 10 s missing its rows park in the outbox; recreate it with retention.ms=-1, then redrive the outbox (POST /api/v1/admin/outbox/redrive); the history it held is gone, so analytics rebuilds need the backfill (G12). analytics.dlq is only written by the Analytics service: recreate it (30 days retention) and that service parks again."
 
+  # Spec game-analytics 5.2: the Analytics service (consumer of the run fact topics, its own database).
+  - name: analytics
+    rules:
+      - alert: AnalyticsLagGrowing
+        expr: (sum(rpg_analytics_consumer_lag) > 1000 and deriv(sum(rpg_analytics_consumer_lag)[10m:]) > 0) or histogram_quantile(0.99, sum by (le) (rate(rpg_analytics_end_to_end_seconds_bucket[5m]))) > 300
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Analytics is falling behind the fact topics"
+          description: "More than 1000 facts wait and the backlog keeps growing, or the p99 end-to-end delay is above 5 minutes. Runs and verification are unaffected (F6); check Rpg.Analytics (/health/ready: its database, the broker) and its logs. It catches up by itself once the cause is gone."
+      - alert: AnalyticsParkedEvents
+        expr: rpg_analytics_parked_events > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Analytics parked a fact"
+          description: "A fact failed for its content (spec game-analytics F5): it is in parked_events (reason, attempts) and on analytics.dlq. Fix the cause, then POST /api/v1/analytics/admin/redrive (ops-admin)."
+      - alert: AnalyticsRefreshStale
+        expr: rpg_analytics_refresh_age_seconds > 600
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The analytics views have not been refreshed for 10 minutes"
+          description: "The dashboard's numbers are stale: no replica holds the refresher's lock or every refresh fails (see the Rpg.Analytics log, rpg_analytics_refresh_seconds)."
+
   # Spec player-auth 5: identity.
   - name: identity
     rules:

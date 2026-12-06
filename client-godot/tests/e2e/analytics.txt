@@ -1,0 +1,31 @@
+# Spec game-analytics 6.4 (and the capture of the golden stream, 6.3): Rpg.Analytics runs with the scenario and projects
+# what one player does from the run fact topics. Three runs: the titan's run with a tampered battle (rolled back, rebuilt,
+# then Won and verified: verify_tampered's pattern; the worker starts after the tampering), a medic alone who dies on
+# floor 0 (Lost, verified once its steps are), and a knight's run abandoned at once. The .analytics-sql checks the views
+# within 90 s; facts.jsonl in the output folder holds the stream (tests/fixtures/analytics/stream-1.jsonl is one such capture).
+# The tampered run goes first: tamper-battle alters the first battle of the scenario's database. F6 (isolation): Analytics is
+# stopped for the whole titan run, which still verifies and pays its boss; it catches up from the topics when it starts again.
+#! analytics
+#! env Monitors__Interval=00:00:01
+e2e analytics-stop
+new fixture.character.titan run=fixture.run.two_floors
+wait run
+autorun policy=smart
+e2e tamper-battle
+e2e worker-start 120
+wait epoch 1 240
+autorun policy=smart
+wait floor 1 240
+autorun policy=smart
+wait ended 120
+wait verdict all 240
+wait gems 10 120
+e2e analytics-start 120
+new fixture.character.medic run=fixture.run.two_floors
+wait run
+autorun policy=smart
+wait ended 120
+wait verdict all 240
+new fixture.character.knight run=fixture.run.two_floors
+wait run
+abandon

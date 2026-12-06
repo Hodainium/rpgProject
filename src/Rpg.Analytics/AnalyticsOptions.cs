@@ -1,0 +1,54 @@
+using Npgsql;
+using Rpg.Hosting.Migrations;
+
+namespace Rpg.Analytics;
+
+/// <summary>Configuration section <c>Analytics</c> (spec game-analytics 3.8).</summary>
+public sealed class AnalyticsOptions
+{
+    public const string Section = "Analytics";
+
+    /// <summary>How often the materialized views are refreshed (G7).</summary>
+    public TimeSpan RefreshInterval { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>Attempts before a message that fails for a non-deterministic content reason is parked (G8).</summary>
+    public int MaxAttempts { get; set; } = 3;
+
+    /// <summary>The human floor of the review flags' timing hint (G16), client clock.</summary>
+    public int FastGapMs { get; set; } = 150;
+
+    /// <summary>The most messages one poll batch gathers (G8).</summary>
+    public int MaxBatch { get; set; } = 500;
+
+    /// <summary>How long a poll batch keeps gathering after its first message (G8).</summary>
+    public TimeSpan BatchWait { get; set; } = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>The consumer group (prefixed with <c>Kafka:TopicPrefix</c>). A rebuild resets its offsets (2.5).</summary>
+    public string ConsumerGroup { get; set; } = "rpg-analytics";
+
+    /// <summary>The backoff of a down failure starts here and doubles (G8).</summary>
+    public TimeSpan DownBackoffStart { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>The backoff of a down failure never exceeds this (G8).</summary>
+    public TimeSpan DownBackoffMax { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How often the lag, parked and refresh-age gauges are read.</summary>
+    public TimeSpan MonitorInterval { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Off: no fact is consumed (tests that drive the projector themselves, or read lag).</summary>
+    public bool ConsumerEnabled { get; set; } = true;
+
+    /// <summary>Off: the views are only refreshed on request (tests).</summary>
+    public bool RefreshEnabled { get; set; } = true;
+}
+
+/// <summary>The analytics database's migrations (spec 3.4): <c>Migrations/NNNN_name.sql</c>, applied by the shared runner.</summary>
+public sealed class AnalyticsMigrations(NpgsqlDataSource dataSource, ILogger<AnalyticsMigrations> logger)
+    : EmbeddedMigrationRunner(dataSource, Scripts, LockKey, logger)
+{
+    /// <summary>"rpg-anly" in ASCII: another database than the API's, but a distinct key costs nothing.</summary>
+    private const long LockKey = 0x7270672D616E6C79;
+
+    public static IReadOnlyList<(string Name, string Sql)> Scripts { get; } =
+        LoadScripts(typeof(AnalyticsMigrations).Assembly, "Rpg.Analytics.Migrations.");
+}

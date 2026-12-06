@@ -1,0 +1,182 @@
+using System.Net.Http.Headers;
+using Confluent.Kafka;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.IdentityModel.Protocols;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Npgsql;
+using Rpg.GameServerApi.Tests.Infrastructure;
+using Rpg.Verification;
+
+namespace Rpg.Analytics.Tests.Infrastructure;
+
+/// <summary>
+/// Hosts Rpg.Analytics in-process on a database of its own and a topic prefix of its own ("Testing": only these settings
+/// apply). Tokens are <see cref="TestTokens"/>'s, as in the API tests. The refresher is off unless a test turns it on; tests
+/// refresh with <see cref="RefreshAsync"/>.
+/// </summary>
+public sealed class AnalyticsFactory(string database, string kafka, string prefix, IReadOnlyDictionary<string, string?>? settings = null)
+    : WebApplicationFactory<Program>
+{
+    public string Database => database;
+    public string Prefix => prefix;
+    public string KafkaBootstrap => kafka;
+
+    /// <summary>Services a test adds or replaces (set before the first request or <c>Services</c> read).</summary>
+    public Action<IServiceCollection>? TestServices { get; set; }
+
+    public static async Task<AnalyticsFactory> CreateAsync(StackFixture stack, string? prefix = null,
+        IReadOnlyDictionary<string, string?>? settings = null, string? database = null)
+    {
+        var topics = prefix ?? $"a{Guid.NewGuid():N}.";
+        await Topics.EnsureAsync(stack.KafkaBootstrap, topics);
+        return new AnalyticsFactory(database ?? await stack.NewDatabaseAsync(), stack.KafkaBootstrap, topics, settings);
+    }
+
+    public FactProjector Projector => Services.GetRequiredService<FactProjector>();
+    public FactConsumer Consumer => Services.GetRequiredService<FactConsumer>();
+
+    public Task<bool> RefreshAsync() => Services.GetRequiredService<ViewRefresher>().RefreshNowAsync(TestContext.Current.CancellationToken);
+
+    public HttpClient ClientWith(params string[] roles)
+    {
+        var client = CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            TestTokens.Issue("reader-" + string.Join('-', roles), roles).AccessToken);
+        return client;
+    }
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseEnvironment("Testing");
+        builder.ConfigureAppConfiguration(config =>
+        {
+            var values = new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:Analytics"] = database,
+                ["Kafka:BootstrapServers"] = kafka,
+                ["Kafka:TopicPrefix"] = prefix,
+                ["Kafka:SessionTimeoutMs"] = "6000",
+                ["Auth:Authority"] = TestTokens.Issuer,
+                ["Analytics:RefreshEnabled"] = "false",
+                ["Analytics:MonitorInterval"] = "00:00:01",
+                ["Analytics:DownBackoffStart"] = "00:00:00.200",
+                ["Analytics:DownBackoffMax"] = "00:00:01",
+            };
+            foreach (var (key, value) in settings ?? new Dictionary<string, string?>())
+            {
+                values[key] = value;
+            }
+
+            config.AddInMemoryCollection(values);
+        });
+        builder.ConfigureTestServices(services =>
+        {
+            services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, jwt =>
+            {
+                var configuration = new OpenIdConnectConfiguration { Issuer = TestTokens.Issuer };
+                configuration.SigningKeys.Add(TestTokens.Key);
+                jwt.Configuration = configuration;
+                jwt.ConfigurationManager = new StaticConfigurationManager<OpenIdConnectConfiguration>(configuration);
+            });
+            TestServices?.Invoke(services);
+        });
+    }
+
+    /// <summary>The analytics database, for assertions.</summary>
+    public NpgsqlDataSource Data => Services.GetRequiredService<NpgsqlDataSource>();
+
+    /// <summary>Migrates (the startup migration runs in the background).</summary>
+    public Task MigrateAsync() =>
+        Services.GetRequiredService<AnalyticsMigrations>().EnsureMigratedAsync(TestContext.Current.CancellationToken);
+}
+
+/// <summary>The fact topics of a prefix, and producing a stream onto them as the API's relay would.</summary>
+public static class Topics
+{
+    private static readonly SemaphoreSlim Gate = new(1, 1);
+
+    public static KafkaOptions Options(string bootstrap, string prefix) => new()
+    {
+        BootstrapServers = bootstrap, TopicPrefix = prefix, FactPartitions = 3, FactDeadLetterPartitions = 1,
+    };
+
+    public static async Task EnsureAsync(string bootstrap, string prefix)
+    {
+        await Gate.WaitAsync();
+        try
+        {
+            using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = bootstrap }).Build();
+            await VerifyKafka.EnsureFactTopicsAsync(admin, Options(bootstrap, prefix), NullLogger.Instance, CancellationToken.None);
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
+    /// <summary>Produces the facts in order, keyed by player (one partition per player, as the relay does).</summary>
+    public static async Task ProduceAsync(string bootstrap, string prefix, IEnumerable<StreamFact> facts)
+    {
+        using var producer = new ProducerBuilder<byte[], byte[]>(VerifyKafka.Producer(Options(bootstrap, prefix), "test-relay")).Build();
+        foreach (var fact in facts)
+        {
+            await ProduceAsync(producer, prefix, fact.Topic, System.Text.Encoding.UTF8.GetBytes(fact.PlayerId.ToString("D")),
+                fact.Value, fact.Headers(DateTimeOffset.UtcNow));
+        }
+    }
+
+    public static Task<DeliveryResult<byte[], byte[]>> ProduceAsync(IProducer<byte[], byte[]> producer, string prefix,
+        string topic, byte[] key, byte[] value, IEnumerable<KeyValuePair<string, byte[]>> headers)
+    {
+        var kafkaHeaders = new Headers();
+        foreach (var header in headers)
+        {
+            kafkaHeaders.Add(header.Key, header.Value);
+        }
+
+        return producer.ProduceAsync(prefix + topic, new Message<byte[], byte[]> { Key = key, Value = value, Headers = kafkaHeaders });
+    }
+
+    /// <summary>Messages on a topic (all partitions), read from the start with a throwaway group.</summary>
+    public static List<ConsumeResult<byte[], byte[]>> ReadAll(string bootstrap, string topic, int expected, TimeSpan timeout)
+    {
+        using var consumer = new ConsumerBuilder<byte[], byte[]>(new ConsumerConfig
+        {
+            BootstrapServers = bootstrap, GroupId = "reader-" + Guid.NewGuid().ToString("N"),
+            AutoOffsetReset = AutoOffsetReset.Earliest, EnableAutoCommit = false,
+        }).Build();
+        consumer.Subscribe(topic);
+        var results = new List<ConsumeResult<byte[], byte[]>>();
+        var deadline = DateTime.UtcNow + timeout;
+        while (results.Count < expected && DateTime.UtcNow < deadline)
+        {
+            if (consumer.Consume(TimeSpan.FromMilliseconds(250)) is { Message: not null } result)
+            {
+                results.Add(result);
+            }
+        }
+
+        consumer.Close();
+        return results;
+    }
+}
+
+/// <summary>Polls a condition (the consumer runs in the background).</summary>
+public static class Eventually
+{
+    public static async Task TrueAsync(Func<Task<bool>> condition, string what, TimeSpan? timeout = null)
+    {
+        var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(60));
+        while (!await condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, $"timed out waiting until {what}");
+            await Task.Delay(200, TestContext.Current.CancellationToken);
+        }
+    }
+}

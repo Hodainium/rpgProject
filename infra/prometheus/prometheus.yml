@@ -16,6 +16,11 @@ scrape_configs:
     static_configs:
       - targets: ['host.docker.internal:5100']
 
+  # Spec game-analytics 5.1: the Analytics service (on the host during dev, port from its launchSettings.json).
+  - job_name: 'rpg-analytics'
+    static_configs:
+      - targets: ['host.docker.internal:5200']
+
   # Spec player-auth 5: Keycloak's own metrics (keycloak_user_events_total by event, error and realm), management port.
   - job_name: 'keycloak'
     static_configs:
