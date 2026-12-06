@@ -67,7 +67,11 @@ public static class RunActionEndpoints
             case AppendOutcome.NotActive:
                 if (result.Aggregate is { Result: "rejected" } rejected && rejected.Reason is { } why)
                 {
-                    metrics.GenesisClaim("mismatch");
+                    if (result.AnchorStored)
+                    {
+                        metrics.GenesisClaim("mismatch");
+                    }
+
                     metrics.RunRolledBack(RunAggregator.CategoryOf(why), terminal: true);
                     await cache.InvalidateAsync(RunSummaryCache.SummaryKey(runId), RunSummaryCache.CurrentKey(player.Id));
                 }
@@ -123,7 +127,11 @@ public static class RunActionEndpoints
         if (result.Aggregate is { } aggregate)
         {
             // "waiting": the anchor job has not finished, so nothing was compared yet (the worker compares when it commits).
-            metrics.GenesisClaim(aggregate.Result == "rejected" ? "mismatch" : aggregate.VerifiedSeq >= 1 ? "match" : "waiting");
+            if (result.AnchorStored)
+            {
+                metrics.GenesisClaim(aggregate.Result == "rejected" ? "mismatch" : aggregate.VerifiedSeq >= 1 ? "match" : "waiting");
+            }
+
             if (aggregate.Result is "rejected" or "rolled_back" && aggregate.Reason is { } reason)
             {
                 metrics.RunRolledBack(RunAggregator.CategoryOf(reason), aggregate.Result == "rejected");

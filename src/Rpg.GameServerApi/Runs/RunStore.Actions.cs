@@ -20,10 +20,11 @@ public enum AppendOutcome { Stored, NotFound, NotActive, Gap, Conflict, RolledBa
 /// separate verify job is written).</param>
 /// <param name="Ended">An <c>end</c> action was stored: the run is Lost.</param>
 /// <param name="Epoch">The run's epoch and verified prefix after the call; with the reason on <see cref="AppendOutcome.RolledBack"/>.</param>
-/// <param name="Aggregate">Set when the call ran the aggregator (the client's seq 1 arrived).</param>
+/// <param name="Aggregate">Set when the call ran the aggregator: the client's seq 1 arrived, or a death's end did.</param>
+/// <param name="AnchorStored">The client's seq 1 arrived in this call: only then is the aggregate a genesis claim.</param>
 public sealed record AppendResult(AppendOutcome Outcome, int LastSeq, IReadOnlyList<(string Type, string Result)> Counted,
     int ExpectedSeq = 0, int Battles = 0, bool Ended = false, int Epoch = 0, int VerifiedSeq = 0, string? Reason = null,
-    IReadOnlyList<string>? StepKinds = null, AggregateResult? Aggregate = null);
+    IReadOnlyList<string>? StepKinds = null, AggregateResult? Aggregate = null, bool AnchorStored = false);
 
 public enum EndOutcome { Ended, Repeated, NotFound, NotActive, UploadIncomplete, Conflict, RolledBack, NoCheckpoint, StepTooLong }
 
@@ -188,9 +189,10 @@ public sealed partial class RunStore
                 await RunFacts.RunVerifiedIfCompleteAsync(connection, transaction, runId, now, ct);
             }
 
-            if (anchorStored)
+            if (anchorStored || (ended && status == nameof(RunStatus.Lost)))
             {
-                // The anchor rule (spec run-verify 2.3): compares seq 1 with the server's own start when it is there.
+                // The anchor rule (spec run-verify 2.3): compares seq 1 with the server's own start when it is there. A death's
+                // end too: when every action before it is verified already, no later verdict would come to cover it.
                 aggregate = await RunAggregator.RunAsync(connection, transaction, runId, verify.Value, now, ct);
             }
 
@@ -199,13 +201,15 @@ public sealed partial class RunStore
 
         if (aggregate is { Result: "rejected" })
         {
-            // The start disagreed with the server's own (or the run ended some other way): nothing of this upload stands.
-            return new AppendResult(AppendOutcome.NotActive, 0, counted, Aggregate: aggregate);
+            // The aggregator rejected the run in this upload (its start disagreed with the server's own, or a rejected step ended
+            // it): that is committed with the upload, so the run is now Rejected with its unsettled tail voided, and the client
+            // is answered as for a run that is no longer active.
+            return new AppendResult(AppendOutcome.NotActive, 0, counted, Aggregate: aggregate, AnchorStored: anchorStored);
         }
 
         var (nowEpoch, nowVerified) = aggregate is null ? (run.Epoch, run.VerifiedSeq) : await ProgressAsync(runId, ct);
         return new AppendResult(AppendOutcome.Stored, lastSeq, counted, Battles: battles, Ended: ended, Epoch: nowEpoch,
-            VerifiedSeq: nowVerified, StepKinds: stepKinds, Aggregate: aggregate);
+            VerifiedSeq: nowVerified, StepKinds: stepKinds, Aggregate: aggregate, AnchorStored: anchorStored);
     }
 
     private static async Task<int> LastCheckpointAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,

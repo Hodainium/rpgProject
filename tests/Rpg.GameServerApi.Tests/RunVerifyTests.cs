@@ -64,6 +64,31 @@ public class RunVerifyTests(StackFixture stack)
         Assert.Equal((Guid.Parse(run.RunId), 0, 0, ApiFactory.TestRuleset), (job.RunId, job.Epoch, job.StepNo, job.RulesetVersion));
     }
 
+    /// <summary>
+    /// rpg_genesis_claims_total counts the client's seq 1 once, when it arrives; a later upload with a death's `end` (which also
+    /// runs the aggregator, spec run-verify 2.6) is not a genesis claim (review fix 2026-12-05).
+    /// </summary>
+    [Fact]
+    public async Task GenesisClaims_CountSeq1Once_NotADeathsEnd()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
+        var client = await ClientAsync(factory, "alice");
+        var run = await client.StartFencedRunAsync(Start, Ct);
+
+        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start()), Ct);
+        var death = await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Room(2),
+            new RunActionRequest(3, new RunAction(RunActionTypes.End, 0), "h3", RunLog.PlayedAt)), Ct);
+
+        Assert.Equal(3, death.LastSeq);
+        Assert.Equal(RunStatus.Lost, (await client.GetRunAsync(run.RunId, Ct)).Status);
+        var metrics = await PollMetricsAsync(factory, text => text.Contains("rpg_genesis_claims_total{"));
+        var claims = metrics.Split('\n')
+            .Where(line => line.StartsWith("rpg_genesis_claims_total{", StringComparison.Ordinal))
+            .Sum(line => double.Parse(line[(line.LastIndexOf('}') + 1)..].Trim().Split(' ')[0],
+                System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(1d, claims);
+    }
+
     [Fact]
     public async Task Start_ABrokerThatIsDown_StillStartsTheRun_TheJobWaitsInTheOutbox()
     {

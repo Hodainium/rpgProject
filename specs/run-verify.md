@@ -284,7 +284,18 @@ keeps the release exactly once. `wallets.gems = SUM(delta) WHERE status = 'relea
   `202 Verifying` as today, but `Run:AutoApproveWins` is **removed**; `Won` comes from the aggregator. A win submitted as the very first upload
   (no checkpoint to verify it from) is refused with `409 1106`. A death (`Lost`)
   needs no verification to end, but its steps are still verified (a death gets an ordinary `segment` step, never an `end` step) (an honest death earns nothing; a rejected one rolls
-  back the unsettled tail like any other). The client polls `GET /runs/{id}` every 2 s as today.
+  back the unsettled tail like any other). **A death's end without a step (2026-12-05, user, found by the game-analytics
+  e2e):** the client sends a death's `end` with its actions, without a snapshot, so no step covers it. The client commits
+  the dying action and its `end` together and attaches one snapshot, taken after both, to the dying battle (a checkpoint),
+  and the verifier's replay of that battle ends the run Lost itself. So once every action before the `end` is verified
+  **and the verifier's own state at that checkpoint (`run_actions.verified_snapshot`, H12) has `run.status = Lost`**, the
+  aggregator moves the prefix over the trailing `end` too (`verified_seq = last_seq`), and the Lost run becomes a verified
+  run (game-analytics G14). That proves the death itself, a battle lost on the turn limit included (members may still
+  have HP), not only the actions before it. An `end` sent at a checkpoint with the party alive is never covered, and
+  the run stays unverified. The upload that stores the `end` runs the aggregator as well, for the case where the last verdict
+  came first (it counts no genesis claim). Only a Lost run's trailing `end` that no live step covers is treated so. A
+  death outside a battle (an event or a field action) has no checkpoint at the action before its `end` (only `start_run`,
+  `battle`, `next_floor` and every 100th action carry one), so such a Lost run stays unverified; that is unchanged. The client polls `GET /runs/{id}` every 2 s as today.
 - **Ack carries progress.** `RunActionAck(LastSeq, Epoch, VerifiedSeq)`; the client shows nothing for it now, but the
   console's `server check` and the e2e scenarios read it. Clients keep polling (SignalR dropped, user 2026-11-28).
 

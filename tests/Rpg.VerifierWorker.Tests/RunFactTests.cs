@@ -54,6 +54,13 @@ public class RunFactTests(Stack stack)
 
     private static int Int(JsonElement envelope, string field) => envelope.GetProperty("payload").GetProperty(field).GetInt32();
 
+    /// <summary>An honest verifier whose own state at the step's end has the run in <paramref name="status"/> (spec hash-id-lists H12).</summary>
+    private static Func<StepRequest, CancellationToken, Task<StepRun>> EndingWithRun(WorkerHarness worker, string status) =>
+        (request, _) => Task.FromResult(FakeStepRunner.Ok(worker.StepRunner.Honest(request).Verdict! with
+        {
+            EndSnapshot = JsonDocument.Parse($$$"""{"schemaVersion":1,"run":{"status":"{{{status}}}"}}""").RootElement.Clone(),
+        }));
+
     private static Func<StepRequest, CancellationToken, Task<StepRun>> RejectStepEndingAt(WorkerHarness worker, int toSeq) =>
         (request, _) => Task.FromResult(request.ToSeq == toSeq
             ? FakeStepRunner.Rejected(StepMismatchReason.StateHashMismatch, seq: toSeq)
@@ -223,6 +230,97 @@ public class RunFactTests(Stack stack)
         Assert.Equal(("Lost", 3), (verified.GetProperty("payload").GetProperty("status").GetString(), Int(verified, "lastSeq")));
         await InTransactionAsync(worker, (c, t) => RunFacts.RunVerifiedIfCompleteAsync(c, t, run.RunId, DateTimeOffset.UtcNow, Ct));
         Assert.Single(await FactsAsync(worker, FactTypes.RunVerified));   // the shared check again: the same id, no new row
+    }
+
+    /// <summary>
+    /// The real death (found by the game-analytics e2e, user 2026-12-05): the client uploads a Lost run's `end` with its actions,
+    /// without a snapshot, so no step covers it. Once the action before it is verified and the verifier's own state there has
+    /// the run Lost (the replay itself ended it), the prefix covers the end too, and the run is verified. Both orders: the end
+    /// stored before the last verdict (the verdict's pass covers it), and after it (the upload's own aggregator pass does,
+    /// which <see cref="AggregateAgainAsync"/> stands in for).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADeathsEnd_WithoutAStep_IsCoveredOnceTheActionBeforeItIsVerified(bool endFirst)
+    {
+        await using var worker = await WorkerHarness.CreateAsync(stack);
+        var run = await VerifiedStartAsync(worker);
+        await worker.UploadAsync(run, 2, RunActionTypes.Battle, snapshot: true);   // step 1: the battle the party dies in
+        worker.StepRunner.Handler = EndingWithRun(worker, "Lost");
+        if (endFirst)
+        {
+            await worker.UploadAsync(run, 3, RunActionTypes.End);   // no snapshot: no step
+            await worker.ExecuteAsync("UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = $1", run.RunId);
+        }
+
+        await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);
+        if (!endFirst)
+        {
+            Assert.Equal(2, (await worker.RunStateAsync(run)).VerifiedSeq);
+            await worker.UploadAsync(run, 3, RunActionTypes.End);
+            await worker.ExecuteAsync("UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = $1", run.RunId);
+            await AggregateAgainAsync(worker, run);
+        }
+
+        Assert.Equal(3, (await worker.RunStateAsync(run)).VerifiedSeq);
+        Assert.Equal([1, 2, 3], (await FactsAsync(worker, FactTypes.ActionVerified)).Select(f => Int(f, "seq")));
+        var verified = Assert.Single(await FactsAsync(worker, FactTypes.RunVerified));
+        Assert.Equal(("Lost", 3), (verified.GetProperty("payload").GetProperty("status").GetString(), Int(verified, "lastSeq")));
+    }
+
+    /// <summary>
+    /// An end sent at a checkpoint with the party alive (user, 2026-12-05): the run is Lost by the client's word, but the
+    /// verifier's state there has it Active, so the end is never covered and the run is never a verified run. Both orders, and
+    /// a checkpoint with no verifier state at all (a step verified before spec hash-id-lists H12 kept one) is not covered either.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "Active")]
+    [InlineData(false, "Active")]
+    [InlineData(true, null)]
+    public async Task AnEndSentWithThePartyAlive_IsNeverCovered(bool endFirst, string? replayedStatus)
+    {
+        await using var worker = await WorkerHarness.CreateAsync(stack);
+        var run = await VerifiedStartAsync(worker);
+        await worker.UploadAsync(run, 2, RunActionTypes.Battle, snapshot: true);   // a battle the party won
+        if (replayedStatus is { } status)
+        {
+            worker.StepRunner.Handler = EndingWithRun(worker, status);
+        }
+
+        if (endFirst)
+        {
+            await worker.UploadAsync(run, 3, RunActionTypes.End);
+            await worker.ExecuteAsync("UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = $1", run.RunId);
+        }
+
+        await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);
+        if (!endFirst)
+        {
+            await worker.UploadAsync(run, 3, RunActionTypes.End);
+            await worker.ExecuteAsync("UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = $1", run.RunId);
+        }
+
+        await AggregateAgainAsync(worker, run);
+
+        Assert.Equal(2, (await worker.RunStateAsync(run)).VerifiedSeq);
+        Assert.Equal([1, 2], (await FactsAsync(worker, FactTypes.ActionVerified)).Select(f => Int(f, "seq")));
+        Assert.Empty(await FactsAsync(worker, FactTypes.RunVerified));
+    }
+
+    /// <summary>The cover is only for a trailing `end` of a Lost run: an active run's last action without a step stays unverified.</summary>
+    [Fact]
+    public async Task AnActiveRunsLastActionWithoutAStep_StaysUnverified()
+    {
+        await using var worker = await WorkerHarness.CreateAsync(stack);
+        var run = await VerifiedStartAsync(worker);
+        await worker.UploadAsync(run, 2, RunActionTypes.Battle, snapshot: true);
+        await worker.UploadAsync(run, 3);   // an enter_room, no snapshot
+        await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);
+        await AggregateAgainAsync(worker, run);
+
+        Assert.Equal(2, (await worker.RunStateAsync(run)).VerifiedSeq);
+        Assert.Empty(await FactsAsync(worker, FactTypes.RunVerified));
     }
 
     /// <summary>

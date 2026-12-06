@@ -6,4 +6,4 @@ select (select count(*) from reward_cycle_resets where player_id is not null) = 
 select bool_and(delta = 10 and rule_version = 1) from wallet_ledger
 select count(*) = (select count(*) from completion_marks) from wallet_ledger where status = 'released'
 select count(*) = count(distinct idempotency_key) from wallet_ledger
-select count(*) = 0 from outbox where destination <> 'kafka' or type <> 'VerifyStepJob'
+select count(*) = 0 from outbox where destination <> 'kafka' or (type <> 'VerifyStepJob' and topic not in ('run.actions', 'run.facts', 'run.verified'))
