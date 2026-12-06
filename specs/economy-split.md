@@ -1,0 +1,425 @@
+# Spec: economy-split (slice 4h): Economy as its own service, payouts from verified facts, stateless verifiers
+
+Status: **draft for review (2026-12-06), revised the same day** (user: a synchronous run start with Economy as a hard
+dependency, the client blocks dusting a running pool, one final fact per run, Kafka transactions for the stateless
+worker; every question answered). Built first in the order of 2026-12-06
+(user: 4h whole, then 4j `challenges`, then 4e `player-inbox`). Design intent: `specs/design/target-architecture.md`
+sections 4, 5, 7 and 9; roadmap entry 4h. Builds on 4i `kafka-jobs` (the job transport), 4b `game-analytics` (the fact
+topics, the outbox-to-Kafka path, the consumer loop, `run.verified`: G22), 4f `player-auth` (Keycloak tokens), and the
+economy specs it moves without changing their rules: `economy-rewards`, `economy-challenges`, `run-verify` 2.5,
+`card-collection`, `pack-shop`, `account-session`.
+
+**The slice is large, so it ships as six pull requests** (section 7), each green on both suites on its own and each
+leaving the system working: (1) shared hosting, behaviour-neutral; (2) stateless verifiers and `verify.verdicts`; (3)
+payouts from verified facts and one final fact per run, still inside the monolith's database; (4) the Economy service,
+its own database and the run-start call; (5) economy facts on Kafka; (6) the contract step (Runs drops the economy
+tables) and the measurement. One risk at a time: the transport and code moves first, the payout semantics second, the
+database boundary third.
+
+## 0. Decisions
+
+Rows marked **⚠ deviation** differ from `specs/design/target-architecture.md`, an earlier spec or the roadmap text; the user agreed to
+them on 2026-12-06 (section 8).
+
+| # | Decision | Chosen | Why |
+|---|---|---|---|
+| E1 | Service shape | **A new ASP.NET Core 10 service `src/Rpg.EconomyApi` on :5400** (endpoints, seeders, consumer, internal API, outbox relay) over the existing domain library `src/Rpg.Economy`, with **its own Postgres 16 container `economy-postgres`**, database `rpg_economy`, compose profile `economy`. It never connects to the Runs database, and Runs never connects to it | The premise of the target architecture: one team per service, each with its own data. Same template as Analytics (:5200) and Challenges (:5300, 4j). |
+| E2 | How the game reaches Economy | **Through the API: `Rpg.GameServerApi` forwards the economy paths to the service with YARP** (`/api/v1/wallet`, `/api/v1/cards/**`, `/api/v1/packs/**`, `/api/v1/account/**`, `/api/v1/admin/reward-rules/**`, `/api/v1/admin/reward-cycles/**`, `/api/v1/admin/cards/**`, `/api/v1/admin/packs/**`). The bearer token is forwarded unchanged and Economy validates it itself (`Rpg.Hosting` `PlayerAuth`). Economy unreachable → 503 `errorCode` 1501 on those paths only | The game keeps one base URL, one token and the API's per-player rate limits. The same choice as Challenges J13, which reuses this proxy. |
+| E3 | Payouts | **⚠ deviation. Economy pays only from final facts: a battle's reward is paid when its `ActionVerified` arrives on `run.verified`, which gains the battle's replay facts (`Facts`, `Outcome`). No pending gems, no release, no void.** `PendingGems` and the pending settlement are deleted | A rollback only ever voids the tail **after** the verified prefix (`RunAggregator.RollBackCoreAsync` voids `> verified`), so an action inside the prefix is final (G22, I1-I3). Paying from the verified stream gives the same money at the same moment (today a row is released exactly when the prefix reaches it) with **no compensation and no state machine across a service boundary**: a rolled-back battle never reaches `run.verified`. The cost: the wallet's ledger no longer shows *pending* rows (the game does not read them). |
+| E4 | Stateless verifiers: how a worker gets its input | **Claim check.** The job on `verify.steps` stays a small pointer (`VerifyStepJob`, unchanged); the worker fetches the `StepRequest` from Runs over HTTP (`GET /internal/v1/runs/{runId}/steps/{epoch}/{stepNo}/input`), runs Godot, and **publishes the result on `verify.verdicts`**. The worker has no Postgres and no Redis | Target-architecture 4 says "Runs builds the `StepRequest` and puts it on the job". It cannot be built at upload time: a step's start is the *verifier's own* end state of the previous step when it exists (hash-id-lists H12) and step 1 starts from the genesis snapshot the genesis job writes, so the input is only known when the job runs. Runs still builds it (the same code, moved); the worker asks at run time. **Considered: carry the request in the job** (forces Runs to delay jobs until their inputs exist, and loses H12's verified start), **the relay builds it at publish time** (puts run logic in the relay). |
+| E5 | Applying verdicts | **Runs consumes `verify.verdicts` (group `rpg-runs-verdicts`, keyed by run id) and applies each in one transaction**: the guarded step update (`WHERE status = 'Pending'`), the battle verdicts, the genesis or verified snapshot, `RunAggregator`, the run facts, then the Redis invalidations; idempotent by step (the guard) | Verdicts change run state (the stairs gate 1107, rollback epochs, a win becoming Won) and only Runs may decide those (target-architecture 4). Keyed by run so one run's verdicts are applied by one consumer at a time; order still does not matter (the aggregator accepts any order). |
+| E6 | Exactly once, worker side | **⚠ deviation (spec `kafka-jobs` committed offsets after a Postgres commit; the worker no longer has one). Kafka transactions** (user, 2026-12-06). The stateless worker is consume → produce: **after** Godot finishes it begins a transaction, produces the result to `verify.verdicts` (or the job to its next retry topic, or to `verify.steps.dlq` with the dead-letter result), adds the job's offset with `SendOffsetsToTransaction` and the consumer's group metadata, and commits. `RetryRelay` (retry topics → `verify.steps`) does the same. One transactional producer per worker process, `transactional.id` = `verifier-{workerId}`; finished slots commit one after another through it. **Every consumer of these topics reads `isolation.level = read_committed`** (pinned in config, not left to the default). **Runs keeps its step guard** | The textbook case for Kafka's exactly-once: read from Kafka, write to Kafka, commit the input offset in the same transaction, so a crash between publish and commit can no longer show a verdict twice, and a zombie worker of an older group generation is fenced by the coordinator. The transaction is short (opened after the replay, milliseconds against seconds of Godot). It covers Kafka to Kafka only: Runs writes the verdict into Postgres, which no Kafka transaction can include, so the guard (`WHERE status = 'Pending'`) stays as the idempotent-consumer pattern at that boundary. One pattern per boundary: the outbox for Postgres → Kafka, transactions for Kafka → Kafka, idempotent consumers for Kafka → Postgres. **Spike first (PR 2):** prove on the pinned Redpanda and `Confluent.Kafka` versions that offsets sent with group metadata commit and abort with the transaction and that a fenced producer is refused; if not, the worker falls back to at-least-once with the guard, which is already correct. |
+| E7 | Run start | **Synchronous: Economy is a hard dependency of starting a server run** (user, 2026-12-06). Runs calls `POST /internal/v1/accounts/{playerId}/run-start` with the new run id, the session and the party **before it inserts the run**. In one Economy transaction under its account lock: the session fence (1412), the ownership check (1409), the card pool snapshot, and **the run lock** (`run_locks`, E8). Runs then commits its run with that pool. Timeout 3 s, behind a circuit breaker | Target-architecture 5: a synchronous call when the answer decides the request. Ownership is a **precondition** of the run (it decides the party, the item pool the floors are generated from and the pool the verifier replays against), not a consequence, so it is answered before the run exists; the consequences (payouts) stay asynchronous. **Considered and dropped the same day: an optimistic start confirmed later by Economy** (no dependency, but a client-claimed pool, confirm and refuse facts back to Runs, final facts held until confirmation, end-before-start tombstones and runs rejected several floors in). |
+| E8 | The dust lock | **⚠ deviation (target-architecture 7 offered a fact-driven view or a call per dust). Taken by the run-start call (E7) in its transaction, released by that run's `RunEnded`** from `run.facts` (only when the run id matches). A dust of a card acquired at or before the lock's time is refused 1403 naming the run, as today. **Orphans:** if Runs fails after Economy answered, the lock names a run that does not exist. It is replaced by the player's next start (one lock per player), and a lock whose `RunStarted` has not arrived within 10 minutes is **checked on demand** when a dust meets it: `GET /internal/v1/runs/{runId}` on Runs, 404 → the lock is dropped and the dust goes on; Runs unreachable → the dust is refused (the safe side) | Economy orders one account's actions under its account lock, so a dust and a start are ordered there: dust first → the card leaves the pool; start first → the card is locked. **No window at the start.** A late `RunEnded` only keeps the lock longer (the safe direction). The on-demand check replaces the first draft's background sweeper: the rare case is handled where it matters, with no periodic calls. |
+| E9 | Economy down | **Server run starts are refused: 503, `errorCode` 1501, `Retry-After: 5`**, fast once the circuit breaker is open. **Runs already in progress keep playing, uploading and verifying**; their payouts wait and catch up. The game offers its existing **Go offline** (a local run, nothing rewarded). Card, pack and wallet screens answer 503 1501 (E2) | The user's choice. The outage cost is stated plainly: new server runs wait for Economy; play in progress does not. A core-classes-only run was considered (target-architecture 11) and not chosen: a second pool rule and client mode for an outage case. |
+| E10 | Run abandon's session fence | **Runs calls `POST /internal/v1/accounts/{playerId}/fence` (session only) before it abandons.** Economy down → 503 1501. **Known race, documented:** the check and the abandon are two transactions in two services, so a session replaced in that window (milliseconds) lets the stale device's abandon through; nothing is paid or lost | The session belongs to Economy (account-session). Runs never reads Economy's facts, so the dependency stays one-way: Runs calls Economy, Economy reads Runs' facts. Today one lock closes the window; closing it across services would need a lease or 2PC, not worth it for this case. |
+| E11 | Service-to-service auth | **Keycloak client credentials.** Confidential clients `rpg-runs` (role `economy-internal`), `rpg-economy` (role `runs-internal`, E8's check) and `rpg-verifier` (role `runs-internal`, E4) in realm `rpg`; `/internal/**` requires the role; the proxy never forwards `/internal/**` | Tokens checked locally against the JWKS, as for players (4f). No shared secrets in config besides each client's own. |
+| E12 | Moving the data | **Expand, copy, contract.** PR 4 creates the Economy database and a one-time copy command (`Rpg.EconomyApi --copy-from <runs connection>`), run at the cutover with the API and workers stopped; it refuses a non-empty target. PR 6 drops the economy tables from the Runs database (migration `0021`) | The pattern of run-verify decision 14 (the legacy column): every PR deploys on its own, and nothing is dropped before the new home has been running. A stop-the-world cutover is fine for a demo; the spec says so instead of pretending to an online migration. |
+| E13 | What stays in Runs | **`players` (id and display name), runs, floors, actions, battle sessions, steps, rollbacks, its outbox, the fact backfill.** `players.account_session` moves to Economy's `accounts` | Each table has one owner (target-architecture 4). |
+| E14 | Shared code (Challenges J14) | **`Rpg.Hosting` gains `FactConsumerHost<THandler>`** (4b's loop: batching, `FactFailure.Classify`, pause on down, retry, parking, redrive) **and the outbox** (`OutboxRelay`, `OutboxStore`, the Kafka sink, the writer from `Rpg.Verification/Outbox.cs`), each configured per service (table name, consumer group, topics, parking topic). Analytics, Runs and Economy use them; Challenges will | Two outboxes and four consumers would otherwise be copies of the hardest code in the backend. PR 1 is behaviour-neutral: the Analytics and API suites pass unchanged. |
+| E15 | Economy facts | **Topic `economy.facts`** keyed by account, through Economy's own outbox in the transaction of each change: `GemsCredited`, `PackBought`, `PackOpened`, `PackRefunded`, `CardDusted`, `CardCrafted`, `PlayerSessionStarted`. No consumer in this slice (the Inbox in 4e, Analytics' pack and dust figures later). **`GemsVoided` is not built** (E3: nothing is voided any more) | Target-architecture 5's list, minus the one fact E3 removes. Each fact comes from the service that owns it (target-architecture 2). |
+| E16 | Where the run-side code goes | **`RunAggregator` and `RunVerifyOptions` move from `Rpg.Economy` to `Rpg.GameServerApi/Runs/`; `StepStore.BuildAsync` and the verdict writes move to `Rpg.GameServerApi/Runs/Steps/`.** `Rpg.Economy` keeps only economy code; `Rpg.Verification` keeps what the API and the worker still share (topics, Kafka settings, `StoredBattle`) | The aggregator is run authority that lived in the economy module because settlement and the prefix shared a transaction; E3 ends that. |
+| E17 | Redis | **Economy keeps its caches in the same Redis container under the prefix `economy:`** (the catalog `economy:catalog:*`, the wallet `economy:wallet:{playerId}`, 60 s TTL as today). The verifier's verdict and run-summary invalidations move to Runs' verdict consumer | Redis is a cache, never the source of correctness (root `CLAUDE.md`); a separate container per service adds nothing to the demo. The prefix keeps the boundary visible and splittable. |
+| E18 | Dusting a card the active run uses | **The client blocks it:** on the collection screen, a card in the active run's pool (the pool the run start returned) shows the existing "in a run" lock and its Dust button is disabled; the existing pop-up offers to cancel the run. It holds offline and with Economy down. **The server stays the authority** (E8) | The user's choice (2026-12-06). Saves a pointless round trip and a 1403 for an honest player; a dust that reaches the server is still checked. |
+| E19 | One final fact per run | **Every run that ends gets exactly one final fact on `run.verified`: `RunVerified` or the new `RunRejected`** (reason `Replay` or `Operator`). Runs writes it through a guarded column (`UPDATE runs SET final_fact = $2 WHERE final_fact IS NULL`), so it is written once whatever path gets there first. A run whose step is dead-lettered stays undecided until it is redriven or an operator rejects it (`POST /api/v1/admin/runs/{id}/reject`, `ops-admin`, new). Runs left Active for good get no final fact until the next start abandons them | The user's choice (2026-12-06). Consumers of `run.verified` (Economy, Challenges, Analytics' boards) can close a run on its one final fact instead of combining `RunEnded` statuses (G19). Verified facts stay final (I3: a verified run is never rejected). |
+
+## 1. Purpose & enterprise mapping
+
+**What the feature does.** It finishes the target architecture's split for the money side. Wallets, gem and dust
+ledgers, reward rules and cycles, completion marks, the card catalog and collection, packs, pity, pack refunds and the
+account session move out of the run database into an Economy service with its own database and outbox. A run start asks
+Economy for the account's cards and locks them; a verified battle pays out because Economy consumes the fact that it was
+verified, not because the verifier wrote to the wallet. The verifier workers become stateless: they read a job, fetch its
+input from Runs, replay in Godot and publish a verdict; Runs applies it. Players see no change, except that a card used
+by the active run can no longer be dusted from the collection screen (E18) and a server run cannot start while Economy is
+down (E9).
+
+**Enterprise mapping (what a reviewer should notice):** database per service with an expand-copy-contract migration;
+synchronous calls only where the answer decides the request (the run start, with a timeout and a circuit breaker) and
+asynchronous facts for every consequence; the transactional outbox on two producers; Kafka transactions where a
+worker reads from Kafka and writes to Kafka (exactly-once, zombie fencing); idempotent consumers with
+processed-event tables; a consumer that reads only final facts, so no saga or compensation is needed; one terminal fact
+per aggregate; the claim-check pattern for job payloads; service-to-service OAuth2 client credentials; an edge proxy
+(YARP) that hides topology from the client; consumer lag per group; the acceptance scenarios proven again across the new
+boundary; the load test re-run against the 4i baseline.
+
+**Components used:**
+- **Runs (`Rpg.GameServerApi`):** the YARP proxy (E2), the internal step-input and run-status endpoints (E4, E8), the
+  verdict consumer (E5), the calls to Economy at run start and abandon (E7, E10), `ActionVerified` with battle facts (E3),
+  the final facts and the operator reject (E19).
+- **Economy (`Rpg.EconomyApi` + `Rpg.Economy`):** every economy endpoint, the seeders (catalog, card economy, reward
+  rules), the internal run-start and fence endpoints, the run-facts consumer `rpg-economy-runs` (payouts and lock
+  release), its outbox and relay.
+- **Verifier worker (`Rpg.VerifierWorker`):** loses `StepStore`, `VerdictStore`, `VerifierRedis` and its connection
+  strings; gains an HTTP client to Runs and a producer for `verify.verdicts`.
+- **Postgres:** the Runs database (unchanged owner) and the new `economy-postgres`.
+- **Kafka (Redpanda):** new `verify.verdicts`, `verify.verdicts.dlq`, `economy.facts`, `economy-runs.dlq`.
+- **Redis:** Economy's caches (E17); Runs' invalidations.
+- **Keycloak:** three confidential clients and two roles (E11).
+- **Prometheus / Grafana:** the new groups' lag, the call, apply and payout histograms (section 5).
+- **Godot client:** the dust block (E18); the 1501 at run start uses the existing unavailable path with Go offline.
+  **Godot verifier:** no change (`step_main.tscn` reads the same request).
+
+## 2. Sequence flow
+
+### 2.1 A step is verified (PR 2 onward)
+```
+Upload (unchanged)       Runs tx: actions, run_steps (Pending), outbox row → relay → verify.steps  (VerifyStepJob, key runId:stepNo)
+Worker (stateless)       poll verify.steps (one job per partition, paused while Godot runs, as 4i)
+                         GET /internal/v1/runs/{runId}/steps/{epoch}/{stepNo}/input     (token: rpg-verifier, role runs-internal)
+                           Runs: counts the attempt (run_steps.attempts + 1), builds StepRequest (StepStore.BuildAsync, moved)
+                           200 StepRequest │ 425 not ready (genesis pending) → retry tier │ 409 decided/voided → drop │ 404 → drop
+                         Godot step_main.tscn --in request → StepVerdict
+                         Kafka tx: produce verify.verdicts VerifyStepResult{Kind: Verdict} (key runId)
+                                   + SendOffsetsToTransaction(job offset, group metadata) → commit   (E6)
+Runs verdict consumer    group rpg-runs-verdicts, via FactConsumerHost
+                         one tx: UPDATE run_steps … WHERE status='Pending' (0 rows → duplicate, done)
+                                 genesis snapshot / verified_snapshot (H12), battle_sessions verdicts (guarded 'Submitted')
+                                 RunAggregator.RunAsync → prefix, floors, rollback, end, run facts and the final fact (outbox)
+                         commit; then Redis: battle:session, battle:verdict, run summary, floors (fail open)
+```
+A job that exhausts its retry tiers is parked on `verify.steps.dlq` as today, and the worker also publishes
+`VerifyStepResult{Kind: DeadLettered, Reason}` so Runs records `dead_lettered_at` (the worker can no longer write it).
+A step whose epoch is older than the run's is voided by Runs when its input is asked for, and answered 409.
+
+### 2.2 A verified battle pays out (PR 3 in the monolith, PR 4 in Economy)
+```
+Runs, aggregator tx      the prefix reaches seq S → RunFacts.ActionsVerifiedAsync writes ActionVerified per action;
+                         a battle action now carries Facts (from battle_sessions.verdict) and Outcome          (outbox)
+relay → run.verified     key account
+Economy consumer         group rpg-economy-runs on run.verified + run.facts, via FactConsumerHost
+                         ActionVerified with Outcome = Victory and Facts → one tx in Economy's database:
+                           economy_processed_events (event id; present → skip)
+                           ChallengeSettlement.SettleAsync(pending: false): for each challenge reached and each party
+                             character: rule lookup at CycleAt = ReceivedAt (+ dev clock offset), completion_marks
+                             (ON CONFLICT DO NOTHING) → wallet_ledger (key mark:{battleId}:{char}:{challenge}) → wallets
+                           economy_outbox: GemsCredited per grant (PR 5)
+                         commit; offset commit; Redis economy:wallet:{player} deleted
+                         RunStarted → run_locks.started_seen_at ; RunEnded → run_locks.ended_at WHERE run_id matches
+```
+A rollback voids actions after the verified prefix only, so a rolled-back battle never has an `ActionVerified` and is
+never paid; its legitimate replay in the new epoch (the same deterministic battle id) pays once when verified. A run's
+payouts always come after its start: the lock and the pool exist in Economy before the run exists in Runs.
+
+### 2.3 A run starts (PR 4)
+```
+Client → API  POST /api/v1/runs {session, party, ruleset, structure}                                     (unchanged)
+Runs          runId = UUIDv7 ; if Cards:Enabled:
+              POST economy /internal/v1/accounts/{playerId}/run-start {runId, session, characterIds}   (rpg-runs token)
+                Economy tx: account advisory lock acct:<id> → fence (1412) → ownership (1409) → pool snapshot
+                            → UPSERT run_locks(player_id, run_id, locked_at = now) → commit
+                200 RunPool │ 409 1412 │ 400 1409 │ unreachable / 5xx / 3 s timeout / breaker open → 503 1501, Retry-After 5
+              Runs tx (unchanged otherwise): player row lock, abandon the previous Active run, insert run with the pool,
+                floor 0, genesis step and job, RunEnded (previous) + RunStarted facts → commit → 201 with the pool
+```
+Dust (`POST /api/v1/cards/{id}/dust` through the proxy): Economy reads the player's `run_locks` row under its account
+lock: a card acquired at or before `locked_at` is refused with 1403 naming the run, as today; an orphan is handled as E8.
+The collection's `LockedByRun` reads the same row. The client blocks the dust before it is sent (E18).
+
+### 2.4 Abandon (PR 4)
+Runs calls `POST /internal/v1/accounts/{playerId}/fence {session}` first (204 or 409 1412; unreachable → 503 1501), then
+abandons in its own transaction as today; `RunEnded` releases Economy's lock.
+
+### 2.5 Session start and every card action (PR 4)
+Unchanged behaviour, now served by Economy behind the proxy: `POST /api/v1/account/session` bumps
+`accounts.account_session` and returns the collection; packs, dust and craft are fenced by it (account-session). PR 5
+adds `PlayerSessionStarted`.
+
+### 2.6 Cutover (once, between PR 3 and PR 4 going live)
+`tools/dev_stack.sh stop` → `dotnet run --project src/Rpg.EconomyApi -- --copy-from "<runs connection>"` (copies
+section 3.5's tables, verifies row counts and sums of `wallets.gems`, `wallets.dust`, `wallet_ledger.delta`, writes a
+`run_locks` row for each Active or Verifying run with its `started_at` and `started_seen_at` set, and writes
+`economy_cutover`) → start everything with the proxy on. The Runs copies stay, unread, until PR 6.
+
+## 3. Data contracts
+
+### 3.1 Additive fact fields and the final fact (`src/Rpg.Contracts/Facts/Facts.cs`; schema versions unchanged, G11)
+```csharp
+// ActionVerified gains (omitted when null; set only on battle actions whose battle has a verdict):
+//   BattleFacts? Facts = null        // the stored replay facts (BossIds, PartyCharacterIds, Completions; 4j adds Kills)
+//   BattleOutcome? Outcome = null    // Victory │ Defeat │ … from the stored verdict
+
+/// <summary>v1, on run.verified (E19). The run's one final fact when it is not verified. Final.</summary>
+/// <param name="Reason">Replay (a 2002 verdict ended it) │ Operator.</param>
+public sealed record RunRejected(string Reason, int LastVerifiedSeq, DateTimeOffset StartedAt, DateTimeOffset RejectedAt);
+```
+`FactTypes` gains `RunRejected` (topic `run.verified`, id `run-rejected:{runId}`). Challenges (spec `challenges` 3.1)
+adds `Milestones` and `RunStartedAt` to `ActionVerified` later; `Facts` is the field it already names, defined here
+first. The committed JSON Schemas are regenerated; the registry check proves BACKWARD compatibility. The cycle time stays
+the battle's server receipt: `ActionVerified.ReceivedAt` equals `battle_sessions.submitted_at` (both are the upload's
+`now`; a Runs test pins it).
+
+### 3.2 Verification results (`src/Rpg.Contracts/Runs/RunSteps.cs`, `Battle/VerifyTopics.cs`)
+```csharp
+public static class VerifyTopics
+{
+    // existing: Steps, retry tiers, DeadLetter …
+    public const string Verdicts = "verify.verdicts";             // NEW: key runId
+    public const string VerdictsDeadLetter = "verify.verdicts.dlq"; // NEW: Runs' parked results
+}
+
+public enum StepResultKind { Verdict, DeadLettered }
+
+/// <summary>The message value on verify.verdicts (spec economy-split E5). Idempotent by (RunId, Epoch, StepNo).</summary>
+/// <param name="Attempt">The job's attempt as the retry headers carry it (1-based).</param>
+/// <param name="Verdict">Set when Kind = Verdict: what step_main returned, unchanged.</param>
+/// <param name="DeadLetterReason">Set when Kind = DeadLettered.</param>
+public sealed record VerifyStepResult(Guid RunId, int Epoch, int StepNo, int Attempt, StepResultKind Kind,
+    StepVerdict? Verdict, string? DeadLetterReason, string WorkerId, DateTimeOffset At);
+```
+`VerifyStepJob` and `StepRequest` are unchanged. Headers on `verify.verdicts`: `message-id` (UUIDv5 of
+`runId:epoch:stepNo:kind`), `traceparent` (the job's trace continues), `schema-version` 1.
+
+### 3.3 Internal contracts (`src/Rpg.Contracts/Internal/`, service to service, never the game client)
+```csharp
+namespace Rpg.Contracts.Internal;
+
+/// <summary>POST /internal/v1/accounts/{playerId}/run-start (Economy; role economy-internal). E7.
+/// Idempotent by RunId: a retry with the same run id returns the same pool.</summary>
+public sealed record RunStartCheckRequest(Guid RunId, long Session, IReadOnlyList<string> CharacterIds);
+// 200: Rpg.Contracts.Cards.RunPool (existing) │ 409 1412 (extension currentSession) │ 400 1409
+
+/// <summary>POST /internal/v1/accounts/{playerId}/fence (Economy; role economy-internal). E10. 204 │ 409 1412.</summary>
+public sealed record SessionFenceRequest(long Session);
+
+/// <summary>GET /internal/v1/runs/{runId} (Runs; role runs-internal). E8's orphan check. 404 when the run does not exist.</summary>
+public sealed record RunStatusResponse(Guid RunId, Guid PlayerId, RunStatus Status, DateTimeOffset StartedAt,
+    DateTimeOffset? EndedAt);
+
+// GET /internal/v1/runs/{runId}/steps/{epoch}/{stepNo}/input (Runs; role runs-internal). E4.
+// 200: Rpg.Contracts.Runs.StepRequest (existing) │ 425 not ready │ 409 {status} decided or voided │ 404
+// POST /api/v1/admin/runs/{runId}/reject {reason} (Runs; ops-admin). E19. 204 │ 409 already final │ 404
+```
+`ApiErrors` gains `ServiceUnavailable = 1501` (503 + `Retry-After`: a service the request needs is down; E2, E9, E10).
+
+### 3.4 Economy facts (`src/Rpg.Contracts/Facts/EconomyFacts.cs`, PR 5)
+```csharp
+public static class EconomyFactTopics { public const string EconomyFacts = "economy.facts"; }
+// Types (also a metric label): GemsCredited, PackBought, PackOpened, PackRefunded, CardDusted, CardCrafted, PlayerSessionStarted.
+// Envelope: the existing FactEnvelope<T>; RunId = Guid.Empty for facts not about a run. Ids: UUIDv5 of the change's own
+// idempotency key (the ledger row's key, the account request's key), so a retried change writes the same fact once.
+
+public sealed record GemsCredited(int Amount, long BalanceAfter, string Reason, string? ChallengeId, string? CharacterId,
+    string? BattleId, string? CycleKey, int? RuleVersion);        // Reason: completion_mark │ challenge_grant (4j) │ refund
+public sealed record PackBought(string PackId, int Count, int PriceEach, long GemsAfter);
+public sealed record PackOpened(string PackId, IReadOnlyList<PackCardFact> Cards, long DustAfter);
+public sealed record PackCardFact(string CardId, string Rarity, bool AutoDusted, int DustGained, bool Pity);
+public sealed record PackRefunded(string PackId, int Count, int Gems, int PackVersion);
+public sealed record CardDusted(string CardId, string Rarity, int Dust, long DustAfter);
+public sealed record CardCrafted(string CardId, string Rarity, int Cost, long DustAfter);
+public sealed record PlayerSessionStarted(long Session);
+```
+Every payload is v1, pinned by a golden; JSON Schemas committed with the registry check (G11).
+
+### 3.5 Economy's database (`rpg_economy`, migrations embedded in `Rpg.EconomyApi`, runner from `Rpg.Hosting`)
+- **Copied from Runs (same shape, PR 4):** `wallets`, `wallet_ledger`, `completion_marks`, `reward_rules`,
+  `reward_cycle_resets`, `catalog_versions`, `cards`, `card_holdings`, `card_ledger`, `card_rates`, `pack_types`,
+  `pack_pity`, `pack_openings`, `pack_inventory`, `pack_ledger`, `account_requests`.
+- **New:** `accounts (player_id PK, display_name, account_session bigint, created_at)` (from `players`, E13);
+  `run_locks (player_id PK, run_id, locked_at, started_seen_at NULL, ended_at NULL)` (E8: one row per player, replaced
+  by the next start; a lock is open while `ended_at` is NULL); `economy_processed_events (event_id PK, group_name,
+  processed_at)` and `economy_parked_events` (the shared host's tables; Challenges' grant consumer reuses them);
+  `economy_outbox` (the shared outbox shape, PR 5); `economy_cutover (id = 1, copied_at, source_counts jsonb)`.
+- **Dropped in the copy:** `wallet_ledger` rows with `status = 'pending'` (E3: their battles are paid by `ActionVerified`
+  when verified; in PR 3 a migration voids them as `superseded` and frees their keys first, F6).
+
+### 3.6 Runs' database
+- **PR 3 (`0020_final_facts.sql`):** voids the remaining `pending` ledger rows (`void_reason = 'superseded'`, key
+  suffixed `#voided:<id>` as a rollback does); adds `runs.final_fact text NULL` (`verified` │ `rejected`), filled for
+  ended runs from the facts already written (a run with `RunVerified` → `verified`, a `Rejected` run → `rejected`).
+- **PR 6 (`0021_drop_economy_tables.sql`):** drops 3.5's copied tables and `players.account_session`.
+
+### 3.7 Kafka
+| Topic | Producer → consumers | Key | Partitions | Retention |
+|---|---|---|---|---|
+| `verify.verdicts` | workers → `rpg-runs-verdicts` | runId | 16 | 7 days |
+| `verify.verdicts.dlq` | Runs' parked results | runId | 1 | 30 days |
+| `run.facts`, `run.verified` (existing; `RunRejected` added) | Runs → + `rpg-economy-runs` | account | as G3 | forever |
+| `economy.facts` | Economy (outbox) → none yet (4e, Analytics later) | account | 12 | forever (as G3) |
+| `economy-runs.dlq` | Economy's parked run facts | account | 1 | 30 days |
+
+`rpg-economy-runs` starts from the earliest offset: old `ActionVerified` without `Facts` pay nothing, facts already paid
+before the cutover hit the copied marks and ledger keys, and old `RunEnded` facts match no open lock, so a full replay is
+harmless (F5).
+
+### 3.8 Redis
+| Key | Owner | TTL | Notes |
+|---|---|---|---|
+| `economy:catalog:cards:{scope}`, `economy:catalog:packs:{scope}`, `economy:catalog:gen:{scope}` | Economy | as today | renamed from `catalog:*` (cold start, harmless) |
+| `economy:wallet:{playerId}` | Economy | 60 s | deleted after a payout or a card action |
+| `battle:session:*`, `battle:verdict:*`, run summary, floor digests | Runs | as today | now invalidated by the verdict consumer, not the worker |
+No locks: the step guard and Postgres advisory locks decide, as today.
+
+### 3.9 Godot client (PR 4)
+- Collection screen (`game/cards/`): a card in the active run's pool (the pool the run start returned, kept in the run
+  record) shows the existing "in a run" lock and its Dust button is disabled; the existing cancel-run pop-up is offered
+  (E18). Test: `test_card_collection` gains the block, offline included.
+- A 1501 on the run start is handled like any unreachable server: the existing wait with **Go offline**. Test: the
+  start's 503 path in `test_account_session` (fake bridge).
+
+### 3.10 Configuration and infrastructure
+- `infra/docker-compose.yml`: `economy-postgres` and `economy` (profile `economy`, :5400, health `/health/ready`);
+  `infra/economy/Dockerfile`; the verifier loses its Postgres and Redis connection strings and gains `Runs:BaseUrl` and its
+  Keycloak client. The card and reward seed files stay in `infra/economy/` and are read by Economy.
+- Keycloak realm JSON: clients `rpg-runs`, `rpg-economy`, `rpg-verifier`, roles `economy-internal`, `runs-internal`.
+- API: `ReverseProxy` routes (E2), `Economy:BaseUrl`, `Economy:Timeout` (3 s), the circuit breaker (opens after 5
+  consecutive failures, half-open after 10 s); `tools/dev_stack.sh` and `tools/e2e.sh` start Economy;
+  `tools/release_check.sh` unaffected.
+
+## 4. Failure modes
+
+| # | Case | Behaviour | Test |
+|---|---|---|---|
+| F1 | Worker killed after producing the verdict, before its transaction commits | the transaction aborts; a `read_committed` consumer never sees that verdict; the job is re-run and its verdict published once. If a duplicate still arrives (the fallback of E6, or a redrive), the step guard drops it, counted `duplicate` | `Worker_KilledMidTransaction_NoVisibleVerdict`, `Verdicts_DuplicateIsNoOp` (scenario 1) |
+| F1b | A zombie worker (an older group generation) commits after a rebalance | fenced by the coordinator: its transaction is refused; the new owner's result counts | `Worker_Zombie_Fenced` |
+| F2 | Runs' verdict consumer killed after its commit, before its offset commit | redelivered; the guard drops it | `VerdictConsumer_KilledAfterCommit` (scenario 2) |
+| F3 | An `ActionVerified` delivered twice to Economy | `economy_processed_events` skips it; even without it, the mark and the ledger key pay once | `Payout_DuplicateFact_PaysOnce` (scenario 1) |
+| F4 | Economy's consumer killed after its commit, before its offset commit | redelivered, skipped | `PayoutConsumer_KilledAfterCommit` (scenario 2) |
+| F5 | `rpg-economy-runs` replays the whole history after the cutover | battles already paid hit the copied marks and keys; pre-4h facts have no `Facts` | `Payout_ReplayFromZero_NoDoublePay` |
+| F6 | Pending rows at the PR 3 deploy | migration 0020 frees their keys; their `ActionVerified` (written later, with `Facts`) pays them once | `Pending_Superseded_PaidOnceByFact` |
+| F7 | Kafka down during uploads | steps, their jobs and the run facts wait in Runs' outbox; verdicts wait (workers can't consume); payouts wait; once back every step is verified and paid once | e2e `economy_kafka_down` (scenario 3) |
+| F8 | A rollback after a battle was verified | cannot unpay: the rollback starts after the verified prefix; the rolled-back battles were never `ActionVerified` | `Rollback_NeverTouchesPaidBattles` |
+| F9 | A rejected battle (tampered log) | verdict 2002 through `verify.verdicts`; never in the prefix; nothing paid; the run's one final fact is `RunRejected` (Replay) | e2e `tamper` (scenario 5, re-run) |
+| F10 | Economy down at run start | 503 1501 + `Retry-After`; nothing written in Runs; the game offers Go offline; with the breaker open, refused without waiting | `RunStart_EconomyDown_503`, `RunStart_BreakerOpen_FailsFast` |
+| F11 | Economy down during a run | the run plays, uploads and is verified; its payouts wait and are made after restart | e2e `economy_down` |
+| F12 | Economy answers, then Runs' transaction fails | an orphan lock; replaced by the next start, or dropped by a dust's on-demand check (404 from Runs) | `Lock_Orphan_DroppedOnDust`, `Lock_Orphan_ReplacedByNextStart` |
+| F13 | An orphan check while Runs is down | the dust is refused (the safe side) | `Lock_OrphanCheck_RunsDown_Refuses` |
+| F14 | `RunEnded` arrives late | the lock lasts longer (safe direction); a dust in between gets 1403 | `Lock_ReleasedByRunEnded` |
+| F15 | Dust racing a run start | Economy's account lock orders them: the card is either out of the pool or locked | `Dust_RacingRunStart` |
+| F16 | Session replaced between the fence call and the abandon | documented race (E10): the abandon goes through; nothing paid or lost | `Abandon_FenceCall` (the fence itself) |
+| F17 | Runs down while a worker needs input | the input call fails → the job goes to the next retry tier; lag alerts | `Worker_RunsDown_Retries` |
+| F18 | Step not ready (genesis not verified yet) | 425 → retry tier, as today's "not ready" | `StepInput_NotReady_425` |
+| F19 | A stale-epoch step | Runs voids it on the input call and answers 409; the worker drops the job | `StepInput_StaleEpoch_Voided` |
+| F20 | A poison verdict or fact (unreadable, unknown version) | parked on its group's dead-letter topic by the shared host; the partition moves on; alert; redrive | `Parking_*` (shared host suite) |
+| F21 | Economy's database down | its consumer pauses (down classification), nothing parked; economy paths and run starts 503; runs in progress continue | `PayoutConsumer_DbDown_Pauses` |
+| F22 | Redis flushed | Economy rebuilds the catalog and wallet from Postgres; Runs rebuilds sessions and verdicts (scenario 4) | `Economy_RedisFlushed`, existing Runs tests |
+| F23 | The copy run twice or against a non-empty target | refused; nothing written | `Copy_RefusesNonEmpty` |
+| F24 | `/internal/**` from the game's token, or through the proxy | 403 (no role) / 404 (not routed) | `Internal_RequiresRole`, `Proxy_DoesNotRouteInternal` |
+| F25 | Two paths reach a run's final fact at once | the guarded `final_fact` column lets one write; exactly one final fact | `FinalFact_ExactlyOnce` |
+| F26 | A step dead-lettered for good | the run stays undecided (no final fact) and is listed for ops; a redrive or `POST /admin/runs/{id}/reject` closes it | `FinalFact_OperatorReject` |
+| F27 | Economy's outbox relay down (PR 5) | facts wait in `economy_outbox`; balances are already right | `EconomyOutbox_Drains` |
+
+Acceptance scenarios covered: **1** (F1, F3), **2** (F2, F4), **3** (F7), **4** (F22), **5** (F9). **6** stays slice 9.
+**7**: the load workload re-run in PR 6 (section 5).
+
+## 5. Observability
+
+| Metric | Where | Type | Labels |
+|---|---|---|---|
+| `rpg_verdict_apply_seconds` | Runs | histogram | `result` (the aggregator's: advanced, waiting, rolled_back, rejected, won, noop, duplicate, dead_lettered) |
+| `rpg_verify_end_to_end_seconds` | Runs | histogram | `kind` (step kind): job created → verdict applied |
+| `rpg_step_input_requests_total` | Runs | counter | `outcome` (ok, not_ready, gone, not_found) |
+| `rpg_step_input_seconds` | worker | histogram | `outcome` |
+| `rpg_worker_transactions_total` | worker | counter | `outcome` (committed, aborted, fenced) |
+| `rpg_worker_transaction_seconds` | worker | histogram | — (begin → commit) |
+| `rpg_verdict_duplicates_total` | Runs | counter | — (results the guard dropped; expected 0 with transactions) |
+| `rpg_economy_call_seconds` | Runs | histogram | `call` (run_start, fence), `outcome` (ok, refused, unavailable, breaker_open) |
+| `rpg_economy_breaker_open` | Runs | gauge | — (1 while open) |
+| `rpg_final_facts_total` | Runs | counter | `fact` (verified, rejected), `reason` (replay, operator) |
+| `rpg_economy_payouts_total` | Economy | counter | `result` (granted, already_marked, no_rule, retired, expired, bad_id, no_facts) |
+| `rpg_economy_gems_paid_total` | Economy | counter | — |
+| `rpg_economy_payout_delay_seconds` | Economy | histogram | — (`occurred-at` of the `ActionVerified` → payout commit) |
+| `rpg_economy_run_locks` | Economy | gauge | — (open locks) |
+| `rpg_economy_orphan_checks_total` | Economy | counter | `outcome` (kept, dropped, runs_unavailable) |
+| `rpg_proxy_requests_total` | API | counter | `route` (economy), `status_class` |
+| `rpg_consumer_*`, `rpg_outbox_*` (shared, E14) | all | as 4b and the relay | `group` / `service` |
+| consumer lag | lag monitor | gauge | gains groups `rpg-runs-verdicts`, `rpg-economy-runs` |
+
+The settlement metrics leave the worker (they move to `rpg_economy_payouts_total`); `rpg_fanin_total` stays in Runs.
+Grafana: an "Economy" row (payouts, delay, lag, locks, run-start calls and the breaker) and the verification row gains
+apply time and end-to-end latency. Alerts: lag of either new group over 60 s for 5 minutes; anything on the two new
+dead-letter topics; the breaker open for over 1 minute (run starts are being refused). No player, card, item or challenge
+id as a label. Traces: one trace spans upload → job → worker → verdict apply → `ActionVerified` → payout, and run start →
+Economy call (the `traceparent` header on every hop). **Measurement (PR 6):** `tools/load_baseline.sh` again, compared
+with the 4i numbers (spec `kafka-jobs` 5.4): p50/p99 end-to-end verification, run-start latency with the Economy call,
+payout delay, lag in the spike, recovery time.
+
+## 6. Test plan
+
+- **Contracts (pure):** goldens for `VerifyStepResult`, `RunRejected`, the internal records, every economy fact,
+  `ActionVerified` with and without the new fields (the old golden byte-identical); regenerated JSON Schemas; `ApiErrors`
+  1501 pinned; the topic names pinned.
+- **PR 1, shared hosting:** the Analytics and API suites unchanged and green; `FactConsumerHost` unit tests moved with it
+  (batching, classify, pause, park, redrive) and run against a second, dummy handler.
+- **PR 2, Runs (Testcontainers Postgres + Redpanda):** F1, F2, F17-F19; the input endpoint returns byte-identical
+  `StepRequest` JSON to the old `StepStore.BuildAsync` for every step of a recorded run (golden run fixture); the verdict
+  apply writes what the worker wrote (a table-state comparison on a recorded run). **Worker:** a fake Runs (HTTP) and
+  Redpanda: the verdict and the job offset commit or abort together; retry and dead-letter moves are transactional;
+  `RetryRelay` likewise; a fenced producer is refused; no `ConnectionStrings` read. **The spike (E6) runs first** and its
+  result is recorded in this spec.
+- **PR 3, payouts and final facts in the monolith:** F3-F6, F8, F25, F26; `ActionVerified.Facts` from the stored
+  verdict; a boss win pays the same amounts as the old pending path on the same recorded runs (both paths run on one
+  fixture before the old is deleted); every ended run of a recorded set has exactly one final fact.
+- **PR 4, Economy service (`tests/Rpg.EconomyApi.Tests`, new):** every existing card, pack, wallet, reward-rule and
+  account-session test moved from `Rpg.GameServerApi.Tests` and passing against the service (through the proxy for a
+  subset); F10-F16, F21-F24; the run-start call idempotent by run id; the copy (counts, sums, locks; F23). **Godot:** the
+  dust block (E18) and the start's 503 path.
+- **PR 5:** one test per economy fact (written in the change's transaction, id stable under retry), F27.
+- **e2e (`tools/e2e.sh`):** the existing scenarios re-run with Economy and stateless workers; new `economy_split` (a bot
+  run in server mode: boss win → gems in the wallet through Economy; from PR 5 it also reads `economy.facts` and checks
+  the run's `GemsCredited` and the session's `PlayerSessionStarted` arrived, since nothing consumes them yet), `economy_kafka_down` (F7), `economy_down` (F10 and
+  F11: a start refused while Economy is stopped, a run in progress verified and paid after restart),
+  `worker_crash_mid_transaction` (F1 end to end: the worker killed between produce and commit; `rpg_verdict_duplicates_total`
+  stays 0).
+- Both suites green on every PR; the balance gate is not affected (no game rule changes).
+
+## 7. Delivery: six pull requests
+
+| PR | Branch | Contents | Done when |
+|---|---|---|---|
+| 1 | `feat/economy-split-hosting` | E14: `FactConsumerHost<THandler>` and the outbox (relay, store, sink, writer) into `Rpg.Hosting`; Analytics and the API switched to them | both suites unchanged and green |
+| 2 | `feat/economy-split-verdicts` | E4-E6, E16: the transactions spike first, then the input endpoint, `verify.verdicts`, Runs' verdict consumer (still running today's pending settlement, same database), the aggregator moved, the worker without Postgres and Redis, the dead-letter result, Keycloak `rpg-verifier` | F1, F1b, F2, F17-F19; e2e green |
+| 3 | `feat/economy-split-payouts` | E3, E19: `ActionVerified.Facts` / `Outcome`, `RunRejected` and the guarded final fact, the operator reject, the `rpg-economy-runs` consumer hosted in the API process for now, migration 0020, `PendingGems` and pending settlement deleted | F3-F6, F8, F25, F26; same payouts on the fixture |
+| 4 | `feat/economy-split-service` | E1, E2, E7-E13, E17, E18: `Rpg.EconomyApi`, its database and compose profile, the proxy, the run-start and fence calls with the breaker, `run_locks` and the orphan check, the copy command, the consumer moved into Economy, Keycloak `rpg-runs` and `rpg-economy`, the client's dust block | F10-F16, F21-F24; e2e `economy_split`, `economy_down` |
+| 5 | `feat/economy-split-facts` | E15: Economy's outbox and relay, `economy.facts`, schemas | F27; every fact tested |
+| 6 | `feat/economy-split-contract` | E12: migration 0021, the load measurement, docs (target architecture: 4h built, the run start's dependency and the dust lock as decided here; game-analytics G22 gains `RunRejected`; roadmap; system map; root `CLAUDE.md` rows for `Rpg.EconomyApi`, the worker and the API) | measurement recorded in this spec |
+
+PRs 1-3 change no service boundary and can each be reverted alone; PR 4 is the one with a cutover (2.6).
+
+## 8. Questions
+
+**Answered (user, 2026-12-06):**
+- **Q1 (E3):** pay from `run.verified` (final facts); no pending, released or voided states.
+- **Q2 (E8):** the dust lock taken by the run-start call and released by the run's end; orphans checked on demand.
+- **Q5 (E7, E9):** Economy is a hard dependency of starting a server run; runs in progress and their verification never
+  wait for it, and payouts catch up. An optimistic start confirmed later was designed and dropped (card ownership is a
+  precondition of the run). The client blocks dusting the running pool (E18); every ended run has exactly one final fact
+  (E19). No session copy in Runs: abandon calls Economy's fence (E10).
+
+- **Q3 (E15):** `economy.facts` is published with no consumer in this slice; each consumer is built with the feature
+  that uses it: the Inbox in 4e, and Analytics' pack, dust, gem and challenge figures in the new slice **4k
+  `analytics-economy`** (roadmap, after 4j and 4e). Until then the e2e scenario `economy_split` reads the topic directly
+  and checks that the expected facts arrived.
+- **Q4:** the seasonal **login reward** named in the roadmap's 4h entry is not part of this slice: it is a new game
+  feature (a daily cycle the reward rules do not have) and gets its own small slice; the session start already has the
+  transaction it would use. The roadmap's 4h entry is updated with PR 6.
+
+- **Q6 (E6):** Kafka transactions for the worker and the retry relay (the textbook consume → produce case), with
+  `read_committed` consumers; Runs keeps its guard for the Kafka → Postgres boundary. A spike on the pinned versions
+  comes first in PR 2.
+- **Q7:** dropped. "A new login ends active runs from older sessions" would end the player's own saved run on every
+  restart and reconnect (a session starts on each sign-in, Go online, "Use it here" and after a give-up; resume carries
+  the run's epoch, never the session; account-session row 12c needs a run played offline to sync after a new session).
+  The start and abandon fences already stop a stale device.
+
+**Still open:** none.
