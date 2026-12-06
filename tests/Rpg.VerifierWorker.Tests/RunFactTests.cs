@@ -221,6 +221,7 @@ public class RunFactTests(Stack stack)
         await worker.UploadAsync(run, 2, RunActionTypes.NextFloor, snapshot: true);
         await worker.UploadAsync(run, 3, RunActionTypes.End, snapshot: true, floor: 1);
         await worker.ExecuteAsync("UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = $1", run.RunId);
+        worker.StepRunner.Handler = EndingWithRun(worker, "Lost");   // spec run-verify 2.6: the replay ended the run Lost
 
         await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);
         Assert.Empty(await FactsAsync(worker, FactTypes.RunVerified));   // seq 3 not verified yet
@@ -233,82 +234,105 @@ public class RunFactTests(Stack stack)
     }
 
     /// <summary>
-    /// The real death (found by the game-analytics e2e, user 2026-12-05): the client uploads a Lost run's `end` with its actions,
-    /// without a snapshot, so no step covers it. Once the action before it is verified and the verifier's own state there has
-    /// the run Lost (the replay itself ended it), the prefix covers the end too, and the run is verified. Both orders: the end
-    /// stored before the last verdict (the verdict's pass covers it), and after it (the upload's own aggregator pass does,
-    /// which <see cref="AggregateAgainAsync"/> stands in for).
+    /// A death (spec run-verify 2.6, user 2026-12-05): the client uploads a Lost run's `end` with its actions, without a
+    /// snapshot; the server cuts a final segment step from the last checkpoint through it, and once that step is verified with
+    /// the verifier's own state there Lost, the run is a verified run. A battle death (the final step holds only the end) and an
+    /// event or field death (the final step replays the dying actions too), each in both orders: the final step verified before
+    /// the earlier one, and after it.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task ADeath_IsAVerifiedRun_OnceItsFinalStepIsVerified(bool battleDeath, bool finalFirst)
+    {
+        await using var worker = await WorkerHarness.CreateAsync(stack);
+        var run = await VerifiedStartAsync(worker);
+        var first = (await worker.UploadAsync(run, 2, RunActionTypes.Battle, snapshot: true))!.Value;   // a checkpoint
+        var endSeq = 3;
+        if (!battleDeath)
+        {
+            await worker.UploadAsync(run, 3, "enter_room");
+            await worker.UploadAsync(run, 4, "choose");   // the event's choice that kills the party
+            endSeq = 5;
+        }
+
+        var final = (await worker.UploadAsync(run, endSeq, RunActionTypes.End))!.Value;   // no snapshot: a final step all the same
+        await worker.ExecuteAsync("UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = $1", run.RunId);
+        Assert.Equal("segment", await worker.ScalarAsync<string>(
+            "SELECT kind FROM run_steps WHERE run_id = $1 AND step_no = $2 AND from_seq = 2 AND to_seq = $3", run.RunId, final, endSeq));
+        worker.StepRunner.Handler = (request, ct) => request.ToSeq == endSeq
+            ? EndingWithRun(worker, "Lost")(request, ct)
+            : EndingWithRun(worker, "Active")(request, ct);
+
+        foreach (var step in finalFirst ? new[] { final, first } : [first, final])
+        {
+            await worker.Steps.ProcessAsync(StepJobOf(run, step), Ct);
+        }
+
+        Assert.Equal(("Lost", endSeq), ((await worker.RunStateAsync(run)).Status, (await worker.RunStateAsync(run)).VerifiedSeq));
+        Assert.Equal(Enumerable.Range(1, endSeq), (await FactsAsync(worker, FactTypes.ActionVerified)).Select(f => Int(f, "seq")));
+        var verified = Assert.Single(await FactsAsync(worker, FactTypes.RunVerified));
+        Assert.Equal(("Lost", endSeq), (verified.GetProperty("payload").GetProperty("status").GetString(), Int(verified, "lastSeq")));
+    }
+
+    /// <summary>
+    /// An end sent with the party alive (user, 2026-12-05): the replay of the final step reaches a state that is not Lost, so the
+    /// end's claimed hash (which covers the status) does not match: the step is rejected, and a rejected step of an ended run
+    /// ends it Rejected (G19: RunEnded Lost, then Rejected), never a verified run. Both orders.
     /// </summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ADeathsEnd_WithoutAStep_IsCoveredOnceTheActionBeforeItIsVerified(bool endFirst)
+    public async Task AnEndSentWithThePartyAlive_IsRejected(bool finalFirst)
     {
         await using var worker = await WorkerHarness.CreateAsync(stack);
         var run = await VerifiedStartAsync(worker);
-        await worker.UploadAsync(run, 2, RunActionTypes.Battle, snapshot: true);   // step 1: the battle the party dies in
-        worker.StepRunner.Handler = EndingWithRun(worker, "Lost");
-        if (endFirst)
+        var first = (await worker.UploadAsync(run, 2, RunActionTypes.Battle, snapshot: true))!.Value;   // a battle the party won
+        var final = (await worker.UploadAsync(run, 3, RunActionTypes.End))!.Value;
+        await worker.ExecuteAsync("UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = $1", run.RunId);
+        await InTransactionAsync(worker, (c, t) => RunFacts.RunEndedAsync(c, t, run.RunId, DateTimeOffset.UtcNow, Ct));   // the upload's
+        worker.StepRunner.Handler = RejectStepEndingAt(worker, 3);
+
+        foreach (var step in finalFirst ? new[] { final, first } : [first, final])
         {
-            await worker.UploadAsync(run, 3, RunActionTypes.End);   // no snapshot: no step
-            await worker.ExecuteAsync("UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = $1", run.RunId);
+            await worker.Steps.ProcessAsync(StepJobOf(run, step), Ct);
         }
 
-        await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);
-        if (!endFirst)
-        {
-            Assert.Equal(2, (await worker.RunStateAsync(run)).VerifiedSeq);
-            await worker.UploadAsync(run, 3, RunActionTypes.End);
-            await worker.ExecuteAsync("UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = $1", run.RunId);
-            await AggregateAgainAsync(worker, run);
-        }
-
-        Assert.Equal(3, (await worker.RunStateAsync(run)).VerifiedSeq);
-        Assert.Equal([1, 2, 3], (await FactsAsync(worker, FactTypes.ActionVerified)).Select(f => Int(f, "seq")));
-        var verified = Assert.Single(await FactsAsync(worker, FactTypes.RunVerified));
-        Assert.Equal(("Lost", 3), (verified.GetProperty("payload").GetProperty("status").GetString(), Int(verified, "lastSeq")));
+        Assert.Equal(("Rejected", 2), ((await worker.RunStateAsync(run)).Status, (await worker.RunStateAsync(run)).VerifiedSeq));
+        Assert.Equal(["Lost", "Rejected"], (await FactsAsync(worker, FactTypes.RunEnded))
+            .Select(f => f.GetProperty("payload").GetProperty("status").GetString()));
+        Assert.Empty(await FactsAsync(worker, FactTypes.RunVerified));
     }
 
     /// <summary>
-    /// An end sent at a checkpoint with the party alive (user, 2026-12-05): the run is Lost by the client's word, but the
-    /// verifier's state there has it Active, so the end is never covered and the run is never a verified run. Both orders, and
-    /// a checkpoint with no verifier state at all (a step verified before spec hash-id-lists H12 kept one) is not covered either.
+    /// The cover rule's own guard: a verified final step of a Lost run whose verifier state is not Lost (or was never kept) does
+    /// not cover the end; the run stays unverified. (The claimed hash covers the status, so a real verifier cannot verify it.)
     /// </summary>
     [Theory]
-    [InlineData(true, "Active")]
-    [InlineData(false, "Active")]
-    [InlineData(true, null)]
-    public async Task AnEndSentWithThePartyAlive_IsNeverCovered(bool endFirst, string? replayedStatus)
+    [InlineData("Active")]
+    [InlineData(null)]
+    public async Task AVerifiedFinalStepWithoutALostState_DoesNotCoverTheEnd(string? replayedStatus)
     {
         await using var worker = await WorkerHarness.CreateAsync(stack);
         var run = await VerifiedStartAsync(worker);
-        await worker.UploadAsync(run, 2, RunActionTypes.Battle, snapshot: true);   // a battle the party won
+        var first = (await worker.UploadAsync(run, 2, RunActionTypes.Battle, snapshot: true))!.Value;
+        var final = (await worker.UploadAsync(run, 3, RunActionTypes.End))!.Value;
+        await worker.ExecuteAsync("UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = $1", run.RunId);
         if (replayedStatus is { } status)
         {
             worker.StepRunner.Handler = EndingWithRun(worker, status);
         }
 
-        if (endFirst)
-        {
-            await worker.UploadAsync(run, 3, RunActionTypes.End);
-            await worker.ExecuteAsync("UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = $1", run.RunId);
-        }
+        await worker.Steps.ProcessAsync(StepJobOf(run, first), Ct);
+        await worker.Steps.ProcessAsync(StepJobOf(run, final), Ct);
 
-        await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);
-        if (!endFirst)
-        {
-            await worker.UploadAsync(run, 3, RunActionTypes.End);
-            await worker.ExecuteAsync("UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = $1", run.RunId);
-        }
-
-        await AggregateAgainAsync(worker, run);
-
-        Assert.Equal(2, (await worker.RunStateAsync(run)).VerifiedSeq);
-        Assert.Equal([1, 2], (await FactsAsync(worker, FactTypes.ActionVerified)).Select(f => Int(f, "seq")));
+        Assert.Equal(("Lost", 2), ((await worker.RunStateAsync(run)).Status, (await worker.RunStateAsync(run)).VerifiedSeq));
         Assert.Empty(await FactsAsync(worker, FactTypes.RunVerified));
     }
 
-    /// <summary>The cover is only for a trailing `end` of a Lost run: an active run's last action without a step stays unverified.</summary>
+    /// <summary>An active run's last action without a step stays unverified: only a checkpoint or a queued end closes a step.</summary>
     [Fact]
     public async Task AnActiveRunsLastActionWithoutAStep_StaysUnverified()
     {
@@ -395,15 +419,23 @@ public class RunFactTests(Stack stack)
     /// <summary>
     /// G14 over random verdict orders with rejections: (I1) verified_seq never decreases; (I2) every rollback goes back to the
     /// verified_seq of its moment (a rollback never moves it); (I3) once the prefix reached the last seq, no later rollback.
+    /// With <paramref name="death"/> the run ends in an event death whose final step (spec run-verify 2.6, no snapshot) takes
+    /// part in the random order and rejections: it ends Lost and verified when nothing is rejected, else Rejected (G19).
     /// </summary>
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(5)]
-    [InlineData(6)]
-    public async Task TheVerifiedPrefix_NeverDecreases_RollbacksGoBackExactlyToIt_AndAVerifiedRunIsNeverRejected(int seed)
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(4, false)]
+    [InlineData(5, false)]
+    [InlineData(6, false)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    [InlineData(4, true)]
+    [InlineData(5, true)]
+    [InlineData(6, true)]
+    public async Task TheVerifiedPrefix_NeverDecreases_RollbacksGoBackExactlyToIt_AndAVerifiedRunIsNeverRejected(int seed, bool death)
     {
         var random = new Random(seed);
         await using var worker = await WorkerHarness.CreateAsync(stack);
@@ -417,10 +449,18 @@ public class RunFactTests(Stack stack)
             }
         }
 
+        if (death)
+        {
+            await worker.UploadAsync(run, 14, "choose");   // the choice that kills the party
+            steps.Add((await worker.UploadAsync(run, 15, RunActionTypes.End))!.Value);   // step 7: 13 to 15, no snapshot
+            await worker.ExecuteAsync("UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = $1", run.RunId);
+        }
+
         var rejected = steps.Where(_ => random.NextDouble() < 0.3).Select(s => 2 * s + 1).ToHashSet();   // their to_seq
-        worker.StepRunner.Handler = (request, _) => Task.FromResult(rejected.Contains(request.ToSeq)
-            ? FakeStepRunner.Rejected(StepMismatchReason.StateHashMismatch, seq: request.ToSeq)
-            : worker.StepRunner.Honest(request));
+        worker.StepRunner.Handler = (request, ct) => rejected.Contains(request.ToSeq)
+            ? Task.FromResult(FakeStepRunner.Rejected(StepMismatchReason.StateHashMismatch, seq: request.ToSeq))
+            : death && request.ToSeq == 15 ? EndingWithRun(worker, "Lost")(request, ct)
+            : Task.FromResult(worker.StepRunner.Honest(request));
         var verifiedBefore = (await worker.RunStateAsync(run)).VerifiedSeq;
         var reachedTheEnd = false;
         foreach (var step in steps.OrderBy(_ => random.Next()))
@@ -449,6 +489,13 @@ public class RunFactTests(Stack stack)
             }
 
             Assert.Equal(rollbacks, await worker.ScalarAsync<long>("SELECT count(*) FROM run_rollbacks WHERE run_id = $1", run.RunId));
+        }
+
+        if (death)
+        {
+            var final = await worker.RunStateAsync(run);
+            Assert.Equal(rejected.Count == 0 ? ("Lost", 15) : ("Rejected", final.VerifiedSeq), (final.Status, final.VerifiedSeq));
+            Assert.Equal(rejected.Count == 0 ? 1 : 0, (await FactsAsync(worker, FactTypes.RunVerified)).Count);
         }
 
         // The facts agree with the table: every verified seq once, PrefixAdvanced never going down.

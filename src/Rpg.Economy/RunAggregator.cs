@@ -192,6 +192,15 @@ public static class RunAggregator
                     AlreadyPaid = settled.Release.AlreadyPaid };
             }
 
+            // Spec run-verify 2.6 (user, 2026-12-05): the step that reaches a Lost run's end covers it only when the verifier's
+            // own state there (run_actions.verified_snapshot, hash-id-lists H12) has the run Lost: the replay itself ended the
+            // run. The claimed hash covers the status, so a verified step always has it; without it the run stays unverified.
+            if (run.Status == "Lost" && next.ToSeq >= run.LastSeq
+                && !await ReplayEndedLostAsync(connection, transaction, runId, next.ToSeq, ct))
+            {
+                break;
+            }
+
             verified = next.ToSeq;
             advanced = true;
             await ExecuteAsync(connection, transaction,
@@ -201,21 +210,6 @@ public static class RunAggregator
                 await ExecuteAsync(connection, transaction,
                     "UPDATE run_floors SET digest = $3::jsonb WHERE run_id = $1 AND floor = $2", ct, runId, digest.Floor, digest.Json);
             }
-        }
-
-        // A death's end (user, 2026-12-05, found by the game-analytics e2e): the client uploads a Lost run's `end` with its actions,
-        // without a snapshot, so no step covers it and the prefix would stop one short of last_seq for good. Once every action
-        // before it is verified, the prefix covers the end too, but only when the verifier's own state at that last checkpoint
-        // (run_actions.verified_snapshot, spec hash-id-lists H12) has the run Lost: the replay itself ended the run there (a
-        // lost battle, the turn limit included), so the end states nothing the replay did not. An end sent at a checkpoint
-        // with the party alive is never covered (user, 2026-12-05).
-        if (run.Status == "Lost" && verified >= 1 && verified == run.LastSeq - 1
-            && await UncoveredEndAsync(connection, transaction, runId, verified, run.LastSeq, ct))
-        {
-            verified = run.LastSeq;
-            advanced = true;
-            await ExecuteAsync(connection, transaction,
-                "UPDATE runs SET verified_seq = $2 WHERE run_id = $1 AND verified_seq < $2", ct, runId, verified);
         }
 
         if (advanced)
@@ -408,27 +402,16 @@ public static class RunAggregator
             : null;
     }
 
-    /// <summary>
-    /// Whether the action at <paramref name="endSeq"/> is an `end` that no live step starting at <paramref name="fromSeq"/>
-    /// covers, and the verifier's own state at <paramref name="fromSeq"/> has the run Lost.
-    /// </summary>
-    private static async Task<bool> UncoveredEndAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
-        int fromSeq, int endSeq, CancellationToken ct)
+    /// <summary>Whether the verifier's own state at <paramref name="seq"/> has the run Lost.</summary>
+    private static async Task<bool> ReplayEndedLostAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
+        int seq, CancellationToken ct)
     {
         await using var select = new NpgsqlCommand(
-            """
-            SELECT a.type = 'end'
-              AND NOT EXISTS (
-                SELECT 1 FROM run_steps s WHERE s.run_id = $1 AND s.from_seq = $2 AND s.kind <> 'genesis' AND s.status <> 'Voided')
-              AND EXISTS (
-                SELECT 1 FROM run_actions c
-                WHERE c.run_id = $1 AND c.seq = $2 AND c.verified_snapshot -> 'run' ->> 'status' = 'Lost')
-            FROM run_actions a WHERE a.run_id = $1 AND a.seq = $3
-            """, connection, transaction);
+            "SELECT 1 FROM run_actions WHERE run_id = $1 AND seq = $2 AND verified_snapshot -> 'run' ->> 'status' = 'Lost'",
+            connection, transaction);
         select.Parameters.Add(new NpgsqlParameter { Value = runId });
-        select.Parameters.Add(new NpgsqlParameter { Value = fromSeq });
-        select.Parameters.Add(new NpgsqlParameter { Value = endSeq });
-        return await select.ExecuteScalarAsync(ct) is true;
+        select.Parameters.Add(new NpgsqlParameter { Value = seq });
+        return await select.ExecuteScalarAsync(ct) is not null;
     }
 
     private static async Task<bool> EndStepVerifiedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
