@@ -209,7 +209,7 @@ start_analytics() {
 	(
 		export ASPNETCORE_ENVIRONMENT=Development "Urls=$analytics_url" \
 			"ConnectionStrings__Analytics=Host=127.0.0.1;Port=5433;Database=$analytics_db;Username=analytics;Password=$ANALYTICS_POSTGRES_PASSWORD" \
-			${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."}
+			${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} ${DEV_STACK_DB:+"Analytics__RedisKeyPrefix=$DEV_STACK_DB.analytics:"}
 		spawn analytics "$analytics_dir" dotnet Rpg.Analytics.dll
 	)
 	echo "$db" > "$state/analytics.db"

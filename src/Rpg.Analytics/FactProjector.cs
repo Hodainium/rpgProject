@@ -22,7 +22,7 @@ public static class FactResults
 /// Order-insensitive within a run: every write fills only its own columns, <c>verified_seq</c> only grows (I1, I2), and the
 /// end columns follow the status precedence (G19). Whether an action is live or verified is derived by the views (0002).
 /// </summary>
-public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigrations migrations)
+public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigrations migrations, Leaderboards leaderboards)
 {
     /// <summary>
     /// Tests only: called before each message is projected, inside its transaction; an exception it throws fails the
@@ -30,28 +30,34 @@ public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigratio
     /// </summary>
     public Func<FactMessage, Exception?>? FailureHook { get; set; }
 
-    /// <summary>Projects a batch in one transaction (G8). Returns each message's result, in order. Throws as a whole.</summary>
+    /// <summary>
+    /// Projects a batch in one transaction (G8). Returns each message's result, in order. Throws as a whole. After the commit
+    /// the boards the batch touched are written to Redis, best effort (G17; spec 2.1: before the offsets are committed).
+    /// </summary>
     public async Task<IReadOnlyList<string>> ProjectBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         var results = new List<string>(batch.Count);
+        var touches = new LeaderboardTouches();
         foreach (var message in batch)
         {
-            results.Add(await ProjectAsync(connection, transaction, message, ct));
+            results.Add(await ProjectAsync(connection, transaction, message, ct, touches));
         }
 
         await transaction.CommitAsync(ct);
+        await leaderboards.WriteTouchesAsync(connection, touches, ct);
         return results;
     }
 
     /// <summary>
     /// Projects one message inside the caller's transaction: <c>processed</c>, <c>duplicate</c> (its event id is already
-    /// processed), <c>ignored</c> (a type this consumer does not know, F13) or <c>unused</c> (<c>ActionVerified</c>, G8).
+    /// processed), <c>ignored</c> (a type this consumer does not know, F13) or <c>unused</c> (<c>ActionVerified</c>, G8). A
+    /// processed run fact is added to <paramref name="touches"/> for the boards (G17).
     /// </summary>
     public async Task<string> ProjectAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, FactMessage message,
-        CancellationToken ct)
+        CancellationToken ct, LeaderboardTouches? touches = null)
     {
         if (FailureHook?.Invoke(message) is { } injected)
         {
@@ -95,7 +101,36 @@ public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigratio
             await batch.ExecuteNonQueryAsync(ct);
         }
 
+        Touch(touches, fact);
         return FactResults.Processed;
+    }
+
+    /// <summary>
+    /// G17: a RunVerified puts the run on the per-run boards and, when Won, recomputes the player's clears; any RunStarted,
+    /// RunEnded or RunVerified recomputes the player's streak.
+    /// </summary>
+    private static void Touch(LeaderboardTouches? touches, Fact fact)
+    {
+        if (touches is null)
+        {
+            return;
+        }
+
+        switch (fact.Payload)
+        {
+            case RunVerified verified:
+                touches.Verified.Add((fact.PlayerId, fact.RunId, verified));
+                touches.StreakPlayers.Add(fact.PlayerId);
+                if (verified.Status == RunStatus.Won)
+                {
+                    touches.ClearsPlayers.Add(fact.PlayerId);
+                }
+
+                break;
+            case RunStarted or RunEnded:
+                touches.StreakPlayers.Add(fact.PlayerId);
+                break;
+        }
     }
 
     /// <summary>A fact read from its envelope: the common fields and the payload.</summary>
@@ -159,6 +194,7 @@ public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigratio
                     """,
                     fact.RunId, fact.PlayerId, started.RulesetVersion, started.RunStructureId, characters,
                     string.Join(',', characters.Distinct().Order(StringComparer.Ordinal)), Utc(started.StartedAt));
+                KnownCharacters(batch, characters);
                 break;
             case PrefixAdvanced prefix:
                 Add(batch,
@@ -210,11 +246,17 @@ public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigratio
                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (run_id) DO NOTHING
                     """, fact.RunId, fact.PlayerId, verified.Status.ToString(), verified.CharacterIds.ToArray(),
                     verified.FloorReached, verified.PartyMoves, Utc(verified.StartedAt), Utc(verified.VerifiedAt));
+                KnownCharacters(batch, verified.CharacterIds.ToArray());
                 break;
             default:
                 throw new NotSupportedException($"no projection for {fact.Type}");
         }
     }
+
+    /// <summary>The leaderboard scopes (3.6): every character of a party, from whichever fact names it first.</summary>
+    private static void KnownCharacters(NpgsqlBatch batch, string[] characters) => Add(batch,
+        "INSERT INTO known_characters (character_id) SELECT DISTINCT x FROM unnest($1::text[]) AS x ON CONFLICT DO NOTHING",
+        (object)characters);   // one array parameter, not params
 
     /// <summary>Makes sure the run row exists (joins need it before RunStarted arrives) and raises its epoch.</summary>
     private static void Run(NpgsqlBatch batch, Fact fact, int epoch) => Add(batch,

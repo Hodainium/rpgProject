@@ -40,6 +40,21 @@ public sealed class AnalyticsOptions
 
     /// <summary>Off: the views are only refreshed on request (tests).</summary>
     public bool RefreshEnabled { get; set; } = true;
+
+    /// <summary>The entries per board and scope a rebuild keeps (G17): the top of each board.</summary>
+    public int LeaderboardSize { get; set; } = 100;
+
+    /// <summary>
+    /// The TTL of every board key, renewed by each rebuild (it is set on the temporary key, which RENAME carries over): a board
+    /// whose scope no longer has entries in Postgres (a rebuilt analytics database) is never rebuilt again and expires.
+    /// </summary>
+    public TimeSpan LeaderboardTtl { get; set; } = TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// The prefix of every Redis key of this service (3.7: <c>analytics:</c>). Tests give each instance its own, since they
+    /// share one Redis.
+    /// </summary>
+    public string RedisKeyPrefix { get; set; } = "analytics:";
 }
 
 /// <summary>The analytics database's migrations (spec 3.4): <c>Migrations/NNNN_name.sql</c>, applied by the shared runner.</summary>

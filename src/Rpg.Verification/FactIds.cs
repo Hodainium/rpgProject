@@ -52,4 +52,14 @@ public static class FactIds
     public static Guid VerifiedRow(Guid runId, int fromSeq, int toSeq) => Of($"verified-actions:{Id(runId)}:{fromSeq}:{toSeq}");
 
     public static Guid RunVerified(Guid runId) => Of($"run-verified:{Id(runId)}");
+
+    /// <summary>
+    /// The backfill's outbox rows (G12, 3.2a): their own names, so a backfill row never shares an id with a live row that holds
+    /// other actions (the conflict skip would drop the whole row). The messages inside carry the live ids.
+    /// </summary>
+    public static Guid BackfillActionsRow(Guid runId, int epoch, int firstSeq) =>
+        Of($"backfill-actions:{Id(runId)}:{epoch}:{firstSeq}");
+
+    public static Guid BackfillVerifiedRow(Guid runId, int fromSeq, int toSeq) =>
+        Of($"backfill-verified:{Id(runId)}:{fromSeq}:{toSeq}");
 }

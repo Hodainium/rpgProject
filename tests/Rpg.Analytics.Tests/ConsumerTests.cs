@@ -67,7 +67,8 @@ public sealed class ConsumerTests(StackFixture stack)
         // F2 / F1: every message delivered again (a new group from offset 0) into the same database: all duplicates.
         await live.DisposeAsync();
         await using (var again = new AnalyticsFactory(live.Database, stack.KafkaBootstrap, prefix,
-                         new Dictionary<string, string?> { ["Analytics:ConsumerGroup"] = "rpg-analytics-again" }))
+                         new Dictionary<string, string?> { ["Analytics:ConsumerGroup"] = "rpg-analytics-again" },
+                         stack.RedisConnectionString))
         {
             var duplicates = 0L;
             using var listener = Listen("rpg.analytics_events", (value, tags) =>
@@ -274,7 +275,7 @@ public sealed class ConsumerTests(StackFixture stack)
         await Eventually.TrueAsync(() => Task.FromResult(first.Consumer.Paused && first.Consumer.Assigned.Count == 9),
             "the first member holds a batch over all nine partitions");
 
-        await using var second = new AnalyticsFactory(database, stack.KafkaBootstrap, prefix);
+        await using var second = new AnalyticsFactory(database, stack.KafkaBootstrap, prefix, redis: stack.RedisConnectionString);
         _ = second.Services;
         await Eventually.TrueAsync(() => Task.FromResult(second.Consumer.Assigned.Count > 0 && first.Consumer.Assigned.Count < 9),
             "the second member takes some partitions", TimeSpan.FromSeconds(90));

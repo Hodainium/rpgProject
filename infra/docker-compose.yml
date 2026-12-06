@@ -1,6 +1,6 @@
 # Local dev infrastructure. Secrets come from infra/.env (copy .env.example).
 #   Core only:            docker compose up -d   (Postgres, Redis, Redpanda, Keycloak + its Postgres, Mailpit)
-#   With Prom + Grafana:  docker compose --profile observability up -d
+#   With Prom + Grafana:  docker compose --profile observability up -d   (also Redpanda Console on 127.0.0.1:8088)
 #   With Analytics:       docker compose --profile analytics up -d   (its own Postgres and the service on :5200)
 # All ports bind to 127.0.0.1 only.
 name: rpg
@@ -157,6 +157,22 @@ services:
       timeout: 3s
       retries: 10
 
+  # Spec game-analytics G21: Redpanda Console, to inspect the topics (verify.steps, the fact topics, analytics.dlq), their
+  # messages and headers, the consumer groups and their lag, and the schemas in Redpanda's built-in registry. Read-only by
+  # convention; no auth, bound to 127.0.0.1 like Grafana (Keycloak holds 8080, so it is on 8088).
+  redpanda-console:
+    image: docker.redpanda.com/redpandadata/console:v3.15.0
+    profiles: ["observability"]
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      SCHEMAREGISTRY_ENABLED: "true"
+      SCHEMAREGISTRY_URLS: http://redpanda:8081
+    ports:
+      - "127.0.0.1:8088:8080"
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
   # Spec battle-verify 3.7, run-verify 3.4: the verifier worker (headless Godot per step). Not started by default.
   #   docker compose --profile workers up -d --build verifier
   verifier:
@@ -218,6 +234,7 @@ services:
       dockerfile: infra/analytics/Dockerfile
     environment:
       ConnectionStrings__Analytics: Host=analytics-postgres;Database=rpg_analytics;Username=analytics;Password=${ANALYTICS_POSTGRES_PASSWORD:-}
+      ConnectionStrings__Redis: redis:6379,abortConnect=false   # G9: the leaderboards, keys under analytics:
       Kafka__BootstrapServers: redpanda:9092
       Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
       Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
@@ -228,6 +245,8 @@ services:
       - "127.0.0.1:5200:5200"
     depends_on:
       analytics-postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       redpanda:
         condition: service_healthy

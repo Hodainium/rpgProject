@@ -37,6 +37,16 @@ public class AnalyticsContractTests
         },
         { "analytics-redrive-request.json", new RedriveRequest(Guid.Parse("1c0c829a-29ed-5a8e-890b-393e3f434b9d")) },
         { "analytics-redrive-response.json", new RedriveResponse(3, 1) },
+        {
+            "analytics-leaderboard.json",
+            new LeaderboardResponse("fewest-moves", "warrior",
+                [new LeaderboardEntry(1, Player, Guid.Parse("019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a02"), 212, AsOf)])
+        },
+        {
+            "analytics-backfill.json",
+            new BackfillStatus("running", AsOf.AddMinutes(10), Guid.Parse("019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a02"), 40, 312, false,
+                AsOf, null)
+        },
     };
 
     [Theory]
@@ -55,6 +65,14 @@ public class AnalyticsContractTests
     [Fact]
     public void TheAreas_ArePinned() =>
         Assert.Equal(["characters", "parties", "moves", "items", "events", "runs", "encounters"], AnalyticsAreas.All);
+
+    [Fact]
+    public void TheBoards_ArePinned()
+    {
+        Assert.Equal(["fewest-moves", "deepest-floor", "clears", "streak"], LeaderboardBoards.All);
+        Assert.Equal("all", LeaderboardBoards.AllScope);
+        Assert.Equal(["idle", "running", "done"], [BackfillStates.Idle, BackfillStates.Running, BackfillStates.Done]);
+    }
 
     private static string ReadGolden(string name, object record)
     {

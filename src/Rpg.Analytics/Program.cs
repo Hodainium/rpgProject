@@ -25,14 +25,19 @@ builder.Services.AddSingleton<AnalyticsMigrations>();
 builder.Services.AddHostedService<StartupMigration<AnalyticsMigrations>>();
 builder.Services.AddOptions<KafkaOptions>().BindConfiguration(KafkaOptions.Section);
 builder.Services.AddOptions<AnalyticsOptions>().BindConfiguration(AnalyticsOptions.Section)
-    .Validate(o => o.MaxAttempts >= 1 && o.MaxBatch >= 1 && o.RefreshInterval > TimeSpan.Zero && o.FastGapMs >= 0,
-        "Analytics: MaxAttempts and MaxBatch at least 1, RefreshInterval positive, FastGapMs not negative.")
+    .Validate(o => o.MaxAttempts >= 1 && o.MaxBatch >= 1 && o.RefreshInterval > TimeSpan.Zero && o.FastGapMs >= 0
+                   && o.LeaderboardSize >= 1 && o.LeaderboardTtl > TimeSpan.Zero && !string.IsNullOrEmpty(o.RedisKeyPrefix),
+        "Analytics: MaxAttempts, MaxBatch and LeaderboardSize at least 1, RefreshInterval and LeaderboardTtl positive, FastGapMs not negative, RedisKeyPrefix set.")
     .ValidateOnStart();
 
 builder.Services.AddSingleton<AnalyticsMetrics>();
 builder.Services.AddSingleton<IAuthMetrics>(sp => sp.GetRequiredService<AnalyticsMetrics>());
 builder.Services.AddPlayerAuth();
 
+// G9, G17: Redis holds the leaderboards only, and never decides (F4): it degrades readiness, never fails it.
+builder.Services.AddSingleton<AnalyticsRedis>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<AnalyticsRedis>());
+builder.Services.AddSingleton<Leaderboards>();
 builder.Services.AddSingleton<FactProjector>();
 builder.Services.AddSingleton<FactParking>();
 builder.Services.AddSingleton<FactRedrive>();
@@ -43,11 +48,13 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<ViewRefresher>());
 builder.Services.AddSingleton<AnalyticsMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AnalyticsMonitor>());
 
-// Readiness: both dependencies are required (without them nothing is projected or served).
+// Readiness: Postgres and Kafka are required (without them nothing is projected or served); Redis only degrades it (the
+// leaderboards are then served from Postgres).
 string[] ready = [AnalyticsHealth.ReadyTag];
 builder.Services.AddHealthChecks()
     .AddCheck<AnalyticsPostgresCheck>("postgres", HealthStatus.Unhealthy, ready, TimeSpan.FromSeconds(3))
-    .AddCheck<AnalyticsKafkaCheck>("kafka", HealthStatus.Unhealthy, ready);
+    .AddCheck<AnalyticsKafkaCheck>("kafka", HealthStatus.Unhealthy, ready)
+    .AddCheck<AnalyticsRedisCheck>("redis", HealthStatus.Degraded, ready);
 
 builder.Services.AddOpenTelemetry()
     .ConfigureResource(r => r.AddService("rpg-analytics"))

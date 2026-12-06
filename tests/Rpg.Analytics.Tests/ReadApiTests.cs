@@ -116,7 +116,7 @@ public sealed class ReadApiTests(StackFixture stack)
 
         using (var unknown = await reader.GetAsync("/api/v1/analytics/leaderboards", Ct))
         {
-            Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);   // not an area (the boards are PR 3)
+            Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);   // not an area (a board is leaderboards/{board})
         }
 
         using var ops = factory.ClientWith(PlayerAuth.OpsAdminRole);

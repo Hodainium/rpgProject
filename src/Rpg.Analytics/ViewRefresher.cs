@@ -12,7 +12,7 @@ namespace Rpg.Analytics;
 /// stops refreshing and tries to take the lock again, and another replica may take it first.
 /// </summary>
 public sealed class ViewRefresher(IConfiguration configuration, IOptions<AnalyticsOptions> options, AnalyticsMigrations migrations,
-    AnalyticsMetrics metrics, TimeProvider clock, ILogger<ViewRefresher> logger) : BackgroundService
+    Leaderboards leaderboards, AnalyticsMetrics metrics, TimeProvider clock, ILogger<ViewRefresher> logger) : BackgroundService
 {
     /// <summary>"rpg-rfsh" in ASCII.</summary>
     public const long LockKey = 0x7270672D72667368;
@@ -93,7 +93,6 @@ public sealed class ViewRefresher(IConfiguration configuration, IOptions<Analyti
                 await using var mark = new NpgsqlCommand(
                     "UPDATE view_refreshes SET refreshed_at = now() WHERE id = 1 RETURNING refreshed_at", _connection);
                 metrics.SetRefreshedAt(new DateTimeOffset((DateTime)(await mark.ExecuteScalarAsync(ct))!, TimeSpan.Zero));
-                return true;
             }
             catch (Exception ex) when (ex is NpgsqlException { IsTransient: true } or TimeoutException or IOException
                                            || _connection?.State != System.Data.ConnectionState.Open)
@@ -101,6 +100,19 @@ public sealed class ViewRefresher(IConfiguration configuration, IOptions<Analyti
                 await DropConnectionAsync();   // the lock went with the connection, or may have
                 throw;
             }
+
+            // G17, F4: every board rebuilt from Postgres, which heals a lost write, a flushed Redis and a streak written out of
+            // order by another replica. Under the lock too, so one replica rebuilds. A failure here never fails the refresh.
+            try
+            {
+                await leaderboards.RebuildAllAsync(ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning("The leaderboards were not rebuilt ({Message}); next try at the next refresh", ex.Message);
+            }
+
+            return true;
         }
         finally
         {

@@ -85,6 +85,14 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<OutboxMonitor>());
 builder.Services.AddOptions<StaleStepOptions>().BindConfiguration(StaleStepOptions.Section);
 builder.Services.AddSingleton<StaleStepSweeper>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<StaleStepSweeper>());
+// Spec game-analytics G12: the one-time, throttled backfill of the run facts before the cutover (started by an operator).
+builder.Services.AddOptions<BackfillOptions>().BindConfiguration(BackfillOptions.Section)
+    .Validate(o => o.BatchRuns >= 1 && o.MaxUnpublished >= 0 && o.Interval > TimeSpan.Zero && o.IdlePoll > TimeSpan.Zero
+                   && o.CutoverMargin >= TimeSpan.Zero && o.MaxOutboxAge >= TimeSpan.Zero,
+        "Backfill: BatchRuns at least 1, IdlePoll positive, the rest not negative.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<FactBackfill>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<FactBackfill>());
 builder.Services.AddOptions<EconomyOptions>().BindConfiguration(EconomyOptions.Section);
 builder.Services.AddHostedService<RewardRuleSeeder>();
 builder.Services.AddSingleton<WalletStore>();
@@ -176,6 +184,7 @@ app.MapRewardRuleEndpoints();
 app.MapCardEndpoints();
 app.MapPresenceEndpoints();
 app.MapRedriveEndpoints();
+app.MapBackfillEndpoints();
 
 app.Run();
 

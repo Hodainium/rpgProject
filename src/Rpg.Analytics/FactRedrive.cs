@@ -10,7 +10,7 @@ namespace Rpg.Analytics;
 /// reason. G6 makes a late projection correct.
 /// </summary>
 public sealed class FactRedrive(NpgsqlDataSource dataSource, AnalyticsMigrations migrations, FactProjector projector,
-    AnalyticsMetrics metrics, ILogger<FactRedrive> logger)
+    Leaderboards leaderboards, AnalyticsMetrics metrics, ILogger<FactRedrive> logger)
 {
     public async Task<RedriveResponse> RunAsync(Guid? eventId, CancellationToken ct)
     {
@@ -78,7 +78,8 @@ public sealed class FactRedrive(NpgsqlDataSource dataSource, AnalyticsMigrations
                     await savepoint.ExecuteNonQueryAsync(ct);
                 }
 
-                var result = await projector.ProjectAsync(connection, transaction, message, ct);
+                var touches = new LeaderboardTouches();
+                var result = await projector.ProjectAsync(connection, transaction, message, ct, touches);
                 await using (var delete = new NpgsqlCommand("DELETE FROM parked_events WHERE event_id = $1", connection, transaction))
                 {
                     delete.Parameters.Add(new NpgsqlParameter { Value = id });
@@ -86,6 +87,7 @@ public sealed class FactRedrive(NpgsqlDataSource dataSource, AnalyticsMigrations
                 }
 
                 await transaction.CommitAsync(ct);
+                await leaderboards.WriteTouchesAsync(connection, touches, ct);   // G17: best effort, as after a batch
                 metrics.Event(message.Name, message.Type ?? "unknown", result);
                 logger.LogInformation("Redrove {EventId}: {Result}", id, result);
                 return true;
