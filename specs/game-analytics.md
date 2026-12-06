@@ -277,8 +277,8 @@ path's, because the messages' ids do. Then `RunStarted`, each `FloorVerified`, e
 their run-level facts would only be skipped in the outbox anyway), and in those, accepted **and** verified actions only
 if received before `enabled_at` + margin. What goes out twice is then truly bounded: the actions received inside the
 margin that the live path also reported, and the actions received before the cutover but verified after it (the
-live path publishes them when the prefix passes them). Their ids absorb both. A legacy run (`legacy`,
-before run-verify: test data, never verified) is not sent at all (decided 2026-12-06, section 11).
+live path publishes them when the prefix passes them). Their ids absorb both. Legacy runs (before
+run-verify, never verified) no longer exist (`run-verify` decision 14).
 
 ### 3.3 Outbox and relay (Runs database)
 
@@ -535,7 +535,7 @@ verification pickup delay beside fact volume (F11). Alerts (group `analytics` in
 - G22: prefix 40 → 60 → one outbox row on `run.verified` whose messages are actions 41-60 (`verified:{run}:{seq}`);
   a second aggregator pass writes nothing; a prefix advance in the same pass as a rollback publishes only the advanced
   part; `RunVerified` exactly once per verified run from each source (aggregator win, a Lost run's last step, abandon
-  of a fully verified run, start abandoning one), never for a Rejected or legacy run.
+  of a fully verified run, start abandoning one), never for a Rejected run.
 - `PartyMoves`: it equals the number of action-log entries over the run's live battles, extra and interrupt entries
   included. In a run rolled back after two battles and then replayed, the voided battles are not counted; the replayed
   ones are, once.
@@ -699,7 +699,7 @@ F12 itself (`AnActionsRow_ThatFailsOnTheSeventhOfTwenty_IsRepublishedWhole_WithT
 through `KafkaProducerHook`, an optional wrapper of the API's producer that only tests register, and the row is republished
 whole), unreadable rows park, F14, the start race, the topics, the schema-registry check); `tests/Rpg.VerifierWorker.Tests/RunFactTests.cs` (the verified stream, a rollback in the same
 pass, a won run with `PartyMoves` incl. One More and interrupt entries, voided battles left out, G19 Lost then Rejected, a Lost
-run verified once, never for legacy / Rejected / unfinished runs, the empty-abandon window both ways, and the G14 invariants
+run verified once, never for Rejected / unfinished runs (legacy runs too, until they were removed), the empty-abandon window both ways, and the G14 invariants
 over six random verdict orders). Five existing tests were narrowed to the step jobs they are about (the start now also writes
 `RunStarted`), and the migration test lists `fact_cutover`.
 
@@ -865,10 +865,11 @@ live-counters row is gone and the leaderboards row names the four boards.
   carries it over), so each rebuild renews it. It removes a board whose scope no longer has entries in Postgres (a rebuilt
   or replaced analytics database), which a rebuild never rewrites. A character removed from the content keeps its board
   while its verified runs exist.
-- **Legacy runs** (`legacy`, before run-verify: test data, never verified) are skipped whole by the backfill, so a claimed
-  win that was never replayed never reaches a consumer. `run_facts` keeps PR 2's rule (a Won run is verified: Runs ends a
-  run Won only once the replay verified it up to its end, so its `verified_seq` equals its `last_seq`). Removing legacy
-  runs and the `legacy` flag from Runs altogether is a follow-up fix PR, which also removes this skip.
+- **Legacy runs** (`legacy`, before run-verify: test data, never verified) were skipped whole by the backfill, so a claimed
+  win that was never replayed never reached a consumer. `run_facts` keeps PR 2's rule (a Won run is verified: Runs ends a
+  run Won only once the replay verified it up to its end, so its `verified_seq` equals its `last_seq`). The follow-up
+  `fix/drop-legacy-runs` removed legacy runs and every code path for them, and this skip with them
+  (`run-verify` decision 14).
 - **The backfill's own outbox row ids** (`backfill-actions:{run}:{epoch}:{firstSeq}`, `backfill-verified:{run}:{from}:{to}`):
   a backfill row with the live naming could collide with a live row holding other actions and be skipped whole by the
   conflict skip. The messages inside carry the live ids (3.2a allows it). The row ids are deterministic (the cutoff is

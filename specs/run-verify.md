@@ -3,7 +3,7 @@
 Status: ✅ Built and synced (2026-11-08): 416 .NET tests, 582 Godot tests, the e2e scenarios and the Linux golden check pass.
 Decisions taken while building are folded in below; the main ones: the stairs gate is on the floor just played, the run hash
 covers the whole snapshot, completion marks are claimed at release, and the per-battle worker (`verify.battle`) was removed
-(legacy runs are never verified). Builds on `specs/server-authority.md` (Part B stores the run's
+(the legacy runs this left unverified were removed on 2026-12-06, decision 14). Builds on `specs/server-authority.md` (Part B stores the run's
 action log, claimed snapshots and battle sessions), `specs/battle-verify.md` (the verifier worker, `verify.battle`),
 `specs/settlement-outbox.md` (the outbox, boss settlement, `wallet_ledger`) and `specs/economy-challenges.md` (marks per
 cycle). Roadmap entry: "4a. `run-verify`". Design intent: `specs/roadmap.md` "Run authority model".
@@ -97,8 +97,8 @@ Godot client ── POST /runs/{id}/actions [… a checkpoint action with its sn
       INSERT outbox  (rabbit, topic 'segment', key '{runId}/{epoch}/{step_no}', VerifyStepJob)
     a `battle` action still writes its battle_sessions row (status Submitted) but NO VerifyBattleJob: the step that
       contains it produces the battle's verdict (2.2). Nothing publishes or consumes `verify.battle` any more (the per-battle worker was removed
-      in this slice). A run that existed when migration 0007 ran is `legacy`: it gets no steps and no gate, and its battles
-      stay `Submitted`, never verified.
+      in this slice). Every run is verified this way: the runs that existed when migration 0007 ran (`legacy`, never
+      verified) were deleted by migration 0018 (decision 14).
   ◀── 200 RunActionAck {lastSeq, epoch, verifiedSeq}
 ```
 The first checkpoint (`start_run`, seq 1) opens no new step: the **genesis step** (`step_no` 0, 2.0) already exists and
@@ -640,7 +640,7 @@ the machine agrees with itself. Step goldens as committed files were not added.
    costs a floor, not the run; `MaxRollbacks` bounds retries. Voided actions are archived, not deleted.
 4. **Dead-lettered steps never roll back**: an infrastructure fault must not punish a player; the gate holds instead.
 5. **A battle is replayed once**, inside its step. The step's Godot run yields the post-battle state and the
-   `ReplayResult`; the step worker settles. There is no `verify.battle` job any more (the worker was removed at the end of the build; a run that existed before migration 0007 is `legacy` and never verified). The cost is that a battle's
+   `ReplayResult`; the step worker settles. There is no `verify.battle` job any more (the worker was removed at the end of the build; the runs from before migration 0007, never verified, were deleted, decision 14). The cost is that a battle's
    verdict now waits for its run's earlier steps only for *release*, not for the verdict itself.
 6. **`Run:AutoApproveWins` is removed**, and e2e and tests that used it run a segment worker.
 7. **Gate on the floor just played** (the user's rule, 2026-11-08; `server-authority` and the roadmap now say so too) and `Retry-After` 5 s; the client retries. Early checkpoint uploads keep the wait short.
@@ -656,6 +656,24 @@ the machine agrees with itself. Step goldens as committed files were not added.
 12. **The run hash covers the whole snapshot** (decided 2026-11-08), so the links bind the claimed snapshots to the replay and
     no separate snapshot comparison exists.
 13. **The client sends a snapshot every 100 actions** (decided 2026-11-08) so an honest step stays short.
+14. **Legacy runs are removed** (the user, 2026-12-06; branch `fix/drop-legacy-runs`). The runs that existed when migration
+    0007 ran were marked `legacy`: no steps, no stairs gate, an end claimed Won without a verifier, never verified. They
+    were test data, and every rule that knew about them (the upload, the end, resume, the stairs gate, the aggregator, the
+    run facts and the analytics backfill) carried a special case for runs that can no longer be created. Migration
+    `0018_drop_legacy_runs.sql` deletes them with their rows, children first (no foreign key cascades): `run_actions`,
+    `run_actions_voided`, `run_floors`, `run_steps`, `run_rollbacks`, `battle_sessions`, `battle_sessions_voided`, and
+    their old battle jobs in `outbox` (destination `rabbit`, topic `battle`, keyed by run, published long ago), then the
+    runs. Checked on the dev database first: 8 legacy runs (4 Abandoned, 2 Lost, 2 Active, none Won); no `wallet_ledger`,
+    `card_ledger`, `card_holdings`, `completion_marks` or inbox row refers to one or to its battles, and no fact row was
+    written for one. If a completion mark or a wallet ledger row ever refers to a legacy battle, the migration stops (and
+    the API's startup with it) rather than change the economy silently: those rows are resolved by hand. Facts of a legacy
+    run, had any been written, would stay (facts are keyed by player; a published one is already in Kafka). A player whose
+    current run was a legacy one simply has none and starts a new run; Redis may still name that run until its keys
+    expire (30 min) or the dev Redis is flushed. In a database created after 0007 the migration changes nothing. Every run
+    is now verified the same way; the code paths for `legacy` are gone. **The column `runs.legacy` stays, unread and always
+    false, until a later migration drops it** (expand/contract, review 2026-12-06): the verifier worker does not run
+    migrations, so a worker of the previous build, which still reads the column, keeps working while the services move to
+    this build. Open item 8.
 9. **`RewardGranted` moves to release time**; `RewardPending` is new, so consumers of `RewardGranted` never see gems the
    player does not have.
 
@@ -678,3 +696,6 @@ state (5), warm Godot processes, load tests (8), a review tool for the voided ar
 6. **Retention**: the outbox, `run_steps`, the voided archives and settled sessions grow without bound. Roadmap slice 7b
    `data-retention` owns it.
 7. **Routing by ruleset version** (slice 9): a step job for another ruleset dead-letters and its run waits at the stairs gate.
+8. **Drop `runs.legacy`** (decision 14, the contract step): migration 0019 in the PR right after `fix/drop-legacy-runs`
+   (the user, 2026-12-06), deployed once every service runs that branch's build (locally: rebuild the compose verifier
+   image, or run `tools/dev_stack.sh`, which builds everything).

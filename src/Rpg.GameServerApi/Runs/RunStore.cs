@@ -238,9 +238,8 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
         int currentFloor;
         int lastSeq, runEpoch, verifiedSeq;
         string? rollbackReason;
-        bool legacy;
         await using (var select = Command(connection, transaction,
-                         "SELECT status, current_floor, last_seq, epoch, verified_seq, rollback_reason, legacy FROM runs WHERE run_id = $1 AND player_id = $2 FOR UPDATE",
+                         "SELECT status, current_floor, last_seq, epoch, verified_seq, rollback_reason FROM runs WHERE run_id = $1 AND player_id = $2 FOR UPDATE",
                          runId, playerId))
         await using (var reader = await select.ExecuteReaderAsync(ct))
         {
@@ -255,7 +254,6 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
             runEpoch = reader.GetInt32(3);
             verifiedSeq = reader.GetInt32(4);
             rollbackReason = reader.IsDBNull(5) ? null : reader.GetString(5);
-            legacy = reader.GetBoolean(6);
         }
 
         if (epoch != runEpoch)
@@ -286,14 +284,11 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
         }
 
         // Spec run-verify 2.6: the floor just played must itself be verified before the next seed is issued.
-        if (!legacy)
+        await using var gate = Command(connection, transaction,
+            "SELECT verified_at IS NOT NULL FROM run_floors WHERE run_id = $1 AND floor = $2", runId, currentFloor);
+        if (await gate.ExecuteScalarAsync(ct) is not true)
         {
-            await using var gate = Command(connection, transaction,
-                "SELECT verified_at IS NOT NULL FROM run_floors WHERE run_id = $1 AND floor = $2", runId, currentFloor);
-            if (await gate.ExecuteScalarAsync(ct) is not true)
-            {
-                return new FloorResult(FloorOutcome.Unverified, LastSeq: lastSeq, VerifiedSeq: verifiedSeq);
-            }
+            return new FloorResult(FloorOutcome.Unverified, LastSeq: lastSeq, VerifiedSeq: verifiedSeq);
         }
 
         var floorSeed = seeds.Derive(runId, floor);

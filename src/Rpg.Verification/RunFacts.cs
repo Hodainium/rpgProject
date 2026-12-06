@@ -181,14 +181,14 @@ public static class RunFacts
 
     /// <summary>
     /// The shared check (G22): writes <c>RunVerified</c> once the run is verified (G14): Won, or Lost / Abandoned with its
-    /// verified seq at its last seq; never for a legacy run or a Rejected one. Call it wherever a run's status or prefix
+    /// verified seq at its last seq; never for a Rejected one. Call it wherever a run's status or prefix
     /// changes; the id makes a repeated call a no-op. <paramref name="verifiedAt"/>: when the run became verified, if not
     /// <paramref name="now"/> (the backfill reads it from the run's steps). Returns whether a row was written.
     /// </summary>
     public static async Task<bool> RunVerifiedIfCompleteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         Guid runId, DateTimeOffset now, CancellationToken ct, DateTimeOffset? verifiedAt = null)
     {
-        if (await ReadRunAsync(connection, transaction, runId, ct) is not { Legacy: false } run)
+        if (await ReadRunAsync(connection, transaction, runId, ct) is not { } run)
         {
             return false;
         }
@@ -250,16 +250,15 @@ public static class RunFacts
     /// live path would have: <c>RunStarted</c>; the stored actions received before <paramref name="cutoff"/> in rows of up to
     /// 50 per epoch (each action's epoch derived as the live path stamped it); each <c>RunRolledBack</c>; each verified floor;
     /// the current <c>PrefixAdvanced</c>; <c>RunEnded</c> for an ended run; then on <c>run.verified</c> the verified actions
-    /// received before the cutoff and <c>RunVerified</c> for a verified run. A legacy run (before run-verify: test data, never
-    /// verified) is skipped whole, so its claimed win never reaches a consumer. Voided actions are not sent. Whatever the live path already wrote
-    /// is skipped by its id. One exception: <c>PrefixAdvanced</c> carries the run's current epoch (its id has the epoch), so
+    /// received before the cutoff and <c>RunVerified</c> for a verified run. Voided actions are not sent. Whatever the live path
+    /// already wrote is skipped by its id. One exception: <c>PrefixAdvanced</c> carries the run's current epoch (its id has the epoch), so
     /// for a run rolled back after its last advance the live path's copy (older epoch) is not matched and it arrives twice
     /// under two ids; analytics keeps the highest prefix, so the projection is the same. Returns the outbox rows written.
     /// </summary>
     public static async Task<int> BackfillRunAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
         DateTimeOffset cutoff, DateTimeOffset now, CancellationToken ct)
     {
-        if (await ReadRunAsync(connection, transaction, runId, ct) is not { Legacy: false } run)
+        if (await ReadRunAsync(connection, transaction, runId, ct) is not { } run)
         {
             return 0;
         }
@@ -371,7 +370,7 @@ public static class RunFacts
 
     /// <summary>The run row as the facts need it.</summary>
     public sealed record RunRow(Guid PlayerId, string Status, int Epoch, int LastSeq, int VerifiedSeq, int CurrentFloor,
-        bool Legacy, string Ruleset, IReadOnlyList<string> CharacterIds, DateTimeOffset StartedAt, DateTimeOffset? EndedAt,
+        string Ruleset, IReadOnlyList<string> CharacterIds, DateTimeOffset StartedAt, DateTimeOffset? EndedAt,
         string RunStructureId);
 
     public static async Task<RunRow?> ReadRunAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
@@ -379,7 +378,7 @@ public static class RunFacts
     {
         await using var select = new NpgsqlCommand(
             """
-            SELECT player_id, status, epoch, last_seq, verified_seq, current_floor, legacy, ruleset_version, character_ids,
+            SELECT player_id, status, epoch, last_seq, verified_seq, current_floor, ruleset_version, character_ids,
               started_at, ended_at, run_structure_id
             FROM runs WHERE run_id = $1
             """, connection, transaction);
@@ -387,9 +386,9 @@ public static class RunFacts
         await using var reader = await select.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct)
             ? new RunRow(reader.GetGuid(0), reader.GetString(1), reader.GetInt32(2), reader.GetInt32(3), reader.GetInt32(4),
-                reader.GetInt32(5), reader.GetBoolean(6), reader.GetString(7), reader.GetFieldValue<string[]>(8),
-                reader.GetFieldValue<DateTimeOffset>(9), reader.IsDBNull(10) ? null : reader.GetFieldValue<DateTimeOffset>(10),
-                reader.GetString(11))
+                reader.GetInt32(5), reader.GetString(6), reader.GetFieldValue<string[]>(7),
+                reader.GetFieldValue<DateTimeOffset>(8), reader.IsDBNull(9) ? null : reader.GetFieldValue<DateTimeOffset>(9),
+                reader.GetString(10))
             : null;
     }
 

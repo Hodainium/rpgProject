@@ -47,7 +47,7 @@ public sealed record AggregateResult(string Result, int VerifiedSeq, int FloorsV
 public static class RunAggregator
 {
     private sealed record RunRow(string Status, int Epoch, int VerifiedSeq, int? EndSeq, string? GenesisHash, int Rollbacks,
-        bool Legacy, int LastSeq);
+        int LastSeq);
 
     private sealed record StepRow(int Epoch, int StepNo, int FromSeq, int ToSeq, string Kind, string Status, string? StartHash,
         string? EndHash, string? VerdictJson);
@@ -55,7 +55,7 @@ public static class RunAggregator
     public static async Task<AggregateResult> RunAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
         RunVerifyOptions options, DateTimeOffset now, CancellationToken ct)
     {
-        if (await LockAsync(connection, transaction, runId, ct) is not { } run || run.Legacy)
+        if (await LockAsync(connection, transaction, runId, ct) is not { } run)
         {
             return AggregateResult.NoOp();
         }
@@ -360,7 +360,7 @@ public static class RunAggregator
     {
         await using var select = new NpgsqlCommand(
             """
-            SELECT status, epoch, verified_seq, end_seq, genesis_hash, rollbacks, legacy, last_seq
+            SELECT status, epoch, verified_seq, end_seq, genesis_hash, rollbacks, last_seq
             FROM runs WHERE run_id = $1 FOR UPDATE
             """, connection, transaction);
         select.Parameters.Add(new NpgsqlParameter { Value = runId });
@@ -368,7 +368,7 @@ public static class RunAggregator
         return await reader.ReadAsync(ct)
             ? new RunRow(reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2),
                 reader.IsDBNull(3) ? null : reader.GetInt32(3), reader.IsDBNull(4) ? null : reader.GetString(4),
-                reader.GetInt32(5), reader.GetBoolean(6), reader.GetInt32(7))
+                reader.GetInt32(5), reader.GetInt32(6))
             : null;
     }
 

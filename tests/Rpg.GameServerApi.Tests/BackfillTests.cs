@@ -235,13 +235,10 @@ public class BackfillTests(StackFixture stack)
 
     /// <summary>
     /// G22, 3.2a: a verified run's verified facts (floors, the prefix, the verified actions, RunVerified dated by its last
-    /// verified step); a legacy run (test data from before run-verify, never verified) is skipped whole, so its claimed win
-    /// never reaches analytics.
+    /// verified step).
     /// </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AVerifiedRun_GetsItsVerifiedFacts_ALegacyRunNothing(bool legacy)
+    [Fact]
+    public async Task AVerifiedRun_GetsItsVerifiedFacts()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Settings());
         var alice = await ClientAsync(factory, "alice");
@@ -250,7 +247,7 @@ public class BackfillTests(StackFixture stack)
         var stepVerifiedAt = new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);
         await ExecuteAsync(factory,
             $"""
-             UPDATE runs SET status = 'Won', verified_seq = 3, ended_at = now(), legacy = {(legacy ? "true" : "false")}
+             UPDATE runs SET status = 'Won', verified_seq = 3, ended_at = now()
                WHERE run_id = '{run.RunId}';
              UPDATE run_steps SET status = 'Verified', verdict = '{"{}"}', verified_at = '{stepVerifiedAt:O}' WHERE run_id = '{run.RunId}';
              UPDATE run_floors SET end_seq = 3, verified_at = now(), digest = '{"{\"rooms\":[]}"}' WHERE run_id = '{run.RunId}' AND floor = 0;
@@ -261,12 +258,6 @@ public class BackfillTests(StackFixture stack)
 
         var facts = await FactsAsync(factory);
         var types = facts.Select(f => f.GetProperty("type").GetString()).ToList();
-        if (legacy)
-        {
-            Assert.Empty(types);
-            return;
-        }
-
         Assert.Contains(FactTypes.RunEnded, types);
         Assert.Equal(3, types.Count(t => t == FactTypes.RunActionAccepted));
 

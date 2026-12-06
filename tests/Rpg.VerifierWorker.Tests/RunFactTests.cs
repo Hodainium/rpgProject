@@ -399,15 +399,13 @@ public class RunFactTests(Stack stack)
     }
 
     [Theory]
-    [InlineData("Won", true)]       // a legacy run was never verified
-    [InlineData("Rejected", false)]
-    [InlineData("Active", false)]
-    [InlineData("Verifying", false)]
-    public async Task RunVerified_IsNeverWritten_ForALegacyRejectedOrUnfinishedRun(string status, bool legacy)
+    [InlineData("Rejected")]
+    [InlineData("Active")]
+    [InlineData("Verifying")]
+    public async Task RunVerified_IsNeverWritten_ForARejectedOrUnfinishedRun(string status)
     {
         await using var worker = await WorkerHarness.CreateAsync(stack);
         var run = await worker.SeedRunAsync(status, lastSeq: 0);
-        await worker.ExecuteAsync("UPDATE runs SET legacy = $2 WHERE run_id = $1", run.RunId, legacy);
 
         await InTransactionAsync(worker, (c, t) => RunFacts.RunVerifiedIfCompleteAsync(c, t, run.RunId, DateTimeOffset.UtcNow, Ct));
 
