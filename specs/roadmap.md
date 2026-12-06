@@ -12,8 +12,10 @@ The build order from here (user, 2026-11-29; reordered 2026-12-06). The table be
 3. **4j `challenges`**: the Challenges service (its own database) and the main menu's Challenges screen; tiered kill
    counts, weekly and one-time challenges, paid through Economy (spec written 2026-12-06).
 4. **4e `player-inbox`**: a consumer of run, economy and challenge facts.
+5. **4k `analytics-economy`** (added 2026-12-06, user): Analytics consumes `economy.facts` (and `challenge.facts`) for
+   its pack, dust, gem and challenge figures; 4h publishes those facts with no consumer of its own.
 
-Design for 2 and 4: `specs/design/target-architecture.md`; for 3: `specs/challenges.md`. Built and **awaiting the user's playtest**, any time alongside:
+Design for 2 and 4: `specs/design/target-architecture.md`; for 3: `specs/challenges.md`; for 2: `specs/economy-split.md`. Built and **awaiting the user's playtest**, any time alongside:
 1f4 `event-items`, 5f `upload-compression`, 5h `item-power`, 5i `level-cap`, 5j `second-pack`, 5j2 `descent-lifebinder`.
 **Claude keeps this list current:** when a slice is done, remove it; when the order changes, change it here and in the
 change log together.
@@ -49,7 +51,8 @@ change log together.
 | 4i. `kafka-jobs` | ✅ Done (merged PR #107 2026-12-01; `specs/kafka-jobs.md`; verification jobs on Kafka (Redpanda): `verify.steps` keyed `runId:stepNo` over 64 partitions, retry topics held by the worker's `RetryRelay`, `verify.steps.dlq`, the offset committed after the Postgres commit, the stale-step sweeper, migration 0015; RabbitMQ removed; acceptance scenario 3 is now "Kafka down during uploads", e2e `outbox_kafka_down`; the load-test baseline is part of it, its tools `tools/load_baseline.sh` and `tools/load_report.py` built, its numbers measured 2026-11-30 (5.4): about 7 % lower throughput than RabbitMQ at 2 slots, verdict time better at the median) (spec drafted 2026-11-29; added 2026-11-29, user, on a mentor's advice: Kafka in, RabbitMQ out; the verification jobs' transport swapped and nothing else, measured against the load-test baseline; after the baseline, before 4f, `specs/design/target-architecture.md`) | 2026-11-29 |
 | 4b. `game-analytics` | 🔨 PR 1 merged 2026-12-05 (#112: the Runs side, run facts on three topics through the outbox; section 9 of the spec); PR 2 merged 2026-12-06 (#115: the `Rpg.Analytics` service, its database, views, read API; section 10; with its Godot step: the captured golden stream, e2e scenario `analytics`, the digest test; Runs fixes #113, #114: a death's end is now verified); PR 3 built 2026-12-06 (`feat/game-analytics-boards`: Redis leaderboards and `player_streaks`, the throttled backfill, Redpanda Console; section 11), then `/sync-spec`. Spec written 2026-12-05 (`specs/game-analytics.md`; its own service `Rpg.Analytics` and Postgres container, three fact topics (`run.actions`, `run.facts`, `run.verified`), verified leaderboards and streaks, review flags, a throttled backfill; built in three PRs: Runs facts, the service, boards and backfill) | 2026-12-05 |
 | 4j. `challenges` | 📝 Spec written 2026-12-06 (`specs/challenges.md`; its own service `Rpg.Challenges` on :5300 with its own Postgres, counting `run.verified`, publishing `challenge.facts`, paid by Economy's grant consumer; UI approved from the browser demo; tabs Weekly · Kills · Bosses · Completions, Isaac-style prompts on the main menu) (added 2026-12-05, user; **after 4h, before 4e**, user 2026-12-06) | 2026-12-05 |
-| 4h. `economy-split` | ⬜ Not started (added 2026-11-29, user: Economy as its own service and database, payouts from run facts, economy facts on Kafka, stateless verifier workers with `verify.verdicts`; **2026-12-06 (user): built next, whole, before 4j and 4e; also takes the shared consumer host and outbox relay (spec `challenges` J14)**; `specs/design/target-architecture.md`) | 2026-11-29 |
+| 4h. `economy-split` | 📝 Spec written 2026-12-06 (`specs/economy-split.md`; six PRs: shared hosting, stateless verifiers with `verify.verdicts`, payouts from `run.verified` and one final fact per run, the `Rpg.EconomyApi` service on :5400 with its own Postgres and a synchronous run start, `economy.facts`, the contract step and measurement). Was: ⬜ Not started (added 2026-11-29, user: Economy as its own service and database, payouts from run facts, economy facts on Kafka, stateless verifier workers with `verify.verdicts`; **2026-12-06 (user): built next, whole, before 4j and 4e; also takes the shared consumer host and outbox relay (spec `challenges` J14)**; `specs/design/target-architecture.md`) | 2026-11-29 |
+| 4k. `analytics-economy` | ⬜ Not started (added 2026-12-06, user: Analytics' consumer of `economy.facts` and `challenge.facts` for pack, dust, gem and challenge figures; after 4j and 4e; spec to write) | 2026-12-06 |
 | 5. `card-collection` | ✅ Done (spec synced; the account's cards on the server: catalog, packs with Epic / Legendary / Mythic pity and a Rare guarantee, dust and craft, the run lock, the run's item pool as a verified input, `POST /runs/{id}/abandon`; Godot: the pool in the run hash and steps, card tags on all 160 demo cards, core-set proposal, console commands, run-end gate; no Vault pool; 535 .NET, 626 Godot, 5 card e2e scenarios; not built: the Grafana row; the screens are 5b, the numbers 5c) | 2026-11-09 |
 | 5a. `vfx-framework` | ✅ Done, accepted by the user 2026-11-15 (`specs/vfx-framework.md`; data-driven FX in 2D, 3D and hybrid, the GodotGAS cue bridge, the hybrid stage, a shader library, a proof set of 12 effects, dev tools, the gallery; built on by 5a2 `vfx-content-pass` and 5a3 `vfx-stencil`) | 2026-11-15 |
 | 5a2. `vfx-content-pass` | ✅ Built 2026-11-09 (effects for hits, DoTs, controls, stat statuses, heals, revives, 24 ultimates, battle moments and damage numbers; open for playtest fixes) | `specs/vfx-content-pass.md` |
@@ -328,6 +331,10 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   counting `run.verified`, publishing `challenge.facts`, paid by an Economy grant consumer; UI approved from a browser demo.
 - 2026-12-06: new order (user): 4h `economy-split` first and whole (Economy's service, payouts from run facts, the
   stateless verifiers, and the shared consumer host and relay), then 4j `challenges`, then 4e `player-inbox`.
+- 2026-12-06: 4h spec written (`specs/economy-split.md`). Added 4k `analytics-economy` after 4e (user): 4h publishes
+  `economy.facts` with no consumer; each consumer is built with the feature that uses it (the Inbox in 4e), and
+  Analytics' economy figures get this slice. The seasonal login reward of the 4h entry leaves 4h for a slice of its own
+  (user; not yet placed in the order).
 
 
 ## Design tuning: any time, not just in breaks
@@ -747,6 +754,15 @@ later: a card market inside Economy (atomic trades, `TradeCompleted` fan-out).
 **2026-12-06 (user): moved first, built whole, before 4j and 4e.** It also moves 4b's consumer loop and the outbox
 relay into `Rpg.Hosting` for every service (spec `challenges` J14), and it hosts the grant consumer 4j needs
 (`rpg-economy-grants` on `challenge.facts`, built with 4j).
+**2026-12-06 (user): spec written (`specs/economy-split.md`).** The login reward named above is not part of 4h: it gets
+its own slice. `economy.facts` is published with no consumer; Analytics' consumer is 4k.
+
+### 4k. `analytics-economy`
+Added 2026-12-06 at the user's request (spec to write). Analytics (4b's service) consumes `economy.facts` (4h) and
+`challenge.facts` (4j) into projections and views: packs bought and opened, cards pulled and auto-dusted, dust earned and
+spent, crafts, gems credited by reason, challenge completions; the "packs and dust" figures of `game-design` section 10.
+The same consumer template (`FactConsumerHost`, processed events, parking, lag) and the same rule: no card, item or
+challenge id as a Prometheus label. Built after 4j and 4e, when all three fact streams exist.
 
 ### 5. `card-collection` (replaces `gacha`, 2026-10-26)
 **Purpose:** Hearthstone-style collecting instead of gacha pulls. Every playable character and every item is a
