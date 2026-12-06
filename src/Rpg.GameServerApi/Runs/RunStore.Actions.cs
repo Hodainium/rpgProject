@@ -20,7 +20,7 @@ public enum AppendOutcome { Stored, NotFound, NotActive, Gap, Conflict, RolledBa
 /// separate verify job is written).</param>
 /// <param name="Ended">An <c>end</c> action was stored: the run is Lost.</param>
 /// <param name="Epoch">The run's epoch and verified prefix after the call; with the reason on <see cref="AppendOutcome.RolledBack"/>.</param>
-/// <param name="Aggregate">Set when the call ran the aggregator: the client's seq 1 arrived, or a death's end did.</param>
+/// <param name="Aggregate">Set when the call ran the aggregator: the client's seq 1 arrived.</param>
 /// <param name="AnchorStored">The client's seq 1 arrived in this call: only then is the aggregate a genesis claim.</param>
 public sealed record AppendResult(AppendOutcome Outcome, int LastSeq, IReadOnlyList<(string Type, string Result)> Counted,
     int ExpectedSeq = 0, int Battles = 0, bool Ended = false, int Epoch = 0, int VerifiedSeq = 0, string? Reason = null,
@@ -141,14 +141,19 @@ public sealed partial class RunStore
                 // A step is at most MaxStepActions actions, its closing checkpoint included (review fix 2026-11-09: the limit
                 // used to be checked only when a snapshot arrived, so a client could store any number of actions without one
                 // and make an unbounded step at the next checkpoint or at the end). An action without a snapshot is refused
-                // once only the checkpoint's own place is left; the end, which carries a snapshot, is checked in EndAsync.
-                if (lastCheckpoint > 0 && action.Seq - lastCheckpoint >= verify.Value.MaxStepActions
-                    + (action.Snapshot is not null ? 1 : 0))
+                // once only the checkpoint's own place is left; a queued end closes its own step like a checkpoint; the won
+                // end, which carries a snapshot, is checked in EndAsync.
+                var closesStep = action.Snapshot is not null || (type == RunActionTypes.End && lastCheckpoint > 0);
+                if (lastCheckpoint > 0 && action.Seq - lastCheckpoint >= verify.Value.MaxStepActions + (closesStep ? 1 : 0))
                 {
                     return new AppendResult(AppendOutcome.StepTooLong, run.LastSeq, [.. counted, (type, "too_long")]);
                 }
 
-                if (action.Snapshot is not null)
+                // Spec run-verify 2.6 (user, 2026-12-05): a queued end is a death (Lost) and closes a final step from the last
+                // checkpoint through it, with or without a snapshot. The client sends a death's end without one; the replay
+                // needs none (it starts from the checkpoint and checks every action's claimed hash, which covers the run's
+                // status), so the step proves the dying action ended the run Lost, a battle, an event or a field action alike.
+                if (closesStep)
                 {
                     if (lastCheckpoint == 0)
                     {
@@ -189,10 +194,9 @@ public sealed partial class RunStore
                 await RunFacts.RunVerifiedIfCompleteAsync(connection, transaction, runId, now, ct);
             }
 
-            if (anchorStored || (ended && status == nameof(RunStatus.Lost)))
+            if (anchorStored)
             {
-                // The anchor rule (spec run-verify 2.3): compares seq 1 with the server's own start when it is there. A death's
-                // end too: when every action before it is verified already, no later verdict would come to cover it.
+                // The anchor rule (spec run-verify 2.3): compares seq 1 with the server's own start when it is there.
                 aggregate = await RunAggregator.RunAsync(connection, transaction, runId, verify.Value, now, ct);
             }
 

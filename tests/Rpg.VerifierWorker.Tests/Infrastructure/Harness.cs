@@ -321,7 +321,9 @@ public sealed class WorkerHarness : IAsyncDisposable
                 JsonSerializer.Serialize(log, RpgJson.Options));
         }
 
-        if (!snapshot || seq == 1)
+        // As the server cuts them (spec run-verify 2.6): a checkpoint closes a step, and so does a queued end (a death) without one.
+        var queuedEnd = type == RunActionTypes.End && !snapshot;
+        if ((!snapshot && !queuedEnd) || seq == 1)
         {
             return null;
         }
@@ -329,7 +331,7 @@ public sealed class WorkerHarness : IAsyncDisposable
         var from = await ScalarAsync<int>("SELECT COALESCE(max(seq), 0) FROM run_actions WHERE run_id = $1 AND snapshot IS NOT NULL AND seq < $2",
             run.RunId, seq);
         var stepNo = await ScalarAsync<int>("SELECT COALESCE(max(step_no), -1) + 1 FROM run_steps WHERE run_id = $1", run.RunId);
-        var kind = battle ? "battle" : type == RunActionTypes.End ? "end" : "segment";
+        var kind = battle ? "battle" : type == RunActionTypes.End && !queuedEnd ? "end" : "segment";
         await ExecuteAsync(
             "INSERT INTO run_steps (run_id, epoch, step_no, from_seq, to_seq, kind, status) VALUES ($1, $2, $3, $4, $5, $6, 'Pending')",
             run.RunId, epoch, stepNo, from, seq, kind);

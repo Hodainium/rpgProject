@@ -65,8 +65,8 @@ public class RunVerifyTests(StackFixture stack)
     }
 
     /// <summary>
-    /// rpg_genesis_claims_total counts the client's seq 1 once, when it arrives; a later upload with a death's `end` (which also
-    /// runs the aggregator, spec run-verify 2.6) is not a genesis claim (review fix 2026-12-05).
+    /// rpg_genesis_claims_total counts the client's seq 1 once, when it arrives; a later upload with a death's `end` is not a
+    /// genesis claim (review fix 2026-12-05).
     /// </summary>
     [Fact]
     public async Task GenesisClaims_CountSeq1Once_NotADeathsEnd()
@@ -87,6 +87,26 @@ public class RunVerifyTests(StackFixture stack)
             .Sum(line => double.Parse(line[(line.LastIndexOf('}') + 1)..].Trim().Split(' ')[0],
                 System.Globalization.CultureInfo.InvariantCulture));
         Assert.Equal(1d, claims);
+    }
+
+    /// <summary>
+    /// Spec run-verify 2.6 (user, 2026-12-05): a death's end, queued with the actions and without a snapshot, closes a final
+    /// segment step from the last checkpoint through it, with its job, in the upload's transaction.
+    /// </summary>
+    [Fact]
+    public async Task AQueuedEndWithoutASnapshot_ClosesAFinalSegmentStep()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
+        var client = await ClientAsync(factory, "alice");
+        var run = await client.StartFencedRunAsync(Start, Ct);
+
+        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start(), RunLog.Room(2),
+            new RunActionRequest(3, new RunAction(RunActionTypes.End, 0), "h3", RunLog.PlayedAt)), Ct);
+
+        Assert.Equal(["0:1:3:segment:Pending"], await RowsAsync(factory,
+            $"SELECT epoch || ':' || from_seq || ':' || to_seq || ':' || kind || ':' || status FROM run_steps WHERE run_id = '{run.RunId}' AND kind <> 'genesis'"));
+        Assert.Equal(["kafka:verify.steps:VerifyStepJob"], await RowsAsync(factory,
+            $"SELECT destination || ':' || topic || ':' || type FROM outbox WHERE key = '{run.RunId}/0/1'"));
     }
 
     [Fact]
