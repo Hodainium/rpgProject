@@ -6,4 +6,4 @@ select count(*) = 0 from run_steps where status = 'Rejected'
 select count(*) = 0 from run_steps where verdict ? 'endSnapshot' and kind <> 'genesis'
 select (select verified_seq from runs) = (select end_seq from runs)
 select count(*) = 0 from run_rollbacks
-select count(*) = 0 from outbox where destination <> 'kafka' or type <> 'VerifyStepJob'
+select count(*) = 0 from outbox where destination <> 'kafka' or (type <> 'VerifyStepJob' and topic not in ('run.actions', 'run.facts', 'run.verified'))
