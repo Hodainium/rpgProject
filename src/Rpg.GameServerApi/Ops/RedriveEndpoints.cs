@@ -115,7 +115,7 @@ public static class RedriveEndpoints
         }).RequireAuthorization();
     }
 
-    private static IResult Forbidden(RpgMetrics metrics)
+    internal static IResult Forbidden(RpgMetrics metrics)
     {
         metrics.AuthForbidden(PlayerAuth.OpsAdminRole);   // spec player-auth 5
         return Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Ops admin required",

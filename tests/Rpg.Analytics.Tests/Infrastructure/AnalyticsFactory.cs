@@ -18,11 +18,16 @@ namespace Rpg.Analytics.Tests.Infrastructure;
 /// <summary>
 /// Hosts Rpg.Analytics in-process on a database of its own and a topic prefix of its own ("Testing": only these settings
 /// apply). Tokens are <see cref="TestTokens"/>'s, as in the API tests. The refresher is off unless a test turns it on; tests
-/// refresh with <see cref="RefreshAsync"/>.
+/// refresh with <see cref="RefreshAsync"/>. Redis keys live under the topic prefix too (<c>Analytics:RedisKeyPrefix</c>), so
+/// instances that share a prefix share their leaderboards, as replicas of one deployment do.
 /// </summary>
-public sealed class AnalyticsFactory(string database, string kafka, string prefix, IReadOnlyDictionary<string, string?>? settings = null)
+public sealed class AnalyticsFactory(string database, string kafka, string prefix, IReadOnlyDictionary<string, string?>? settings = null,
+    string? redis = null)
     : WebApplicationFactory<Program>
 {
+    /// <summary>The prefix of this instance's Redis keys (3.7's <c>analytics:</c>, made unique per test).</summary>
+    public string RedisKeyPrefix => $"{prefix}analytics:";
+
     public string Database => database;
     public string Prefix => prefix;
     public string KafkaBootstrap => kafka;
@@ -35,7 +40,8 @@ public sealed class AnalyticsFactory(string database, string kafka, string prefi
     {
         var topics = prefix ?? $"a{Guid.NewGuid():N}.";
         await Topics.EnsureAsync(stack.KafkaBootstrap, topics);
-        return new AnalyticsFactory(database ?? await stack.NewDatabaseAsync(), stack.KafkaBootstrap, topics, settings);
+        return new AnalyticsFactory(database ?? await stack.NewDatabaseAsync(), stack.KafkaBootstrap, topics, settings,
+            stack.RedisConnectionString);
     }
 
     public FactProjector Projector => Services.GetRequiredService<FactProjector>();
@@ -59,6 +65,8 @@ public sealed class AnalyticsFactory(string database, string kafka, string prefi
             var values = new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Analytics"] = database,
+                ["ConnectionStrings:Redis"] = redis ?? StackFixture.Unreachable.Redis,
+                ["Analytics:RedisKeyPrefix"] = RedisKeyPrefix,
                 ["Kafka:BootstrapServers"] = kafka,
                 ["Kafka:TopicPrefix"] = prefix,
                 ["Kafka:SessionTimeoutMs"] = "6000",

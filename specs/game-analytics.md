@@ -278,7 +278,7 @@ their run-level facts would only be skipped in the outbox anyway), and in those,
 if received before `enabled_at` + margin. What goes out twice is then truly bounded: the actions received inside the
 margin that the live path also reported, and the actions received before the cutover but verified after it (the
 live path publishes them when the prefix passes them). Their ids absorb both. A legacy run (`legacy`,
-before run-verify) is sent with verified seq 0: it counts in the unverified split only and gets no verified facts.
+before run-verify: test data, never verified) is not sent at all (decided 2026-12-06, section 11).
 
 ### 3.3 Outbox and relay (Runs database)
 
@@ -812,3 +812,103 @@ DLQ copy and redrive; a down failure pauses and holds without parking; the real 
 a rebalance while a batch is held; the refresher's lock taken over after `pg_terminate_backend` (G20, F16); the lag gauge);
 `ReadApiTests` (every area through `AnalyticsClient`, `asOf`, windows, limit, 400s, 401, 403 1302, 404, flags for
 ops-admin). `AnalyticsContractTests` (goldens, area names) and `RealmFileTests` (the role) in `Rpg.Contracts.Tests`.
+
+## 11. As built: PR 3, boards and backfill (2026-12-06, `feat/game-analytics-boards`)
+
+**Code.** `src/Rpg.Contracts/Analytics/Analytics.cs`: `LeaderboardBoards` (the four names and the `all` scope, pinned by a
+test), `LeaderboardResponse`, `LeaderboardEntry` (3.6), and `BackfillStatus` / `BackfillStates` for the API's backfill
+endpoint (goldens `analytics-leaderboard.json`, `analytics-backfill.json`). `src/Rpg.Client/AnalyticsClient.cs`:
+`GetLeaderboardAsync`. `src/Rpg.Analytics`:
+- `Migrations/0003_leaderboards.sql`: the plain view `player_streaks` (3.5, G17: gaps and islands over `run_facts` by
+  `started_at`; a win is a run with a `RunVerified` Won in `verified_runs`, as the other boards read; every other run ends
+  an island; runs whose `RunStarted` has not arrived wait), the table `known_characters` (the scopes, below) and an index on
+  `verified_runs (player_id)`. `run_facts` is PR 2's, unchanged.
+- `Leaderboards.cs`: Postgres decides (`EntriesAsync`: one query per board over `verified_runs` and `player_streaks`, per
+  scope `all` and each character of the party, best first); `FactProjector` collects what a transaction touched
+  (`LeaderboardTouches`: each newly processed `RunVerified`, and the players of every newly processed `RunStarted`, `RunEnded`
+  and `RunVerified`); after the commit and before the offsets (2.1) it reads the board values and writes them to Redis:
+  `ZADD LT` for fewest-moves, deepest-floor and clears (every board is stored lower-is-better, below), a plain `ZADD` for
+  streak (3.7). The redrive does the same. `ViewRefresher` rebuilds every board after each refresh (one replica, under its
+  lock): a temporary key, then `RENAME`. A read on a missing key rebuilds that board first (F4).
+- `AnalyticsRedis.cs` (the multiplexer, background connect, as the API's), `AnalyticsRedisCheck` (readiness Degraded, never
+  Unhealthy), `GET /api/v1/analytics/leaderboards/{board}?scope=&limit=` for any signed-in player (404 unknown board, 400 an
+  unknown scope or a limit outside 1 to `Analytics:LeaderboardSize`), options `Analytics:LeaderboardSize` (100),
+  `Analytics:LeaderboardTtl` (1 day) and `Analytics:RedisKeyPrefix` (`analytics:`), the counter
+  `rpg_analytics_redis_errors_total{op}` with `op` = `write`, `rebuild` or `read`.
+`src/Rpg.Verification`: `RunFacts.BackfillRunAsync` (3.2a, below), its writers now report whether they wrote a row,
+`FactIds.BackfillActionsRow` / `BackfillVerifiedRow`. `src/Rpg.GameServerApi`: `Ops/FactBackfill.cs` (`FactBackfill`, a
+`BackgroundService` on every instance; `BackfillOptions` = section `Backfill` of 3.8 plus `Enabled` and `IdlePoll` (5 s);
+`BackfillEndpoints`: `POST [?force=true]` and `GET /api/v1/admin/analytics/backfill`, `ops-admin`), migration
+`0017_fact_backfill.sql` (one row: state, last run id, counts, paused, times). `tools/analytics_rebuild.sh` (2.5). Compose:
+`redpanda-console` (v3.15.0) under `observability` on 127.0.0.1:8088 (G21); the `analytics` service gets
+`ConnectionStrings__Redis` and waits for Redis. `tools/e2e.sh` and `tools/dev_stack.sh` give each Analytics instance its own
+`Analytics__RedisKeyPrefix` (the scenario's prefix, or `DEV_STACK_DB`), as the tests do. Roadmap: the Redis plan's
+live-counters row is gone and the leaderboards row names the four boards.
+
+**Decisions (user, 2026-12-06):**
+- **Scores and ties.** Every board is stored so that a lower score is better and read ascending: the score is the value
+  (negated on deepest-floor, clears and streak) plus `t` = unix seconds / 10^10, so a tie goes to the entry achieved in the
+  earlier second (G17 asks it of fewest-moves; every board follows it). Entries of the same value in the same second share
+  a score: Redis orders those by member (`{player}:{run}` or `{player}`), and Postgres orders by the same keys (value, whole
+  second, player id, run id), so a board reads the same whether Redis is up or down. Exact while a value stays below 10^5.
+  Clears and streak entries are dated by their run's verified time (clears: the latest win; streak: the streak's last win).
+- **The ranking comes from Redis; run ids and times from Postgres.** The `clears` and `streak` members are player ids
+  (3.7), so a read takes the page's members from the sorted set and reads their details in one query. A member Postgres no
+  longer knows is left out until the next refresh.
+- **Redis unavailable:** a board is served from Postgres alone (counted `op=read`), and writes are skipped (`op=write`;
+  the next refresh rebuilds).
+- **`limit` above `Analytics:LeaderboardSize` is a 400** (a board holds no more), never capped silently.
+- **Scopes:** `all`, or a character that was ever in a party: `known_characters`, filled by the projector from
+  `RunStarted` and `RunVerified` (whichever arrives first). Analytics has no content catalog; anything else is a 400, so a
+  made-up scope never reaches a board query or a Redis key.
+- **A TTL on every board key** (`Analytics:LeaderboardTtl`, 1 day), set on the temporary key before the `RENAME` (which
+  carries it over), so each rebuild renews it. It removes a board whose scope no longer has entries in Postgres (a rebuilt
+  or replaced analytics database), which a rebuild never rewrites. A character removed from the content keeps its board
+  while its verified runs exist.
+- **Legacy runs** (`legacy`, before run-verify: test data, never verified) are skipped whole by the backfill, so a claimed
+  win that was never replayed never reaches a consumer. `run_facts` keeps PR 2's rule (a Won run is verified: Runs ends a
+  run Won only once the replay verified it up to its end, so its `verified_seq` equals its `last_seq`). Removing legacy
+  runs and the `legacy` flag from Runs altogether is a follow-up fix PR, which also removes this skip.
+- **The backfill's own outbox row ids** (`backfill-actions:{run}:{epoch}:{firstSeq}`, `backfill-verified:{run}:{from}:{to}`):
+  a backfill row with the live naming could collide with a live row holding other actions and be skipped whole by the
+  conflict skip. The messages inside carry the live ids (3.2a allows it). The row ids are deterministic (the cutoff is
+  fixed), so a rerun over the same tables inserts nothing; it would publish again only rows deleted from the outbox
+  (retention, 7b) or rows whose boundaries moved because a later rollback voided an action before the cutoff, and those
+  messages keep their live ids, so consumers drop them as duplicates.
+- **The job:** `POST` starts it, or resumes it after a restart (running: no change); on a finished job it answers 409 with
+  the status, and `?force=true` runs it again from the first run (writing only what is missing, above). Each batch holds
+  the job row `FOR UPDATE SKIP LOCKED` and commits its facts with its progress, so instances never run the same batch and a
+  restart resumes after the last run. The job waits (Throttled, status Paused) until the cutover plus its margin has passed:
+  the margin covers old-build instances that still accept uploads without facts.
+- **Backfill times:** `occurred-at` is the backfill's time; a backfilled `ActionVerified.VerifiedAt` is too (no per-action
+  verify time is stored); `RunVerified.VerifiedAt` is the run's last verified step (`run_steps.verified_at`), else its
+  `ended_at`, so old runs keep their place on the boards. `PrefixAdvanced` carries the run's current epoch: for a run rolled
+  back after its last advance, it arrives twice under two ids (the projection keeps the highest prefix; accepted).
+- **Review fixes:** a write goes only into a board that exists (a Lua script: `EXISTS`, then `ZADD`), since after a flush or
+  an eviction it would otherwise create a board holding only the batch's entries; a missing board is rebuilt whole by the
+  next read. The board values are read after the projection commits, outside its transaction, so a failing board query is
+  logged and never fails, holds or parks a fact. An empty board has no sorted set, so a marker `{board key}:empty` (TTL one
+  refresh interval) keeps its reads off Postgres; a write into the scope or a rebuild with entries removes it.
+- **Accepted limits:** a write racing a rebuild (read from Postgres, then `RENAME`) can be lost until the next refresh; a
+  stale scope's board stays until its TTL expires.
+- **Later:** a Grafana panel for `rpg_analytics_redis_errors_total` (the counter is exported).
+- **CLAUDE.md:** this slice changes four rows of the "Current state" table (API, Analytics, tests, compose), an exception
+  to the one-row rule accepted by the user.
+
+**Tests.** `tests/Rpg.Analytics.Tests/LeaderboardTests.cs` (29): each board from the scenario stream (only verified runs;
+fewest-moves equals the live party moves and leaves the voided battle out; a run counts under each character; clears once
+after a redelivery), the writes on consume into a board that exists, a missing board not created by a write and rebuilt
+on read, a `RunVerified` alone, on every board a tie to the earlier entry and a same-second tie to the lower player id,
+each from Redis and from Postgres, ordering, F4 (Redis keys deleted: every board rebuilt identical; a wrong and a missing
+entry corrected by the next refresh), Redis down (served from Postgres, projection unaffected), the streak rules of 6.3
+(W W L W W W → 3, abandon and Rejected break, pending W W [P] W → 2, then 4 or 2, a `RunEnded` Won without its `RunVerified`
+no streak win yet but in the verified split at once, a character scope, a late loss splitting a joined streak with the
+board following on consume, and four orders of a twelve-run stream equal to the in-order result), the endpoint's access,
+limit and scope checks, and the score encoding. `tests/Rpg.GameServerApi.Tests/BackfillTests.cs` (9): ops-admin only; over
+runs the live path told (a rollback, an abandon by a new start, a Lost end) the backfill writes exactly the live messages
+and the rollback, each action with its live epoch, a `POST` on the finished job is a 409, and a forced rerun inserts
+nothing (F15); only runs and actions before the cutover; a verified run's verified facts dated by its step, nothing for a
+legacy run; the throttle by age and by count; the wait for the cutover margin; `SKIP LOCKED` between instances.
+`AnalyticsContractTests`: the two goldens and the board names. `MigrationTests` lists `fact_backfill`.
+`tools/analytics_rebuild.sh` was run against the local stack on a throwaway `DEV_STACK_DB` (database recreated, group
+reset, board keys deleted).

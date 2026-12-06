@@ -23,34 +23,38 @@ public static class RunFacts
 
     // ---- run.actions ----------------------------------------------------------------------------------------------
 
-    /// <summary>The actions one upload (or the end endpoint) newly stored, as one outbox row (G4); empty writes nothing.</summary>
-    public static Task ActionsAcceptedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
-        Guid runId, int epoch, IReadOnlyList<RunActionAccepted> actions, DateTimeOffset now, CancellationToken ct)
+    /// <summary>
+    /// The actions one upload (or the end endpoint) newly stored, as one outbox row (G4); empty writes nothing. Returns whether
+    /// a row was written. <paramref name="rowId"/>: the backfill's own row id (3.2a); the live path's by default.
+    /// </summary>
+    public static Task<bool> ActionsAcceptedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
+        Guid runId, int epoch, IReadOnlyList<RunActionAccepted> actions, DateTimeOffset now, CancellationToken ct,
+        Guid? rowId = null)
     {
         if (actions.Count == 0)
         {
-            return Task.CompletedTask;
+            return Task.FromResult(false);
         }
 
         var envelopes = actions.Select(a => new FactEnvelope<RunActionAccepted>(FactIds.Action(runId, epoch, a.Seq),
             FactTypes.RunActionAccepted, SchemaVersion, now, playerId, runId, a)).ToList();
-        return InsertRowAsync(connection, transaction, FactIds.ActionsRow(runId, epoch, actions[0].Seq), playerId,
+        return InsertRowAsync(connection, transaction, rowId ?? FactIds.ActionsRow(runId, epoch, actions[0].Seq), playerId,
             FactTypes.RunActionAccepted, JsonSerializer.Serialize(envelopes, RpgJson.Options), actions.Count, ct);
     }
 
     // ---- run.facts ------------------------------------------------------------------------------------------------
 
-    public static Task RunStartedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId, Guid runId,
+    public static Task<bool> RunStartedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId, Guid runId,
         RunStarted fact, DateTimeOffset now, CancellationToken ct) =>
         InsertOneAsync(connection, transaction, FactIds.Started(runId), FactTypes.RunStarted, playerId, runId, fact, now, ct);
 
-    public static Task PrefixAdvancedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
+    public static Task<bool> PrefixAdvancedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
         Guid runId, PrefixAdvanced fact, DateTimeOffset now, CancellationToken ct) =>
         InsertOneAsync(connection, transaction, FactIds.Prefix(runId, fact.Epoch, fact.VerifiedSeq), FactTypes.PrefixAdvanced,
             playerId, runId, fact, now, ct);
 
     /// <summary>The rollback that started <paramref name="epoch"/>, as <c>run_rollbacks</c> records it; nothing when absent.</summary>
-    public static async Task RunRolledBackAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
+    public static async Task<bool> RunRolledBackAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
         Guid runId, int epoch, DateTimeOffset now, CancellationToken ct)
     {
         RunRolledBack fact;
@@ -65,34 +69,46 @@ public static class RunFacts
             await using var reader = await select.ExecuteReaderAsync(ct);
             if (!await reader.ReadAsync(ct))
             {
-                return;
+                return false;
             }
 
             fact = new RunRolledBack(epoch, reader.GetInt32(0), reader.GetInt32(1), reader.GetString(2), reader.GetInt32(3),
                 reader.GetInt32(4), reader.GetBoolean(5), reader.GetFieldValue<DateTimeOffset>(6));
         }
 
-        await InsertOneAsync(connection, transaction, FactIds.Rollback(runId, epoch), FactTypes.RunRolledBack, playerId, runId,
-            fact, now, ct);
+        return await InsertOneAsync(connection, transaction, FactIds.Rollback(runId, epoch), FactTypes.RunRolledBack, playerId,
+            runId, fact, now, ct);
     }
 
     /// <summary>
     /// The floors an aggregator pass verified: those whose <c>verified_at</c> is the pass's own time (a verified floor is never
     /// reset, so its id, one per floor, is final). Each carries its digest.
     /// </summary>
-    public static async Task FloorsVerifiedAtAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
-        Guid runId, int epoch, DateTimeOffset verifiedAt, CancellationToken ct)
+    public static Task<int> FloorsVerifiedAtAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
+        Guid runId, int epoch, DateTimeOffset verifiedAt, CancellationToken ct) =>
+        FloorsVerifiedAsync(connection, transaction, playerId, runId, epoch, verifiedAt, verifiedAt, ct);
+
+    /// <summary>
+    /// The run's verified floors, each with its digest: those verified at <paramref name="verifiedAt"/>, or every one (null,
+    /// the backfill). Returns the rows written.
+    /// </summary>
+    private static async Task<int> FloorsVerifiedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid playerId, Guid runId, int epoch, DateTimeOffset? verifiedAt, DateTimeOffset now, CancellationToken ct)
     {
         var facts = new List<FloorVerified>();
         await using (var select = new NpgsqlCommand(
                          """
                          SELECT floor, end_seq, verified_at, digest::text FROM run_floors
-                         WHERE run_id = $1 AND verified_at = $2 AND end_seq IS NOT NULL
+                         WHERE run_id = $1 AND ($2::timestamptz IS NULL OR verified_at = $2) AND verified_at IS NOT NULL
+                           AND end_seq IS NOT NULL
                          ORDER BY floor
                          """, connection, transaction))
         {
             select.Parameters.Add(new NpgsqlParameter { Value = runId });
-            select.Parameters.Add(new NpgsqlParameter { Value = verifiedAt.ToUniversalTime() });
+            select.Parameters.Add(new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz, Value = (object?)verifiedAt?.ToUniversalTime() ?? DBNull.Value,
+            });
             await using var reader = await select.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
@@ -101,26 +117,29 @@ public static class RunFacts
             }
         }
 
+        var rows = 0;
         foreach (var fact in facts)
         {
-            await InsertOneAsync(connection, transaction, FactIds.Floor(runId, fact.Floor), FactTypes.FloorVerified, playerId,
-                runId, fact, verifiedAt, ct);
+            rows += await InsertOneAsync(connection, transaction, FactIds.Floor(runId, fact.Floor), FactTypes.FloorVerified,
+                playerId, runId, fact, now, ct) ? 1 : 0;
         }
+
+        return rows;
     }
 
     /// <summary>
     /// <c>RunEnded</c> for the run as the table holds it now. Writes nothing unless its status is terminal; the id carries the
     /// status, so a Lost run rejected later gets a second fact (G19).
     /// </summary>
-    public static async Task RunEndedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
+    public static async Task<bool> RunEndedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
         DateTimeOffset now, CancellationToken ct)
     {
         if (await ReadRunAsync(connection, transaction, runId, ct) is not { } run || !Terminal.Contains(run.Status))
         {
-            return;
+            return false;
         }
 
-        await InsertOneAsync(connection, transaction, FactIds.Ended(runId, run.Status), FactTypes.RunEnded, run.PlayerId, runId,
+        return await InsertOneAsync(connection, transaction, FactIds.Ended(runId, run.Status), FactTypes.RunEnded, run.PlayerId, runId,
             new RunEnded(Enum.Parse<RunStatus>(run.Status), run.Epoch, run.LastSeq, run.VerifiedSeq, run.CurrentFloor,
                 run.EndedAt ?? now), now, ct);
     }
@@ -140,36 +159,45 @@ public static class RunFacts
         }
 
         var actions = await ReadActionsAsync(connection, transaction, runId, fromSeq, toSeq, ct);
+        await VerifiedRowAsync(connection, transaction, playerId, runId, actions, FactIds.VerifiedRow(runId, fromSeq, toSeq), now,
+            ct);
+    }
+
+    /// <summary>Verified actions as one outbox row with the given id (G22); empty writes nothing. Returns whether it wrote.</summary>
+    private static Task<bool> VerifiedRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
+        Guid runId, IReadOnlyList<RunActionAccepted> actions, Guid rowId, DateTimeOffset now, CancellationToken ct)
+    {
         if (actions.Count == 0)
         {
-            return;
+            return Task.FromResult(false);
         }
 
         var envelopes = actions.Select(a => new FactEnvelope<ActionVerified>(FactIds.Verified(runId, a.Seq),
             FactTypes.ActionVerified, SchemaVersion, now, playerId, runId,
             new ActionVerified(a.Epoch, a.Seq, a.Floor, a.Action, a.PlayedAt, a.ReceivedAt, now))).ToList();
-        await InsertRowAsync(connection, transaction, FactIds.VerifiedRow(runId, fromSeq, toSeq), playerId, FactTypes.ActionVerified,
+        return InsertRowAsync(connection, transaction, rowId, playerId, FactTypes.ActionVerified,
             JsonSerializer.Serialize(envelopes, RpgJson.Options), envelopes.Count, ct);
     }
 
     /// <summary>
     /// The shared check (G22): writes <c>RunVerified</c> once the run is verified (G14): Won, or Lost / Abandoned with its
     /// verified seq at its last seq; never for a legacy run or a Rejected one. Call it wherever a run's status or prefix
-    /// changes; the id makes a repeated call a no-op.
+    /// changes; the id makes a repeated call a no-op. <paramref name="verifiedAt"/>: when the run became verified, if not
+    /// <paramref name="now"/> (the backfill reads it from the run's steps). Returns whether a row was written.
     /// </summary>
-    public static async Task RunVerifiedIfCompleteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
-        DateTimeOffset now, CancellationToken ct)
+    public static async Task<bool> RunVerifiedIfCompleteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid runId, DateTimeOffset now, CancellationToken ct, DateTimeOffset? verifiedAt = null)
     {
         if (await ReadRunAsync(connection, transaction, runId, ct) is not { Legacy: false } run)
         {
-            return;
+            return false;
         }
 
         var complete = run.Status == nameof(RunStatus.Won)
                        || (run.Status is nameof(RunStatus.Lost) or nameof(RunStatus.Abandoned) && run.VerifiedSeq >= run.LastSeq);
         if (!complete)
         {
-            return;
+            return false;
         }
 
         if (run.VerifiedSeq == 0)
@@ -181,7 +209,7 @@ public static class RunFacts
             genesis.Parameters.Add(new NpgsqlParameter { Value = runId });
             if (await genesis.ExecuteScalarAsync(ct) is null)
             {
-                return;
+                return false;
             }
         }
 
@@ -197,9 +225,9 @@ public static class RunFacts
             partyMoves = (long)(await moves.ExecuteScalarAsync(ct))!;
         }
 
-        await InsertOneAsync(connection, transaction, FactIds.RunVerified(runId), FactTypes.RunVerified, run.PlayerId, runId,
-            new RunVerified(Enum.Parse<RunStatus>(run.Status), run.Ruleset, run.CharacterIds, run.LastSeq, run.CurrentFloor,
-                partyMoves, run.StartedAt, now), now, ct);
+        return await InsertOneAsync(connection, transaction, FactIds.RunVerified(runId), FactTypes.RunVerified, run.PlayerId,
+            runId, new RunVerified(Enum.Parse<RunStatus>(run.Status), run.Ruleset, run.CharacterIds, run.LastSeq,
+                run.CurrentFloor, partyMoves, run.StartedAt, verifiedAt ?? now), now, ct);
     }
 
     /// <summary>
@@ -210,6 +238,92 @@ public static class RunFacts
     {
         var utc = time.ToUniversalTime();
         return utc.AddTicks(-(utc.Ticks % TimeSpan.TicksPerMicrosecond));
+    }
+
+    // ---- the backfill (G12, 3.2a) --------------------------------------------------------------------------------------
+
+    /// <summary>The actions per backfill outbox row, as an upload's at most (3.2a).</summary>
+    public const int BackfillRowActions = 50;
+
+    /// <summary>
+    /// Writes the facts of one run from before the cutover (G12, 3.2a), from its tables, with the live ids, in the order the
+    /// live path would have: <c>RunStarted</c>; the stored actions received before <paramref name="cutoff"/> in rows of up to
+    /// 50 per epoch (each action's epoch derived as the live path stamped it); each <c>RunRolledBack</c>; each verified floor;
+    /// the current <c>PrefixAdvanced</c>; <c>RunEnded</c> for an ended run; then on <c>run.verified</c> the verified actions
+    /// received before the cutoff and <c>RunVerified</c> for a verified run. A legacy run (before run-verify: test data, never
+    /// verified) is skipped whole, so its claimed win never reaches a consumer. Voided actions are not sent. Whatever the live path already wrote
+    /// is skipped by its id. One exception: <c>PrefixAdvanced</c> carries the run's current epoch (its id has the epoch), so
+    /// for a run rolled back after its last advance the live path's copy (older epoch) is not matched and it arrives twice
+    /// under two ids; analytics keeps the highest prefix, so the projection is the same. Returns the outbox rows written.
+    /// </summary>
+    public static async Task<int> BackfillRunAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
+        DateTimeOffset cutoff, DateTimeOffset now, CancellationToken ct)
+    {
+        if (await ReadRunAsync(connection, transaction, runId, ct) is not { Legacy: false } run)
+        {
+            return 0;
+        }
+
+        var rows = 0;
+        rows += Count(await RunStartedAsync(connection, transaction, run.PlayerId, runId,
+            new RunStarted(run.Ruleset, run.RunStructureId, run.CharacterIds, run.StartedAt), now, ct));
+
+        var actions = (await ReadActionsAsync(connection, transaction, runId, 1, int.MaxValue, ct))
+            .Where(a => a.ReceivedAt < cutoff).ToList();
+        foreach (var epoch in actions.GroupBy(a => a.Epoch).OrderBy(g => g.Key))
+        {
+            foreach (var chunk in epoch.Chunk(BackfillRowActions))
+            {
+                rows += Count(await ActionsAcceptedAsync(connection, transaction, run.PlayerId, runId, epoch.Key, chunk, now, ct,
+                    FactIds.BackfillActionsRow(runId, epoch.Key, chunk[0].Seq)));
+            }
+        }
+
+        var epochs = new List<int>();
+        await using (var select = new NpgsqlCommand("SELECT epoch FROM run_rollbacks WHERE run_id = $1 ORDER BY epoch",
+                         connection, transaction))
+        {
+            select.Parameters.Add(new NpgsqlParameter { Value = runId });
+            await using var reader = await select.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                epochs.Add(reader.GetInt32(0));
+            }
+        }
+
+        foreach (var epoch in epochs)
+        {
+            rows += Count(await RunRolledBackAsync(connection, transaction, run.PlayerId, runId, epoch, now, ct));
+        }
+
+        rows += await FloorsVerifiedAsync(connection, transaction, run.PlayerId, runId, run.Epoch, null, now, ct);
+        if (run.VerifiedSeq > 0)
+        {
+            rows += Count(await PrefixAdvancedAsync(connection, transaction, run.PlayerId, runId,
+                new PrefixAdvanced(run.Epoch, run.VerifiedSeq), now, ct));
+        }
+
+        rows += Count(await RunEndedAsync(connection, transaction, runId, now, ct));
+
+        foreach (var chunk in actions.Where(a => a.Seq <= run.VerifiedSeq).Chunk(BackfillRowActions))
+        {
+            rows += Count(await VerifiedRowAsync(connection, transaction, run.PlayerId, runId, chunk,
+                FactIds.BackfillVerifiedRow(runId, chunk[0].Seq, chunk[^1].Seq), now, ct));
+        }
+
+        // When the run became verified: its last verified step (the backfill runs long after; now would misdate the boards).
+        DateTimeOffset? verifiedAt;
+        await using (var steps = new NpgsqlCommand(
+                         "SELECT max(verified_at) FROM run_steps WHERE run_id = $1 AND status = 'Verified'", connection, transaction))
+        {
+            steps.Parameters.Add(new NpgsqlParameter { Value = runId });
+            verifiedAt = await steps.ExecuteScalarAsync(ct) is DateTime at ? new DateTimeOffset(at, TimeSpan.Zero) : run.EndedAt;
+        }
+
+        rows += Count(await RunVerifiedIfCompleteAsync(connection, transaction, runId, now, ct, verifiedAt));
+        return rows;
+
+        static int Count(bool written) => written ? 1 : 0;
     }
 
     // ---- reads ----------------------------------------------------------------------------------------------------
@@ -257,7 +371,8 @@ public static class RunFacts
 
     /// <summary>The run row as the facts need it.</summary>
     public sealed record RunRow(Guid PlayerId, string Status, int Epoch, int LastSeq, int VerifiedSeq, int CurrentFloor,
-        bool Legacy, string Ruleset, IReadOnlyList<string> CharacterIds, DateTimeOffset StartedAt, DateTimeOffset? EndedAt);
+        bool Legacy, string Ruleset, IReadOnlyList<string> CharacterIds, DateTimeOffset StartedAt, DateTimeOffset? EndedAt,
+        string RunStructureId);
 
     public static async Task<RunRow?> ReadRunAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
         CancellationToken ct)
@@ -265,7 +380,7 @@ public static class RunFacts
         await using var select = new NpgsqlCommand(
             """
             SELECT player_id, status, epoch, last_seq, verified_seq, current_floor, legacy, ruleset_version, character_ids,
-              started_at, ended_at
+              started_at, ended_at, run_structure_id
             FROM runs WHERE run_id = $1
             """, connection, transaction);
         select.Parameters.Add(new NpgsqlParameter { Value = runId });
@@ -273,19 +388,20 @@ public static class RunFacts
         return await reader.ReadAsync(ct)
             ? new RunRow(reader.GetGuid(0), reader.GetString(1), reader.GetInt32(2), reader.GetInt32(3), reader.GetInt32(4),
                 reader.GetInt32(5), reader.GetBoolean(6), reader.GetString(7), reader.GetFieldValue<string[]>(8),
-                reader.GetFieldValue<DateTimeOffset>(9), reader.IsDBNull(10) ? null : reader.GetFieldValue<DateTimeOffset>(10))
+                reader.GetFieldValue<DateTimeOffset>(9), reader.IsDBNull(10) ? null : reader.GetFieldValue<DateTimeOffset>(10),
+                reader.GetString(11))
             : null;
     }
 
     // ---- writes ---------------------------------------------------------------------------------------------------
 
-    private static Task InsertOneAsync<T>(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid eventId, string type,
+    private static Task<bool> InsertOneAsync<T>(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid eventId, string type,
         Guid playerId, Guid runId, T payload, DateTimeOffset now, CancellationToken ct) =>
         InsertRowAsync(connection, transaction, eventId, playerId, type,
             JsonSerializer.Serialize(new FactEnvelope<T>(eventId, type, SchemaVersion, now, playerId, runId, payload),
                 RpgJson.Options), 1, ct);
 
-    private static async Task InsertRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid rowId,
+    private static async Task<bool> InsertRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid rowId,
         Guid playerId, string type, string payloadJson, int facts, CancellationToken ct)
     {
         var inserted = await OutboxWriter.InsertAsync(connection, transaction,
@@ -299,6 +415,8 @@ public static class RunFacts
         {
             FactMetrics.RowSkipped(type);
         }
+
+        return inserted;
     }
 
     private static JsonElement Json(string json)

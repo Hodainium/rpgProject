@@ -49,6 +49,15 @@ public sealed class AnalyticsClient(HttpClient http, string? accessToken = null)
         GetAsync<LiveTilesResponse>(Query("api/v1/analytics/live", ("hours", hours?.ToString(CultureInfo.InvariantCulture)),
             ("verified", Bool(verified))), ct);
 
+    /// <summary>
+    /// GET /api/v1/analytics/leaderboards/{board} (any signed-in player, G17): <paramref name="board"/> is one of
+    /// <see cref="LeaderboardBoards.All"/>; <paramref name="scope"/> is <c>all</c> (the default) or a character id.
+    /// </summary>
+    public Task<LeaderboardResponse> GetLeaderboardAsync(string board, string? scope = null, int? limit = null,
+        CancellationToken ct = default) =>
+        GetAsync<LeaderboardResponse>(Query($"api/v1/analytics/leaderboards/{Uri.EscapeDataString(board)}", ("scope", scope),
+            ("limit", limit?.ToString(CultureInfo.InvariantCulture))), ct);
+
     /// <summary>GET /api/v1/analytics/flags (ops-admin): the review flags (G16).</summary>
     public Task<AnalyticsPage<ReviewFlagRow>> GetReviewFlagsAsync(int? limit = null, CancellationToken ct = default) =>
         GetAsync<AnalyticsPage<ReviewFlagRow>>(Query("api/v1/analytics/flags",

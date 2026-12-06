@@ -38,6 +38,28 @@ public sealed class AnalyticsKafkaCheck(AnalyticsMonitor monitor, TimeProvider c
             : HealthCheckResult.Unhealthy("the broker has not answered within a minute"));
 }
 
+/// <summary>Redis answers (G9): only the leaderboards use it, and they fall back to Postgres, so this degrades readiness.</summary>
+public sealed class AnalyticsRedisCheck(AnalyticsRedis redis) : IHealthCheck
+{
+    public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
+    {
+        if (redis.Database is not { } db)
+        {
+            return HealthCheckResult.Degraded("Redis is not connected: leaderboards are served from Postgres");
+        }
+
+        try
+        {
+            await db.PingAsync();
+            return HealthCheckResult.Healthy();
+        }
+        catch (Exception ex) when (AnalyticsRedis.IsError(ex))
+        {
+            return HealthCheckResult.Degraded($"Redis does not answer: {ex.Message}");
+        }
+    }
+}
+
 public static class AnalyticsHealth
 {
     public const string ReadyTag = "ready";

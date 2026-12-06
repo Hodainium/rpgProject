@@ -9,7 +9,7 @@ namespace Rpg.Analytics;
 /// <summary>
 /// Spec game-analytics 3.6, G13: the read API. It reads only the materialized views (and <c>review_flags</c>), so it is
 /// stateless and any replica serves it. Areas and live tiles need <c>analytics-reader</c> (or <c>ops-admin</c>); the flags and
-/// the redrive need <c>ops-admin</c>. The leaderboards are spec 7's PR 3.
+/// the redrive need <c>ops-admin</c>. The leaderboards (G17) are for any signed-in player.
 /// </summary>
 public static class AnalyticsEndpoints
 {
@@ -21,6 +21,31 @@ public static class AnalyticsEndpoints
 
     public static void MapAnalyticsEndpoints(this WebApplication app)
     {
+        // G13, G17: any signed-in player. Ranked by Redis (rebuilt from Postgres on a miss), details from Postgres.
+        app.MapGet("/api/v1/analytics/leaderboards/{board}", async (string board, string? scope, int? limit,
+            Leaderboards leaderboards, IOptions<AnalyticsOptions> options, CancellationToken ct) =>
+        {
+            if (!LeaderboardBoards.All.Contains(board))
+            {
+                return Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "Unknown board",
+                    detail: $"board is one of {string.Join(", ", LeaderboardBoards.All)}.");
+            }
+
+            var size = options.Value.LeaderboardSize;
+            if ((limit ?? Math.Min(DefaultLimit, size)) is not (>= 1 and var rows) || rows > size)
+            {
+                return BadRequest($"limit is 1-{size} (what a board holds).");
+            }
+
+            var where = scope ?? LeaderboardBoards.AllScope;
+            if (!await leaderboards.IsKnownScopeAsync(where, ct))
+            {
+                return BadRequest("scope is all or the id of a character that was ever in a party.");
+            }
+
+            return Results.Ok(await leaderboards.ReadAsync(board, where, rows, ct));
+        }).RequireAuthorization();
+
         app.MapGet("/api/v1/analytics/live", async (HttpContext context, int? hours, bool? verified, NpgsqlDataSource data,
             AnalyticsMigrations migrations, AnalyticsMetrics metrics, CancellationToken ct) =>
         {
