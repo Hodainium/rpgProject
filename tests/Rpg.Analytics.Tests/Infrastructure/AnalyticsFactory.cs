@@ -45,7 +45,7 @@ public sealed class AnalyticsFactory(string database, string kafka, string prefi
     }
 
     public FactProjector Projector => Services.GetRequiredService<FactProjector>();
-    public FactConsumer Consumer => Services.GetRequiredService<FactConsumer>();
+    public FactConsumerHost<FactProjector> Consumer => Services.GetRequiredService<FactConsumerHost<FactProjector>>();
 
     public Task<bool> RefreshAsync() => Services.GetRequiredService<ViewRefresher>().RefreshNowAsync(TestContext.Current.CancellationToken);
 
@@ -131,7 +131,7 @@ public static class Topics
     /// <summary>Produces the facts in order, keyed by player (one partition per player, as the relay does).</summary>
     public static async Task ProduceAsync(string bootstrap, string prefix, IEnumerable<StreamFact> facts)
     {
-        using var producer = new ProducerBuilder<byte[], byte[]>(VerifyKafka.Producer(Options(bootstrap, prefix), "test-relay")).Build();
+        using var producer = new ProducerBuilder<byte[], byte[]>(KafkaClients.Producer(Options(bootstrap, prefix), "test-relay")).Build();
         foreach (var fact in facts)
         {
             await ProduceAsync(producer, prefix, fact.Topic, System.Text.Encoding.UTF8.GetBytes(fact.PlayerId.ToString("D")),

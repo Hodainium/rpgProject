@@ -2,7 +2,7 @@ using System.Diagnostics;
 using Npgsql;
 using NpgsqlTypes;
 
-namespace Rpg.Verification;
+namespace Rpg.Hosting.Outbox;
 
 /// <summary>Where an outbox row goes. Only Kafka since spec kafka-jobs: the outbox carries verification jobs.</summary>
 public static class OutboxDestination
@@ -21,7 +21,8 @@ public sealed record OutboxMessage(Guid Id, string Destination, string Topic, st
 
 /// <summary>
 /// Writes outbox rows inside the caller's transaction, so a row exists exactly when the change it announces committed
-/// (spec settlement-outbox 2.1, 2.2). Nothing is ever published from request or worker code.
+/// (spec settlement-outbox 2.1, 2.2). Nothing is ever published from request or worker code. Shared since spec economy-split
+/// E14: each service writes its own outbox table (Runs: <c>outbox</c>), drained by its own <see cref="OutboxRelay"/>.
 /// <para>
 /// Order: the relay publishes a key's rows in <c>seq</c> order and never leases a row while an earlier row of its key is
 /// unpublished. But <c>seq</c> is drawn at insert and the relay sees only committed rows, so two transactions writing one
@@ -35,15 +36,17 @@ public static class OutboxWriter
 {
     /// <param name="skipIfExists">Spec game-analytics 3.3: a row whose id is already stored is skipped (<c>ON CONFLICT (id) DO
     /// NOTHING</c>). Facts have deterministic ids (G5), so the same fact written twice is one row.</param>
+    /// <param name="table">The service's outbox table (Runs: <see cref="OutboxOptions.DefaultTable"/>); its advisory locks are
+    /// named after it (<see cref="OutboxStore"/>).</param>
     /// <returns>True when the row was inserted.</returns>
     public static async Task<bool> InsertAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, OutboxMessage message,
-        CancellationToken ct, bool skipIfExists = false)
+        CancellationToken ct, bool skipIfExists = false, string table = OutboxOptions.DefaultTable)
     {
         await using var command = new NpgsqlCommand(
-            """
+            $"""
             WITH key_lock AS (
-              SELECT pg_advisory_xact_lock_shared(hashtextextended('outbox:' || $2::text || ':' || $4::text, 0)))
-            INSERT INTO outbox (id, destination, topic, key, type, payload, traceparent)
+              SELECT pg_advisory_xact_lock_shared(hashtextextended('{SqlName.Checked(table)}:' || $2::text || ':' || $4::text, 0)))
+            INSERT INTO {SqlName.Quoted(table)} (id, destination, topic, key, type, payload, traceparent)
             SELECT $1, $2, $3, $4, $5, $6, $7 FROM key_lock
             """ + (skipIfExists ? " ON CONFLICT (id) DO NOTHING" : ""), connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = message.Id });

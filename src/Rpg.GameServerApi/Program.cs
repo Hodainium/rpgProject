@@ -45,8 +45,9 @@ builder.Services.AddSingleton(sp => NpgsqlDataSource.Create(
 builder.Services.AddSingleton<RedisConnection>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RedisConnection>());
 // Spec kafka-jobs: the verification jobs' broker (Kafka API; Redpanda locally).
-builder.Services.AddOptions<Rpg.Verification.KafkaOptions>().BindConfiguration(Rpg.Verification.KafkaOptions.Section);
+builder.Services.AddOptions<KafkaOptions>().BindConfiguration(KafkaOptions.Section);
 builder.Services.AddSingleton<KafkaConnection>();
+builder.Services.AddSingleton<IOutboxKafka>(sp => sp.GetRequiredService<KafkaConnection>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<KafkaConnection>());
 
 // Runs (spec server-authority Part A). Migrations run in the background and again before the first query.
@@ -74,8 +75,13 @@ builder.Services.AddSingleton<BattleSessionCache>();
 // verify jobs to Kafka (spec kafka-jobs; its only job since spec drop-kafka); the wallet read model.
 builder.Services.AddSingleton<BattleVerifyMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<BattleVerifyMonitor>());
+// Spec economy-split E14: the relay, store and sink are shared (Rpg.Hosting); the table is migrated by Runs' runner and the
+// routing (the run fact topics, the step jobs) is Runs' own.
 builder.Services.AddOptions<OutboxOptions>().BindConfiguration(OutboxOptions.Section);
-builder.Services.AddSingleton<OutboxStore>();
+builder.Services.AddSingleton<IOutboxMetrics>(sp => sp.GetRequiredService<RpgMetrics>());
+builder.Services.AddSingleton(sp => new OutboxStore(sp.GetRequiredService<NpgsqlDataSource>(),
+    sp.GetRequiredService<MigrationRunner>()));
+builder.Services.AddSingleton(RunsOutbox.Routing);
 builder.Services.AddSingleton<IOutboxSink, KafkaOutboxSink>();
 builder.Services.AddSingleton<OutboxRelay>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OutboxRelay>());
@@ -135,7 +141,7 @@ builder.Services.AddOpenTelemetry()
         .AddHttpClientInstrumentation()
         .AddMeter("System.Runtime")
         .AddMeter(RpgMetrics.MeterName)
-        .AddMeter(Rpg.Verification.FactMetrics.MeterName)   // spec game-analytics 5.1
+        .AddMeter(FactMetrics.MeterName)   // spec game-analytics 5.1
         .AddPrometheusExporter())
     .WithTracing(tracing =>
     {

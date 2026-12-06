@@ -1,12 +1,13 @@
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Rpg.Analytics;
+using Rpg.Contracts.Facts;
 using Rpg.Contracts.Serialization;
 using Rpg.Hosting.Migrations;
-using Rpg.Verification;
 
 // Spec game-analytics G1: the Analytics service on :5200. Its own database (ConnectionStrings:Analytics, analytics-postgres),
 // the fact topics from Kafka, tokens from the same Keycloak realm. It never connects to the Runs database, and nothing in Runs
@@ -39,10 +40,31 @@ builder.Services.AddSingleton<AnalyticsRedis>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AnalyticsRedis>());
 builder.Services.AddSingleton<Leaderboards>();
 builder.Services.AddSingleton<FactProjector>();
-builder.Services.AddSingleton<FactParking>();
-builder.Services.AddSingleton<FactRedrive>();
-builder.Services.AddSingleton<FactConsumer>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<FactConsumer>());
+// Spec economy-split E14: the consumer loop, parking and redrive are shared (Rpg.Hosting); the projector is analytics' handler.
+builder.Services.AddFactConsumer(sp =>
+{
+    var options = sp.GetRequiredService<IOptions<AnalyticsOptions>>().Value;
+    return new FactConsumerSettings<FactProjector>
+    {
+        Name = "analytics",
+        ConsumerGroup = options.ConsumerGroup,
+        Topics = [FactTopics.RunActions, FactTopics.RunFacts, FactTopics.RunVerified],
+        ClientId = "rpg-analytics",
+        DataSource = sp.GetRequiredService<NpgsqlDataSource>(),
+        Migrations = sp.GetRequiredService<AnalyticsMigrations>(),
+        Metrics = sp.GetRequiredService<AnalyticsMetrics>(),
+        DeadLetterTopic = FactTopics.AnalyticsDeadLetter,
+        DeadLetterClientId = "rpg-analytics-dlq",
+        Source = AnalyticsMetrics.Source,
+        SpanName = "analytics.project",
+        Enabled = options.ConsumerEnabled,
+        MaxBatch = options.MaxBatch,
+        BatchWait = options.BatchWait,
+        MaxAttempts = options.MaxAttempts,
+        DownBackoffStart = options.DownBackoffStart,
+        DownBackoffMax = options.DownBackoffMax,
+    };
+});
 builder.Services.AddSingleton<ViewRefresher>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ViewRefresher>());
 builder.Services.AddSingleton<AnalyticsMonitor>();

@@ -7,7 +7,7 @@ namespace Rpg.Analytics;
 /// Spec game-analytics 5.1: the analytics instruments (meter <c>Rpg.Analytics</c>). Labels are topic, fact type, result, mode
 /// and view: small fixed sets. Never a player, run, item, character, move or encounter id.
 /// </summary>
-public sealed class AnalyticsMetrics : IAuthMetrics
+public sealed class AnalyticsMetrics : IAuthMetrics, IFactConsumerMetrics
 {
     public const string MeterName = "Rpg.Analytics";
 
@@ -80,6 +80,8 @@ public sealed class AnalyticsMetrics : IAuthMetrics
         // The type header comes from the message: only the known types are labels (a fixed set), anything else is "unknown".
         new KeyValuePair<string, object?>("type", Rpg.Contracts.Facts.FactTypes.All.Contains(type) ? type : "unknown"),
         new KeyValuePair<string, object?>("result", result));
+
+    void IFactConsumerMetrics.Event(string topic, string type, string result) => Event(topic, type, result);
 
     /// <param name="mode">batch | single.</param>
     public void Process(string mode, TimeSpan elapsed) =>

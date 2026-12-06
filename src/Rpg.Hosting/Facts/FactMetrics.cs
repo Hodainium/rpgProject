@@ -1,10 +1,10 @@
 using System.Diagnostics.Metrics;
 
-namespace Rpg.Verification;
+namespace Rpg.Hosting.Facts;
 
 /// <summary>
-/// The fact instruments of spec game-analytics 5.1, shared by the API and the worker (both write facts; the API's relay
-/// publishes them). Hosts export them with <c>AddMeter(FactMetrics.MeterName)</c>. Labels are the fact type only, a fixed set.
+/// The fact instruments of spec game-analytics 5.1, shared by every service that writes or publishes facts (in Rpg.Hosting
+/// since spec economy-split E14: the outbox's Kafka sink counts what it publishes). Hosts export them with <c>AddMeter(FactMetrics.MeterName)</c>. Labels are the fact type only, a fixed set.
 /// The written and skipped counters count inserts inside the caller's transaction: one that later rolls back still counted
 /// (rare: a failed commit), so they are an upper bound; the outbox table is the exact count.
 /// </summary>

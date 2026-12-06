@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Options;
 using Rpg.GameServerApi.Observability;
 using Rpg.GameServerApi.Presence;
-using Rpg.Verification;
 
 namespace Rpg.GameServerApi.Outbox;
 

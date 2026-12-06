@@ -40,7 +40,7 @@ public sealed class RetryRelay(WorkerKafka kafka, WorkerMetrics metrics, ILogger
     private void Loop(CancellationToken stoppingToken)
     {
         var tierOf = VerifyTopics.RetryTiers.ToDictionary(t => kafka.Topic(t.Topic), t => t.Topic[(t.Topic.LastIndexOf('.') + 1)..]);
-        var config = VerifyKafka.Consumer(kafka.Options, VerifyTopics.RetryGroup, instanceId: null, "rpg-verifier-retry");
+        var config = KafkaClients.Consumer(kafka.Options, VerifyTopics.RetryGroup, instanceId: null, "rpg-verifier-retry");
         using var consumer = new ConsumerBuilder<string, byte[]>(config)
             .SetPartitionsAssignedHandler((_, partitions) =>
             {

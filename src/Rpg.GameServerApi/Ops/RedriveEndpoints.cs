@@ -38,7 +38,7 @@ public static class RedriveEndpoints
                 return Forbidden(metrics);
             }
 
-            if (request?.Destination is { } destination && destination is not Rpg.Verification.OutboxDestination.Kafka)
+            if (request?.Destination is { } destination && destination is not OutboxDestination.Kafka)
             {
                 return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Unknown destination",
                     detail: "destination is kafka or absent.");

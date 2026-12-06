@@ -7,7 +7,7 @@ using Rpg.Contracts.Serialization;
 namespace Rpg.Analytics;
 
 /// <summary>The analytics database answers (F7: readiness reports it down while the consumer holds and retries).</summary>
-public sealed class AnalyticsPostgresCheck(NpgsqlDataSource dataSource, FactConsumer consumer) : IHealthCheck
+public sealed class AnalyticsPostgresCheck(NpgsqlDataSource dataSource, FactConsumerHost<FactProjector> consumer) : IHealthCheck
 {
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
     {

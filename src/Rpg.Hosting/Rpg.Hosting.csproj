@@ -1,12 +1,21 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Spec game-analytics (PR 2, user 2026-12-05): what every ASP.NET Core service of the system shares about hosting:
-       the embedded-SQL migration runner and Keycloak bearer-token validation. No game logic, no service's own data. -->
+       the embedded-SQL migration runner and Keycloak bearer-token validation. Spec economy-split E14 (PR 1): also the Kafka
+       client settings, the transactional outbox (writer, store, relay, Kafka sink) and the fact consumer loop
+       (FactConsumerHost: batching, failure classes, pause on down, parking, redrive), each configured per service.
+       No game logic, no service's own data. -->
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The fact header names (FactTopics). Wire shapes only. -->
+    <ProjectReference Include="..\Rpg.Contracts\Rpg.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Npgsql" />
+    <PackageReference Include="Confluent.Kafka" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
   </ItemGroup>
 </Project>

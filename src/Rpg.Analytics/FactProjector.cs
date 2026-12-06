@@ -7,22 +7,14 @@ using Rpg.Contracts.Serialization;
 
 namespace Rpg.Analytics;
 
-/// <summary>What became of one consumed message (the <c>result</c> label of <c>rpg_analytics_events_total</c>).</summary>
-public static class FactResults
-{
-    public const string Processed = "processed";
-    public const string Duplicate = "duplicate";
-    public const string Parked = "parked";
-    public const string Ignored = "ignored";
-    public const string Unused = "unused";
-}
-
 /// <summary>
 /// Spec game-analytics 3.4, G6: stores each fact as it is, idempotent by event id (<c>processed_events</c>) and by natural key.
 /// Order-insensitive within a run: every write fills only its own columns, <c>verified_seq</c> only grows (I1, I2), and the
 /// end columns follow the status precedence (G19). Whether an action is live or verified is derived by the views (0002).
+/// The handler of analytics' <see cref="FactConsumerHost{THandler}"/> (spec economy-split E14).
 /// </summary>
 public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigrations migrations, Leaderboards leaderboards)
+    : IFactHandler
 {
     /// <summary>
     /// Tests only: called before each message is projected, inside its transaction; an exception it throws fails the
@@ -34,6 +26,18 @@ public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigratio
     /// Projects a batch in one transaction (G8). Returns each message's result, in order. Throws as a whole. After the commit
     /// the boards the batch touched are written to Redis, best effort (G17; spec 2.1: before the offsets are committed).
     /// </summary>
+    Task<IReadOnlyList<string>> IFactHandler.HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct) =>
+        ProjectBatchAsync(batch, ct);
+
+    /// <summary>The redrive (G8): one message in the caller's transaction; its boards are written after the commit (G17).</summary>
+    async Task<FactHandled> IFactHandler.HandleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        FactMessage message, CancellationToken ct)
+    {
+        var touches = new LeaderboardTouches();
+        var result = await ProjectAsync(connection, transaction, message, ct, touches);
+        return new FactHandled(result, (c, token) => leaderboards.WriteTouchesAsync(c, touches, token));
+    }
+
     public async Task<IReadOnlyList<string>> ProjectBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);

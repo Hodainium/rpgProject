@@ -17,8 +17,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Spec game-analytics PR 2: token validation and the migration runner moved to the shared Rpg.Hosting. -->
+    <!-- Spec game-analytics PR 2: token validation and the migration runner moved to the shared Rpg.Hosting. Spec economy-split
+         E14: the Kafka settings, the outbox and the fact metrics too. -->
     <Using Include="Rpg.Hosting.Auth" />
+    <Using Include="Rpg.Hosting.Facts" />
+    <Using Include="Rpg.Hosting.Kafka" />
+    <Using Include="Rpg.Hosting.Outbox" />
   </ItemGroup>
 
   <ItemGroup>

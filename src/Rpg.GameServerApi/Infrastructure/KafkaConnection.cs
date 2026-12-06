@@ -11,7 +11,7 @@ namespace Rpg.GameServerApi.Infrastructure;
 /// readiness: Kafka unreachable for longer than <see cref="StaleAfter"/> reads Unhealthy.
 /// </summary>
 public sealed class KafkaConnection(IOptions<KafkaOptions> options, ILogger<KafkaConnection> logger,
-    KafkaProducerHook? producerHook = null) : BackgroundService
+    KafkaProducerHook? producerHook = null) : BackgroundService, IOutboxKafka
 {
     private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(2);
     // Longer than a check interval plus GetMetadata's own 5 s limit, so a slow answer from a working broker never flaps readiness.
@@ -19,7 +19,7 @@ public sealed class KafkaConnection(IOptions<KafkaOptions> options, ILogger<Kafk
 
     private readonly Lazy<IProducer<string, byte[]>> _producer = new(() =>
     {
-        var producer = new ProducerBuilder<string, byte[]>(VerifyKafka.Producer(options.Value, "rpg-game-server-api"))
+        var producer = new ProducerBuilder<string, byte[]>(KafkaClients.Producer(options.Value, "rpg-game-server-api"))
             .SetLogHandler((_, message) => logger.LogDebug("librdkafka {Facility}: {Message}", message.Facility, message.Message))
             .SetErrorHandler((_, error) => logger.LogDebug("Kafka producer: {Reason}", error.Reason))
             .Build();
@@ -27,7 +27,7 @@ public sealed class KafkaConnection(IOptions<KafkaOptions> options, ILogger<Kafk
     });
 
     private readonly Lazy<IAdminClient> _admin = new(() =>
-        new AdminClientBuilder(VerifyKafka.Admin(options.Value))
+        new AdminClientBuilder(KafkaClients.Admin(options.Value))
             .SetLogHandler((_, message) => logger.LogDebug("librdkafka {Facility}: {Message}", message.Facility, message.Message))
             .SetErrorHandler((_, error) => logger.LogDebug("Kafka admin: {Reason}", error.Reason))
             .Build());

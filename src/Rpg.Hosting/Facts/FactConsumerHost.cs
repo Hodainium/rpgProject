@@ -1,32 +1,167 @@
 using System.Diagnostics;
 using Confluent.Kafka;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using Rpg.Contracts.Facts;
-using Rpg.Verification;
+using Rpg.Hosting.Kafka;
+using Rpg.Hosting.Migrations;
 
-namespace Rpg.Analytics;
+namespace Rpg.Hosting.Facts;
 
 /// <summary>
-/// Spec game-analytics G8: the one consumer of group <c>rpg-analytics</c> on the three fact topics, from the earliest offset.
-/// One thread owns the consumer and projects a batch between polls, so a rebalance (delivered inside a poll) never interrupts
-/// a projection transaction.
+/// What a service does with consumed facts (spec economy-split E14): the one piece of a fact consumer that is its own.
+/// Results are <see cref="FactResults"/> values (or the service's own small fixed set: they become a metric label).
+/// </summary>
+public interface IFactHandler
+{
+    /// <summary>
+    /// Handles a batch in one transaction of the service's database and returns each message's result, in order. Throws as a
+    /// whole: the host then retries the batch message by message (G8).
+    /// </summary>
+    Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct);
+
+    /// <summary>
+    /// Handles one message inside the caller's transaction (the redrive). <see cref="FactHandled.AfterCommit"/>, when set, runs
+    /// once the caller has committed (best-effort side effects, such as analytics' leaderboards in Redis).
+    /// </summary>
+    Task<FactHandled> HandleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, FactMessage message,
+        CancellationToken ct);
+}
+
+/// <param name="Result">What became of the message (a <see cref="FactResults"/> value).</param>
+/// <param name="AfterCommit">Runs after the caller's commit, on the same connection; null = nothing.</param>
+public sealed record FactHandled(string Result, Func<NpgsqlConnection, CancellationToken, Task>? AfterCommit = null);
+
+/// <summary>
+/// A consumer's instruments. Each service keeps its own metric names (Analytics: <c>rpg_analytics_*</c>), so moving the loop
+/// changed no dashboard. Labels are topic, fact type, result and mode: small fixed sets.
+/// </summary>
+public interface IFactConsumerMetrics
+{
+    /// <param name="topic">The unprefixed topic name.</param>
+    void Event(string topic, string type, string result);
+
+    /// <param name="mode">batch | single.</param>
+    void Process(string mode, TimeSpan elapsed);
+
+    void BatchSize(int messages);
+
+    void EndToEnd(string topic, TimeSpan delay);
+
+    void CommitFailure();
+
+    void DlqFailure();
+
+    /// <summary>
+    /// The rows in the parked table. The host does not count them when it parks: the service's own monitor polls its table
+    /// (analytics: <c>AnalyticsMonitor</c>); the redrive sets it after each run.
+    /// </summary>
+    void SetParked(long rows);
+}
+
+/// <summary>
+/// One fact consumer's configuration (spec economy-split E14), built by the service from its own options. Generic so that
+/// several consumers can live in one process, each with its own settings, parking and redrive.
+/// </summary>
+public sealed class FactConsumerSettings<THandler> where THandler : IFactHandler
+{
+    /// <summary>A short name for logs ("analytics": "the analytics database is down").</summary>
+    public required string Name { get; init; }
+
+    /// <summary>The consumer group, unprefixed (<c>Kafka:TopicPrefix</c> is put before it).</summary>
+    public required string ConsumerGroup { get; init; }
+
+    /// <summary>The topics, unprefixed.</summary>
+    public required IReadOnlyList<string> Topics { get; init; }
+
+    /// <summary>The Kafka client id of the consumer.</summary>
+    public required string ClientId { get; init; }
+
+    /// <summary>The service's database: parking and the redrive write it.</summary>
+    public required NpgsqlDataSource DataSource { get; init; }
+
+    /// <summary>The service's migrations, run before parking or a redrive touches the database.</summary>
+    public required EmbeddedMigrationRunner Migrations { get; init; }
+
+    public required IFactConsumerMetrics Metrics { get; init; }
+
+    /// <summary>The table parked messages go to (the shape of analytics' <c>parked_events</c>, migration 0001).</summary>
+    public string ParkedTable { get; init; } = "parked_events";
+
+    /// <summary>The topic a parked message's copy goes to (unprefixed).</summary>
+    public required string DeadLetterTopic { get; init; }
+
+    /// <summary>The Kafka client id of the dead-letter producer.</summary>
+    public required string DeadLetterClientId { get; init; }
+
+    /// <summary>The consumer span's source and name (spec game-analytics 5.2: one trace from the change to its consumer).</summary>
+    public required ActivitySource Source { get; init; }
+
+    public required string SpanName { get; init; }
+
+    /// <summary>Off: no fact is consumed (tests that drive the handler themselves, or read lag).</summary>
+    public bool Enabled { get; init; } = true;
+
+    /// <summary>The most messages one poll batch gathers (G8).</summary>
+    public int MaxBatch { get; init; } = 500;
+
+    /// <summary>How long a poll batch keeps gathering after its first message (G8).</summary>
+    public TimeSpan BatchWait { get; init; } = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>Attempts before a message that fails for a non-deterministic content reason is parked (G8).</summary>
+    public int MaxAttempts { get; init; } = 3;
+
+    /// <summary>The backoff of a down failure starts here and doubles (G8).</summary>
+    public TimeSpan DownBackoffStart { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>The backoff of a down failure never exceeds this (G8).</summary>
+    public TimeSpan DownBackoffMax { get; init; } = TimeSpan.FromSeconds(30);
+}
+
+/// <summary>Registration of a fact consumer (spec economy-split E14).</summary>
+public static class FactConsumerServices
+{
+    /// <summary>
+    /// Registers the consumer of <typeparamref name="THandler"/> (a singleton the service registers itself): its settings,
+    /// <see cref="FactParking{THandler}"/>, <see cref="FactRedrive{THandler}"/> and the hosted <see cref="FactConsumerHost{THandler}"/>.
+    /// </summary>
+    public static IServiceCollection AddFactConsumer<THandler>(this IServiceCollection services,
+        Func<IServiceProvider, FactConsumerSettings<THandler>> settings) where THandler : class, IFactHandler
+    {
+        services.AddSingleton(settings);
+        services.AddSingleton<FactParking<THandler>>();
+        services.AddSingleton<FactRedrive<THandler>>();
+        services.AddSingleton<FactConsumerHost<THandler>>();
+        services.AddHostedService(sp => sp.GetRequiredService<FactConsumerHost<THandler>>());
+        return services;
+    }
+}
+
+/// <summary>
+/// Spec game-analytics G8 (shared since spec economy-split E14): one consumer of a group on a service's fact topics, from the
+/// earliest offset. One thread owns the consumer and handles a batch between polls, so a rebalance (delivered inside a poll)
+/// never interrupts a handler transaction.
 /// <list type="bullet">
-/// <item>A poll batch (up to <c>MaxBatch</c> messages, or what arrived within <c>BatchWait</c> of the first) is projected in
+/// <item>A poll batch (up to <c>MaxBatch</c> messages, or what arrived within <c>BatchWait</c> of the first) is handled in
 /// one transaction; then the offsets of every partition in it that is still assigned are committed (manual, as K6).</item>
 /// <item>A batch failing for any reason but <b>down</b> is retried message by message, each in its own transaction: a poison
 /// message parks (at once, or after <c>MaxAttempts</c>), the rest commit.</item>
-/// <item><b>Down</b> (Postgres unreachable, G8's list): every assigned partition is paused, the unfinished messages are held
-/// in memory and retried whole after a backoff (1 s doubling to 30 s); the loop keeps polling (heartbeats, rebalances), and
-/// resumes every partition once the retry commits. Nothing is parked or skipped.</item>
+/// <item><b>Down</b> (the database unreachable, G8's list): every assigned partition is paused, the unfinished messages are
+/// held in memory and retried whole after a backoff (1 s doubling to 30 s); the loop keeps polling (heartbeats, rebalances),
+/// and resumes every partition once the retry commits. Nothing is parked or skipped.</item>
 /// <item>Revoked or lost partitions: their messages leave the batch being gathered or held, and no offset is committed for
-/// them; the next owner reads from the last committed offset, and <c>processed_events</c> drops what was projected twice.</item>
+/// them; the next owner reads from the last committed offset, and the handler's processed-event table drops what was handled
+/// twice.</item>
 /// </list>
 /// </summary>
-public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<AnalyticsOptions> options, FactProjector projector,
-    FactParking parking, AnalyticsMetrics metrics, TimeProvider clock, ILogger<FactConsumer> logger) : BackgroundService
+public sealed class FactConsumerHost<THandler>(IOptions<KafkaOptions> kafkaOptions, FactConsumerSettings<THandler> settings,
+    THandler handler, FactParking<THandler> parking, TimeProvider clock, ILogger<FactConsumerHost<THandler>> logger)
+    : BackgroundService where THandler : IFactHandler
 {
-    private static readonly string[] TopicNames = [FactTopics.RunActions, FactTopics.RunFacts, FactTopics.RunVerified];
-
+    private readonly IFactConsumerMetrics _metrics = settings.Metrics;
     private readonly object _gate = new();
     private readonly HashSet<TopicPartition> _assigned = [];
     private readonly Dictionary<string, string> _nameOf = new(StringComparer.Ordinal);
@@ -53,9 +188,9 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!options.Value.ConsumerEnabled)
+        if (!settings.Enabled)
         {
-            logger.LogInformation("The fact consumer is off (Analytics:ConsumerEnabled)");
+            logger.LogInformation("The {Name} fact consumer is off", settings.Name);
             return Task.CompletedTask;
         }
 
@@ -67,13 +202,13 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
     private async Task Run(CancellationToken ct)
     {
         var kafka = kafkaOptions.Value;
-        foreach (var name in TopicNames)
+        foreach (var name in settings.Topics)
         {
             _nameOf[kafka.Topic(name)] = name;
         }
 
-        _backoff = options.Value.DownBackoffStart;
-        var config = VerifyKafka.Consumer(kafka, options.Value.ConsumerGroup, instanceId: null, clientId: "rpg-analytics");
+        _backoff = settings.DownBackoffStart;
+        var config = KafkaClients.Consumer(kafka, settings.ConsumerGroup, instanceId: null, clientId: settings.ClientId);
         using var consumer = new ConsumerBuilder<byte[]?, byte[]?>(config)
             .SetLogHandler((_, message) => logger.LogDebug("librdkafka {Facility}: {Message}", message.Facility, message.Message))
             .SetErrorHandler((_, error) => logger.LogDebug("Kafka consumer: {Reason}", error.Reason))
@@ -81,9 +216,9 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
             .SetPartitionsRevokedHandler((_, partitions) => OnRemoved(partitions.Select(p => p.TopicPartition), "revoked"))
             .SetPartitionsLostHandler((_, partitions) => OnRemoved(partitions.Select(p => p.TopicPartition), "lost"))
             .Build();
-        consumer.Subscribe(TopicNames.Select(kafka.Topic));
-        logger.LogInformation("Consuming {Topics} as group {Group}", string.Join(", ", TopicNames.Select(kafka.Topic)),
-            kafka.Group(options.Value.ConsumerGroup));
+        consumer.Subscribe(settings.Topics.Select(kafka.Topic));
+        logger.LogInformation("Consuming {Topics} as group {Group}", string.Join(", ", settings.Topics.Select(kafka.Topic)),
+            kafka.Group(settings.ConsumerGroup));
         try
         {
             while (!ct.IsCancellationRequested)
@@ -94,7 +229,7 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
                 }
                 catch (ConsumeException ex) when (!ex.Error.IsFatal)
                 {
-                    // A topic not created yet (the API creates them), a broker restart: librdkafka recovers by itself.
+                    // A topic not created yet (Runs creates them), a broker restart: librdkafka recovers by itself.
                     logger.LogDebug("Consume: {Reason}", ex.Error.Reason);
                     await Task.Delay(TimeSpan.FromMilliseconds(500), clock, ct);
                 }
@@ -102,7 +237,7 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {
-            // Stopping (a projection cut short by the stop token rolls back; its messages are re-read by the next owner).
+            // Stopping (a handler transaction cut short by the stop token rolls back; its messages are re-read by the next owner).
         }
         finally
         {
@@ -135,8 +270,8 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
                     }
 
                     _paused = false;
-                    _backoff = options.Value.DownBackoffStart;
-                    logger.LogInformation("The analytics database is back: resumed every partition");
+                    _backoff = settings.DownBackoffStart;
+                    logger.LogInformation("The {Name} database is back: resumed every partition", settings.Name);
                 }
             }
 
@@ -154,8 +289,8 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
             _gathering = [FactMessage.From(first, NameOf(first.Topic))];
         }
 
-        var deadline = clock.GetUtcNow() + options.Value.BatchWait;
-        while (_gathering.Count < options.Value.MaxBatch)
+        var deadline = clock.GetUtcNow() + settings.BatchWait;
+        while (_gathering.Count < settings.MaxBatch)
         {
             var left = deadline - clock.GetUtcNow();
             if (left <= TimeSpan.Zero)
@@ -188,7 +323,7 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
         await ProcessAsync(consumer, batch, ct);
     }
 
-    /// <summary>Projects a batch (G8): whole first, then one by one; a down failure holds what is unfinished.</summary>
+    /// <summary>Handles a batch (G8): whole first, then one by one; a down failure holds what is unfinished.</summary>
     private async Task ProcessAsync(IConsumer<byte[]?, byte[]?> consumer, List<FactMessage> batch, CancellationToken ct)
     {
         if (batch.Count == 0)
@@ -196,13 +331,13 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
             return;
         }
 
-        metrics.BatchSize(batch.Count);
+        _metrics.BatchSize(batch.Count);
         var started = Stopwatch.GetTimestamp();
         try
         {
             using var span = StartSpan(batch);
-            var results = await projector.ProjectBatchAsync(batch, ct);
-            metrics.Process("batch", Stopwatch.GetElapsedTime(started));
+            var results = await handler.HandleBatchAsync(batch, ct);
+            _metrics.Process("batch", Stopwatch.GetElapsedTime(started));
             Done(batch, results);
             Commit(consumer, batch);
             return;
@@ -236,8 +371,8 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
                 try
                 {
                     using var span = StartSpan([message]);
-                    var results = await projector.ProjectBatchAsync([message], ct);
-                    metrics.Process("single", Stopwatch.GetElapsedTime(started));
+                    var results = await handler.HandleBatchAsync([message], ct);
+                    _metrics.Process("single", Stopwatch.GetElapsedTime(started));
                     Done([message], results);
                     break;
                 }
@@ -251,7 +386,7 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
                         return;
                     }
 
-                    if (kind == FailureClass.PoisonAfterAttempts && attempts < options.Value.MaxAttempts)
+                    if (kind == FailureClass.PoisonAfterAttempts && attempts < settings.MaxAttempts)
                     {
                         await Task.Delay(TimeSpan.FromMilliseconds(100 * attempts), clock, ct);
                         continue;
@@ -260,7 +395,7 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
                     try
                     {
                         await parking.ParkAsync(message, $"{ex.GetType().Name}: {ex.Message}", attempts, ct);
-                        metrics.Event(message.Name, message.Type ?? "unknown", FactResults.Parked);
+                        _metrics.Event(message.Name, message.Type ?? "unknown", FactResults.Parked);
                     }
                     catch (Exception parkFailure) when (!ct.IsCancellationRequested)
                     {
@@ -293,16 +428,27 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
         }
     }
 
+    /// <summary>
+    /// Counts what the committed batch did. A handler that returned the wrong number of results is a bug in it, logged as
+    /// such; it never throws here, after the commit, which would make the host handle the batch again.
+    /// </summary>
     private void Done(IReadOnlyList<FactMessage> batch, IReadOnlyList<string> results)
     {
+        if (results.Count != batch.Count)
+        {
+            logger.LogError("The {Name} handler returned {Results} results for {Count} messages", settings.Name, results.Count,
+                batch.Count);
+        }
+
         var now = clock.GetUtcNow();
         for (var i = 0; i < batch.Count; i++)
         {
             var message = batch[i];
-            metrics.Event(message.Name, message.Type ?? "unknown", results[i]);
-            if (results[i] == FactResults.Processed && message.OccurredAt is { } occurred)
+            var result = i < results.Count ? results[i] : "unknown";
+            _metrics.Event(message.Name, message.Type ?? "unknown", result);
+            if (result == FactResults.Processed && message.OccurredAt is { } occurred)
             {
-                metrics.EndToEnd(message.Name, now - occurred);
+                _metrics.EndToEnd(message.Name, now - occurred);
             }
         }
     }
@@ -318,9 +464,9 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
 
         _paused = true;
         _retryAt = clock.GetUtcNow() + _backoff;
-        logger.LogWarning("The analytics database is down ({Message}): paused every partition, holding {Count} message(s), retry in {Backoff}",
-            cause.Message, _held.Count, _backoff);
-        _backoff = TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, options.Value.DownBackoffMax.Ticks));
+        logger.LogWarning("The {Name} database is down ({Message}): paused every partition, holding {Count} message(s), retry in {Backoff}",
+            settings.Name, cause.Message, _held.Count, _backoff);
+        _backoff = TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, settings.DownBackoffMax.Ticks));
     }
 
     /// <summary>
@@ -366,8 +512,8 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
         }
         catch (KafkaException ex)
         {
-            // A lost partition: its new owner projects those messages again, and processed_events drops them (G8).
-            metrics.CommitFailure();
+            // A lost partition: its new owner handles those messages again, and the processed-event table drops them (G8).
+            _metrics.CommitFailure();
             logger.LogWarning("The offset commit failed ({Reason}): the next owner re-reads those messages", ex.Error.Reason);
         }
     }
@@ -399,13 +545,13 @@ public sealed class FactConsumer(IOptions<KafkaOptions> kafkaOptions, IOptions<A
     private string NameOf(string topic) => _nameOf.GetValueOrDefault(topic, topic);
 
     /// <summary>
-    /// The consumer span <c>analytics.project</c>, a child of the change's trace when the (first) message carries a
-    /// <c>traceparent</c> (spec 5.2: upload, relay, projection in one trace).
+    /// The consumer span (analytics: <c>analytics.project</c>), a child of the change's trace when the (first) message carries
+    /// a <c>traceparent</c> (spec game-analytics 5.2: upload, relay, consumer in one trace).
     /// </summary>
-    private static Activity? StartSpan(IReadOnlyList<FactMessage> batch)
+    private Activity? StartSpan(IReadOnlyList<FactMessage> batch)
     {
         ActivityContext.TryParse(batch[0].Header(FactTopics.TraceParentHeader), null, out var parent);
-        var span = AnalyticsMetrics.Source.StartActivity("analytics.project", ActivityKind.Consumer, parent);
+        var span = settings.Source.StartActivity(settings.SpanName, ActivityKind.Consumer, parent);
         span?.SetTag("messaging.system", "kafka");
         span?.SetTag("messaging.batch.message_count", batch.Count);
         return span;

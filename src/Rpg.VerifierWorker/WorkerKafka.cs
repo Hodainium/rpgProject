@@ -14,7 +14,7 @@ public sealed class WorkerKafka(IOptions<KafkaOptions> options, ILogger<WorkerKa
     private static readonly TimeSpan Retry = TimeSpan.FromSeconds(2);
 
     private readonly Lazy<IProducer<string, byte[]>> _producer = new(() =>
-        new ProducerBuilder<string, byte[]>(VerifyKafka.Producer(options.Value, "rpg-verifier-worker"))
+        new ProducerBuilder<string, byte[]>(KafkaClients.Producer(options.Value, "rpg-verifier-worker"))
             .SetLogHandler((_, message) => logger.LogDebug("librdkafka {Facility}: {Message}", message.Facility, message.Message))
             .SetErrorHandler((_, error) => logger.LogDebug("Kafka producer: {Reason}", error.Reason))
             .Build());
@@ -38,7 +38,7 @@ public sealed class WorkerKafka(IOptions<KafkaOptions> options, ILogger<WorkerKa
             {
                 try
                 {
-                    using var admin = new AdminClientBuilder(VerifyKafka.Admin(options.Value))
+                    using var admin = new AdminClientBuilder(KafkaClients.Admin(options.Value))
                         .SetLogHandler((_, _) => { })
                         .Build();
                     await Task.Run(() => VerifyKafka.EnsureTopicsAsync(admin, options.Value, logger, ct), ct);

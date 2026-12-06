@@ -24,6 +24,9 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="Rpg.Hosting.Auth" />
+    <Using Include="Rpg.Hosting.Facts" />
+    <Using Include="Rpg.Hosting.Kafka" />
+    <Using Include="Rpg.Hosting.Outbox" />
   </ItemGroup>
 
 </Project>

@@ -1,7 +1,7 @@
 using Npgsql;
-using Rpg.GameServerApi.Migrations;
+using Rpg.Hosting.Migrations;
 
-namespace Rpg.GameServerApi.Outbox;
+namespace Rpg.Hosting.Outbox;
 
 /// <summary>A leased outbox row. <paramref name="Attempts"/> already counts this lease. <paramref name="LeaseToken"/> is the
 /// lease call's token: every follow-up write checks it, so a relay that lost the lease changes nothing.</summary>
@@ -17,23 +17,30 @@ public sealed record OutboxStats(string Destination, long Pending, double Oldest
 /// with no lock held. A row is leased only when no earlier unpublished row has the same destination and key, so one
 /// player's events stay in order across retries. Two more things make that hold. A key's rows are leased only while no
 /// transaction that wrote one is still open: the writer holds a shared advisory lock on the key until it commits
-/// (<see cref="Rpg.Verification.OutboxWriter"/>) and the lease takes the exclusive one with a try, so an earlier row
+/// (<see cref="OutboxWriter"/>) and the lease takes the exclusive one with a try, so an earlier row
 /// that commits after a later one is never skipped. And the lease is fenced by a token (migration 0009), so a relay
 /// whose lease ran out mid-batch can no longer publish or update the row (<see cref="RenewAsync"/> before each publish).
+/// Shared since spec economy-split E14: the table is the service's own (<paramref name="table"/>, the shape of Runs'
+/// <c>outbox</c>), migrated by its own runner. The advisory locks are named after the table, so two outboxes in one database
+/// never wait for each other (Runs' are <c>outbox:…</c>, as before).
 /// </summary>
-public sealed class OutboxStore(NpgsqlDataSource dataSource, MigrationRunner migrations)
+public sealed class OutboxStore(NpgsqlDataSource dataSource, EmbeddedMigrationRunner migrations,
+    string table = OutboxOptions.DefaultTable)
 {
+    private readonly string _table = SqlName.Quoted(table);
+    private readonly string _lockPrefix = SqlName.Checked(table) + ":";
+
     public async Task<IReadOnlyList<OutboxRow>> LeaseAsync(int limit, TimeSpan lease, DateTimeOffset now, CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var command = dataSource.CreateCommand(
-            """
+            $"""
             WITH candidates AS MATERIALIZED (
-              SELECT c.id, c.destination, c.key FROM outbox c
+              SELECT c.id, c.destination, c.key FROM {_table} c
               WHERE c.published_at IS NULL AND c.dead_lettered_at IS NULL
                 AND (c.leased_until IS NULL OR c.leased_until < $2)
                 AND NOT EXISTS (
-                  SELECT 1 FROM outbox e
+                  SELECT 1 FROM {_table} e
                   WHERE e.destination = c.destination AND e.key = c.key AND e.seq < c.seq
                     AND e.published_at IS NULL AND e.dead_lettered_at IS NULL)
               ORDER BY c.seq
@@ -44,8 +51,8 @@ public sealed class OutboxStore(NpgsqlDataSource dataSource, MigrationRunner mig
             -- over the materialized candidates only (at most $3 locks), never over the backlog.
             free AS MATERIALIZED (
               SELECT id FROM candidates
-              WHERE pg_try_advisory_xact_lock(hashtextextended('outbox:' || destination || ':' || key, 0)))
-            UPDATE outbox SET leased_until = $1, attempts = attempts + 1, lease_token = $4
+              WHERE pg_try_advisory_xact_lock(hashtextextended('{_lockPrefix}' || destination || ':' || key, 0)))
+            UPDATE {_table} SET leased_until = $1, attempts = attempts + 1, lease_token = $4
             WHERE id IN (SELECT id FROM free)
             RETURNING id, seq, destination, topic, key, type, payload::text, traceparent, attempts
             """);
@@ -72,31 +79,31 @@ public sealed class OutboxStore(NpgsqlDataSource dataSource, MigrationRunner mig
     /// lease ran out, so publishing it now could put it after a later row of its key. Skip it.
     /// </summary>
     public async Task<bool> RenewAsync(OutboxRow row, DateTimeOffset until, CancellationToken ct) => await ExecuteAsync(
-        """
-        UPDATE outbox SET leased_until = $3
+        $"""
+        UPDATE {_table} SET leased_until = $3
         WHERE id = $1 AND lease_token = $2 AND published_at IS NULL AND dead_lettered_at IS NULL
         """, ct, row.Id, row.LeaseToken, until.ToUniversalTime()) == 1;
 
     public Task<int> MarkPublishedAsync(OutboxRow row, DateTimeOffset now, CancellationToken ct) => ExecuteAsync(
-        "UPDATE outbox SET published_at = $3, leased_until = NULL WHERE id = $1 AND lease_token = $2 AND published_at IS NULL",
+        $"UPDATE {_table} SET published_at = $3, leased_until = NULL WHERE id = $1 AND lease_token = $2 AND published_at IS NULL",
         ct, row.Id, row.LeaseToken, now.ToUniversalTime());
 
     /// <summary>The row stays unpublished and invisible until <paramref name="retryAt"/>: the backoff.</summary>
     public Task<int> ScheduleRetryAsync(OutboxRow row, DateTimeOffset retryAt, CancellationToken ct) => ExecuteAsync(
-        "UPDATE outbox SET leased_until = $3 WHERE id = $1 AND lease_token = $2 AND published_at IS NULL", ct, row.Id,
+        $"UPDATE {_table} SET leased_until = $3 WHERE id = $1 AND lease_token = $2 AND published_at IS NULL", ct, row.Id,
         row.LeaseToken, retryAt.ToUniversalTime());
 
     /// <summary>Gives a lease back unused (the attempt is not counted): the rest of a batch after a transient failure. Rows
     /// another relay has leased since (a different token) are left alone.</summary>
     public Task<int> ReleaseAsync(IReadOnlyCollection<OutboxRow> rows, CancellationToken ct) => ExecuteAsync(
-        """
-        UPDATE outbox SET leased_until = NULL, attempts = attempts - 1
+        $"""
+        UPDATE {_table} SET leased_until = NULL, attempts = attempts - 1
         WHERE id = ANY($1) AND lease_token = $2 AND published_at IS NULL
         """, ct, rows.Select(r => r.Id).ToArray(), rows.First().LeaseToken);
 
     public Task<int> DeadLetterAsync(OutboxRow row, string reason, DateTimeOffset now, CancellationToken ct) => ExecuteAsync(
-        """
-        UPDATE outbox SET dead_lettered_at = $3, dead_letter_reason = $4, leased_until = NULL
+        $"""
+        UPDATE {_table} SET dead_lettered_at = $3, dead_letter_reason = $4, leased_until = NULL
         WHERE id = $1 AND lease_token = $2 AND published_at IS NULL
         """, ct, row.Id, row.LeaseToken, now.ToUniversalTime(), reason);
 
@@ -104,12 +111,12 @@ public sealed class OutboxStore(NpgsqlDataSource dataSource, MigrationRunner mig
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var command = dataSource.CreateCommand(
-            """
+            $"""
             SELECT destination,
                    count(*) FILTER (WHERE published_at IS NULL AND dead_lettered_at IS NULL),
                    min(created_at) FILTER (WHERE published_at IS NULL AND dead_lettered_at IS NULL),
                    count(*) FILTER (WHERE published_at IS NULL AND dead_lettered_at IS NOT NULL)
-            FROM outbox GROUP BY destination
+            FROM {_table} GROUP BY destination
             """);
         var stats = new List<OutboxStats>();
         await using var reader = await command.ExecuteReaderAsync(ct);
