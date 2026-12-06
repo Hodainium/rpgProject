@@ -1,0 +1,7 @@
+select count(*) = 1 from runs where status = 'Won' and epoch = 0 and verified_seq = last_seq
+select count(*) = 1 from verified_runs where status = 'Won'
+select (select count(*) from actions) = (select last_seq from runs)
+select count(*) = 0 from parked_events
+select coalesce(sum(runs), 0) = 1 from agg_runs where verified and status = 'Won'
+select coalesce(sum(runs), 0) = 1 from agg_parties where verified and party_key = 'fixture.character.titan'
+select coalesce(sum(uses), 0) > 0 from agg_moves where verified

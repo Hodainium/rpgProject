@@ -719,3 +719,96 @@ Kafka range (87-93 %). Pickup and verdict times match 5.4. So the fact rows cost
 load, and F11's separate fact loop is not needed now (the shared breaker stays open for a broker failure, review round 2).
 
 **Not yet:** the digest test of 6.1 (G15) goes with PR 2, which reads the digest.
+
+## 10. As built: PR 2, the Analytics service (2026-12-05, `feat/game-analytics-service`)
+
+**Code.** `src/Rpg.Contracts/Analytics/Analytics.cs` (areas, `AnalyticsPage<TRow>`, the eight row records, live tiles,
+redrive; goldens `golden/analytics-*.json`). `src/Rpg.Hosting` (new shared library, user 2026-12-05): `EmbeddedMigrationRunner`
+and `StartupMigration<T>` (moved from the API, which keeps a thin `MigrationRunner` subclass with its lock key) and
+`PlayerAuth` (moved; `IAuthMetrics` so each service counts its own rejections; `AnalyticsReaderRole`, `IsAnalyticsReader()`
+= analytics-reader or ops-admin). The API's `MapAuthEndpoints` moved to `Auth/AuthEndpoints.cs`. `src/Rpg.Analytics` (web
+SDK, :5200):
+- `Migrations/0001_projections.sql` (3.4 plus `status_rank()` for G19), `0002_views.sql` (derived views `live_actions`,
+  `action_facts`, `run_facts`; materialized `agg_characters`, `agg_parties`, `agg_moves`, `agg_items`, `agg_events`,
+  `agg_runs`, `agg_encounters`, `agg_live_hourly`, each with a unique index, by UTC day and verified split; `view_refreshes`;
+  the function `review_flags(fast_gap_ms)`).
+- `FactConsumer` (G8: group `rpg-analytics`, earliest, manual commit, cooperative-sticky; one transaction per poll batch,
+  then message by message on failure; poison at once for unreadable JSON and unsupported content, after
+  `Analytics:MaxAttempts` (3) for class 22/23 and unknown errors; down (08, 40, 53, 57P, transient Npgsql, timeout, socket,
+  a cancellation not from stopping) pauses every partition and holds the batch with a backoff of 1-30 s; revoked or lost
+  partitions leave the batch uncommitted). `FactFailure.Classify` is the table.
+- `FactProjector` (idempotent per `processed_events`, natural keys with `ON CONFLICT DO NOTHING`, `verified_seq` by
+  `GREATEST`, end columns by G19 precedence; moves resolve the actor slot to the party's unit; the floor digest read
+  leniently). `FactParking` (row, then a best-effort copy on `analytics.dlq` with `x-reason`). `FactRedrive`
+  (`FOR UPDATE SKIP LOCKED`, a savepoint per event).
+- `ViewRefresher` (G20: a session advisory lock on a dedicated unpooled connection, `REFRESH ... CONCURRENTLY`; a replica
+  without the lock skips). `AnalyticsMonitor` (lag per topic by ListOffsets and `Committed()` on a never-subscribed consumer,
+  the parked count, refresh age). `AnalyticsMetrics` (meter `Rpg.Analytics`; 5.1, plus `rpg_analytics_dlq_failures`).
+  `AnalyticsEndpoints`, `AnalyticsHealth` (ready is Degraded while the consumer is paused, unhealthy when the database or the
+  broker is unreachable), `Program`.
+`src/Rpg.Client/AnalyticsClient.cs` (typed client of 3.6). Infra: `analytics-postgres` (127.0.0.1:5433, volume
+`analyticsdata`) and `analytics` (:5200, `infra/analytics/Dockerfile`) under the compose profile `analytics`,
+`ANALYTICS_POSTGRES_PASSWORD` in `.env.example` (optional at interpolation so the default stack starts without it), the
+Prometheus job `rpg-analytics`, the alert group `analytics` (AnalyticsLagGrowing, AnalyticsParkedEvents,
+AnalyticsRefreshStale), `infra/grafana/provisioning/dashboards/analytics_pipeline.json` (where the other dashboards are
+provisioned), the realm role `analytics-reader` in `rpg` and `rpg-test` (and `TestAccounts.ManagedRoles`),
+`tools/dev_stack.sh` (`--no-analytics`; runs it on the host on :5200 when the password is set; `logs analytics`).
+
+**Decided at implement time (raised for review):**
+- `review_flags` is a SQL function, not a view: it takes `Analytics:FastGapMs` (150).
+- `agg_runs` has no median run length and `agg_encounters` no elite appearances: the 3.6 rows carry no field for them.
+- `/live` takes `verified` too (default true), like the areas.
+- A take or buy is credited to the source of the latest earlier offer of the same item in the run (else Shop for a buy,
+  Other for a take): actions carry no placement column. A choice at a rest stop counts as `unknown`.
+- `run_facts` counts a Lost or Abandoned run as verified only when `last_seq > 0`, so F21 agrees with PR 1's empty-abandon rule.
+- A `RunEnded` with status Active or Verifying is unsupported content (poison).
+- Review rounds: SQLSTATE class 28 (authentication) and `3D000` (no database) count as down too; a park that fails for any
+  reason holds the partition (logged as an error), so no exception leaves the loop; the DLQ copy is produced without waiting
+  (a delivery report counts a failure); the message-by-message fallback pauses the partitions and polls between messages
+  (it stays inside `max.poll.interval.ms`); the refresh-age gauge counts from the start while never refreshed, so the
+  stale alert fires; a missing topic's lag reads 0; the `type` label is limited to the known fact types. Deadlocks (class
+  40) stay down, as G8 lists them.
+- The unit tests build their fact stream in code (`Infrastructure/FactStream.cs`, `Scenario.cs`); the golden stream is a real
+  capture (below). Leaderboards and `player_streaks` stay in PR 3.
+- The e2e checks read the analytics database's views and tables (`.analytics-sql`) rather than the HTTP read API, whose
+  every route `ReadApiTests` covers against the same views: a bash harness has no analytics-reader token.
+
+**Godot step (2026-12-05, after the user's OK).**
+- `client-godot/tests/game/test_floor_digest.gd` (G15, 6.1): `floor_digest()` keeps `chapter` and per room a numeric `cell`,
+  `kind`, `encounter` and `event`; it writes `client-godot/tests/fixtures/golden/game/floor_digest.json`, which
+  `AnalyticsContractTests.TheGodotFloorDigest_HasTheKeysAnalyticsReads` reads the way `FactProjector.Floor` does.
+- `tools/e2e.sh`: `#! analytics`, `.analytics-sql`, `facts.jsonl`, the control actions `analytics-stop` / `analytics-start`
+  (spec `dev-tools` E2).
+- Scenario `analytics` (6.4): one player; the titan's run with a tampered battle (rolled back, rebuilt, Won, its boss paid)
+  while Analytics is stopped (F6: the run verifies and pays, the facts wait), Analytics started again, a medic alone who dies
+  on floor 0 (Lost), a knight's run abandoned at once. Its `.analytics-sql` checks the three runs, the rollback, the
+  verified split, floors and rooms, the aggregates, nothing parked and F21. `outbox_kafka_down` runs Analytics too (the
+  Kafka-down variant): the run lands in the views once the broker is back.
+- **The golden stream** `tests/fixtures/analytics/stream-1.jsonl` is that scenario's `facts.jsonl` (80 facts: 30 accepted
+  actions of which 3 were voided by the rollback, 27 verified, 3 `RunVerified`), and `stream-1.expected.json` its views
+  (written with `RPG_WRITE_GOLDENS=1` and reviewed: 3 verified runs Won / Lost / Abandoned, 8 titan and 4 medic moves equal to
+  the `partyMoves` of their `RunVerified`, 7 live battles). `GoldenStreamTests`: the expected views, three shuffled orders
+  (F8), and F21 on the real stream.
+- **Found by the scenario, fixed on the Runs side in PRs of their own, merged before this one (user, 2026-12-05):** a real
+  Lost run never became a verified run. The client sends a death's `end` with its actions and no snapshot, so no step
+  covered it and `verified_seq` stopped short of `last_seq`; PR 1's worker tests had modelled a Lost end covered by a step.
+  #113 covered such an end when the replayed state at the checkpoint before it was Lost, which left event and field deaths
+  unverified. The follow-up fix replaced that: every queued `end` closes a final step from the last checkpoint, and the
+  step that reaches a Lost run's end covers it only when the verifier's replay ended the run Lost (spec `run-verify` 2.6),
+  so battle, event and field deaths are verified alike and the verified split has no death bias. The upload counts
+  `rpg_genesis_claims_total` only when seq 1 arrived (`AppendResult.AnchorStored`).
+- **The abandoned flag (G16) is not dodged by that fix (user, 2026-12-05):** the flag counts by status, and a player could
+  already send `end` Lost at a checkpoint before it; now such an end is rejected. The flag stays as it is.
+- `tools/lost_runs_report.sh [days]` counts Lost runs by verification state (verified, still verifying, an unverified tail by
+  the action before the end). Lost runs started after the fix show no unverified tail; older dev runs stay unverified.
+- **PR 1 left 14 e2e scenarios failing:** fixed in #113. Their check that the outbox holds only step
+  jobs now allows the fact topics, and `outbox_kafka_down` counts step jobs only.
+
+**Tests** (`tests/Rpg.Analytics.Tests`, 33): `GoldenStreamTests` (3, above); `ProjectionTests` (expected aggregates in both splits, F21 agreement, five
+shuffles of the stream, all 720 orders of a short run, G19 both ways, duplicates in and across batches, live tiles after a
+redelivery and a rebuild, review-flag order, unknown and unused types, poison, the classification table);
+`ConsumerTests` (a group starting late reads everything and a redelivery and a rebuild are identical; poison parks with the
+DLQ copy and redrive; a down failure pauses and holds without parking; the real database paused (F7) with readiness 503;
+a rebalance while a batch is held; the refresher's lock taken over after `pg_terminate_backend` (G20, F16); the lag gauge);
+`ReadApiTests` (every area through `AnalyticsClient`, `asOf`, windows, limit, 400s, 401, 403 1302, 404, flags for
+ops-admin). `AnalyticsContractTests` (goldens, area names) and `RealmFileTests` (the role) in `Rpg.Contracts.Tests`.

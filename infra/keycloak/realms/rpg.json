@@ -115,6 +115,10 @@
       {
         "name": "ops-admin",
         "description": "Re-driving dead-lettered outbox rows and verification steps"
+      },
+      {
+        "name": "analytics-reader",
+        "description": "Reading the analytics aggregates and live tiles (spec game-analytics G13)"
       }
     ]
   },

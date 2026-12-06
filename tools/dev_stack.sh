@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # The whole local backend for playing the game in server mode, started and stopped in one command:
 #   docker infra (Postgres, Redis, Redpanda: the Kafka API)  +  Rpg.GameServerApi on :5000  +  the verifier worker on :5100
+#   +  Rpg.Analytics on :5200 with its own Postgres (analytics-postgres on :5433; spec game-analytics)
 #
-#   tools/dev_stack.sh start [--no-worker] [--observability] [--no-build]
+#   tools/dev_stack.sh start [--no-worker] [--no-analytics] [--observability] [--no-build]
 #   tools/dev_stack.sh stop  [--keep-infra]
 #   tools/dev_stack.sh restart [same options as start]
 #   tools/dev_stack.sh status
-#   tools/dev_stack.sh logs [api|worker]        (the last lines, then follows; Ctrl+C leaves the stack running)
+#   tools/dev_stack.sh logs [api|worker|analytics]   (the last lines, then follows; Ctrl+C leaves the stack running)
 #
 # start: brings the docker infra up and waits until it is healthy, builds the server and the worker (unless
 # --no-build), starts both hidden in the background (they outlive this terminal), and waits until they answer. The server
@@ -33,6 +34,8 @@ worker_name=${WORKER_NAME:-worker}
 worker_url="http://127.0.0.1:${WORKER_PORT:-5100}"
 server_dir="$root/src/Rpg.GameServerApi/bin/Debug/net10.0"
 worker_dir="$root/src/Rpg.VerifierWorker/bin/Debug/net10.0"
+analytics_url="http://127.0.0.1:5200"
+analytics_dir="$root/src/Rpg.Analytics/bin/Debug/net10.0"
 
 win() { cygpath -m "$1" 2> /dev/null || echo "$1"; }  # Windows form of a path (env values are not converted by Git Bash)
 say() { echo "dev_stack: $*"; }
@@ -106,6 +109,22 @@ infra_up() {
 		done
 		[[ $status == healthy ]] || die "$service is not healthy (status: ${status:-unknown}): docker compose logs $service"
 	done
+	if (( want_analytics )); then
+		# Spec game-analytics G2: the Analytics service's own Postgres (profile analytics); its password is in infra/.env.
+		if [[ -z ${ANALYTICS_POSTGRES_PASSWORD:-} ]]; then
+			say "ANALYTICS_POSTGRES_PASSWORD is not in infra/.env (see .env.example): analytics is skipped"
+			want_analytics=0
+		else
+			"${compose[@]}" --profile analytics up -d analytics-postgres >> "$state/docker.log" 2>&1 || die "analytics-postgres did not start, see $state/docker.log"
+			for tries in $(seq 1 60); do
+				status=$(docker inspect -f '{{.State.Health.Status}}' rpg-analytics-postgres-1 2> /dev/null | tr -d '
+')
+				[[ $status == healthy ]] && break
+				sleep 1
+			done
+			[[ $status == healthy ]] || die "analytics-postgres is not healthy (status: ${status:-unknown})"
+		fi
+	fi
 	if (( observability )); then
 		"${compose[@]}" --profile observability up -d prometheus grafana >> "$state/docker.log" 2>&1 || say "prometheus/grafana did not start, see $state/docker.log"
 	fi
@@ -116,6 +135,9 @@ build() {
 	"$root/tools/watch.sh" --name dev-build-api --timeout 600 --log "$state/build-api.log" -- \
 		dotnet build "$root/src/Rpg.GameServerApi/Rpg.GameServerApi.csproj" -v q \
 		|| die "the server build failed, see $state/build-api.log"
+	(( want_analytics )) && { "$root/tools/watch.sh" --name dev-build-analytics --timeout 600 --log "$state/build-analytics.log" -- \
+		dotnet build "$root/src/Rpg.Analytics/Rpg.Analytics.csproj" -v q \
+		|| die "the analytics build failed, see $state/build-analytics.log"; }
 	(( want_worker )) && { "$root/tools/watch.sh" --name dev-build-worker --timeout 600 --log "$state/build-worker.log" -- \
 		dotnet build "$root/src/Rpg.VerifierWorker/Rpg.VerifierWorker.csproj" -v q \
 		|| die "the worker build failed, see $state/build-worker.log"; }
@@ -163,12 +185,46 @@ start_worker() {
 	say "the worker is up: $worker_url"
 }
 
+start_analytics() {
+	local db=${DEV_STACK_DB:-default}
+	# DEV_STACK_DB gets its own analytics database too (rpg_analytics_<name>), as it gets its own Runs database and topic
+	# prefix: a load test's runs never mix into the default dashboard.
+	local analytics_db=rpg_analytics${DEV_STACK_DB:+_$DEV_STACK_DB}
+	if alive "$state/analytics.pid" && healthy "$analytics_url/health/live"; then
+		if [[ $(cat "$state/analytics.db" 2> /dev/null) == "$db" ]]; then say "analytics is already running"; return 0; fi
+		say "analytics reads another topic prefix: restarting it on $db"
+	fi
+	[[ -f $analytics_dir/Rpg.Analytics.dll ]] || { say "Rpg.Analytics is not built (start without --no-build to build it): analytics is skipped"; return 0; }
+	stop_one analytics
+	healthy "$analytics_url/health/live" && die "something else already answers on $analytics_url (the compose analytics container?): stop it first"
+	if [[ -n ${DEV_STACK_DB:-} ]]; then
+		local found
+		found=$("${compose[@]}" exec -T analytics-postgres psql -U analytics -d rpg_analytics -tAc \
+			"SELECT 1 FROM pg_database WHERE datname = '$analytics_db'" < /dev/null 2> /dev/null | tr -d '\r ')
+		[[ $found == 1 ]] || "${compose[@]}" exec -T analytics-postgres psql -U analytics -d rpg_analytics \
+			-c "CREATE DATABASE $analytics_db" < /dev/null > /dev/null || die "could not create the database $analytics_db"
+	fi
+	: > "$state/analytics.log"
+	# Its own database (analytics-postgres); the same broker and Keycloak realm as the server; DEV_STACK_DB's topic prefix.
+	(
+		export ASPNETCORE_ENVIRONMENT=Development "Urls=$analytics_url" \
+			"ConnectionStrings__Analytics=Host=127.0.0.1;Port=5433;Database=$analytics_db;Username=analytics;Password=$ANALYTICS_POSTGRES_PASSWORD" \
+			${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."}
+		spawn analytics "$analytics_dir" dotnet Rpg.Analytics.dll
+	)
+	echo "$db" > "$state/analytics.db"
+	say "starting analytics on $analytics_db"
+	wait_for "analytics" "$analytics_url/health/ready" 90 || { tail -5 "$state/analytics.err.log" 2> /dev/null; return 1; }
+	say "analytics is up: $analytics_url"
+}
+
 do_start() {
 	infra_up
 	ensure_db
 	(( no_build )) || build
 	start_api || exit 1
 	(( want_worker )) && { start_worker || exit 1; }
+	(( want_analytics )) && { start_analytics || exit 1; }
 	echo
 	say "everything is up. Play in server mode (the game's Settings url is $api_url)."
 	say "status: tools/dev_stack.sh status   logs: tools/dev_stack.sh logs   stop: tools/dev_stack.sh stop"
@@ -177,11 +233,12 @@ do_start() {
 do_stop() {
 	stop_one worker2   # profile C2's second worker, if one ran
 	stop_one worker
+	stop_one analytics
 	stop_one api
 	if (( keep_infra )); then
 		say "the docker infra keeps running (--keep-infra)"
 	elif docker info > /dev/null 2>&1; then
-		"${compose[@]}" stop > "$state/docker.log" 2>&1 && say "stopped the docker infra (data kept)" || say "docker compose stop failed, see $state/docker.log"
+		"${compose[@]}" --profile analytics --profile observability stop > "$state/docker.log" 2>&1 && say "stopped the docker infra (data kept)" || say "docker compose stop failed, see $state/docker.log"
 	fi
 	say "stopped"
 }
@@ -200,8 +257,14 @@ do_status() {
 	else
 		echo "worker   $worker_url  DOWN"
 	fi
+	if alive "$state/analytics.pid"; then
+		healthy "$analytics_url/health/ready" && line="up, ready" || line="running, not ready"
+		echo "analytics $analytics_url  pid $(tr -d '\r\n' < "$state/analytics.pid")  $line"
+	else
+		echo "analytics $analytics_url  DOWN"
+	fi
 	if docker info > /dev/null 2>&1; then
-		for service in postgres redis redpanda keycloak-postgres keycloak; do
+		for service in postgres redis redpanda keycloak-postgres keycloak analytics-postgres; do
 			echo "docker   $service  $(docker inspect -f '{{.State.Status}} / {{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '\r' || echo missing)"
 		done
 	else
@@ -212,21 +275,22 @@ do_status() {
 
 do_logs() {
 	local which=${1:-api}
-	[[ -f $state/$which.log ]] || die "no log for '$which' (api or worker)"
+	[[ -f $state/$which.log ]] || die "no log for '$which' (api, worker or analytics)"
 	tail -n 40 -f "$state/$which.log"
 }
 
 # --- Main ------------------------------------------------------------------------------------------------------------
 command=${1:-}
 shift || true
-want_worker=1 no_build=0 keep_infra=0 observability=0
+want_worker=1 want_analytics=1 no_build=0 keep_infra=0 observability=0
 for arg in "$@"; do
 	case $arg in
 		--no-worker) want_worker=0 ;;
+		--no-analytics) want_analytics=0 ;;
 		--no-build) no_build=1 ;;
 		--keep-infra) keep_infra=1 ;;
 		--observability) observability=1 ;;
-		api | worker) log_which=$arg ;;
+		api | worker | analytics) log_which=$arg ;;
 		*) die "unknown option $arg" ;;
 	esac
 done

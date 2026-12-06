@@ -1,12 +1,12 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
-using Rpg.Contracts.Auth;
-using Rpg.GameServerApi.Observability;
 
-namespace Rpg.GameServerApi.Auth;
+namespace Rpg.Hosting.Auth;
 
 /// <summary>
 /// Configuration section <c>Auth</c> (spec player-auth 3.3): the Keycloak realm whose tokens the API accepts. Tokens are
@@ -63,6 +63,15 @@ public sealed class AuthOptions
     }
 }
 
+/// <summary>
+/// Where a service counts the requests its bearer validation refused (spec player-auth 5, <c>rpg.auth_rejected</c> by reason).
+/// Each service registers its own metrics class as this.
+/// </summary>
+public interface IAuthMetrics
+{
+    void AuthRejected(string reason);
+}
+
 /// <summary>A resolved caller: the Keycloak user id (<c>sub</c>) and username (<c>preferred_username</c>).</summary>
 public sealed record Player(Guid Id, string Name);
 
@@ -73,8 +82,13 @@ public static class PlayerAuth
     public const string EconomyAdminRole = "economy-admin";
     /// <summary>Operations (review fix 2026-11-09): re-driving dead-lettered outbox rows and verification steps.</summary>
     public const string OpsAdminRole = "ops-admin";
+    /// <summary>Spec game-analytics G13: reads the analytics aggregates and live tiles (ops-admin may too).</summary>
+    public const string AnalyticsReaderRole = "analytics-reader";
 
-    /// <summary>JWT bearer validation against the realm (spec player-auth A9), with the 401 reasons counted (5).</summary>
+    /// <summary>
+    /// JWT bearer validation against the realm (spec player-auth A9), with the 401 reasons counted (5) through the
+    /// <see cref="IAuthMetrics"/> the service registers.
+    /// </summary>
     public static void AddPlayerAuth(this IServiceCollection services)
     {
         services.AddOptions<AuthOptions>().BindConfiguration(AuthOptions.Section)
@@ -83,7 +97,7 @@ public static class PlayerAuth
             .ValidateOnStart();
         services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
         services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
-            .Configure<IOptions<AuthOptions>, RpgMetrics>((jwt, auth, metrics) =>
+            .Configure<IOptions<AuthOptions>, IAuthMetrics>((jwt, auth, metrics) =>
             {
                 var options = auth.Value;
                 jwt.Authority = options.Issuer;
@@ -156,14 +170,6 @@ public static class PlayerAuth
         _ => "other",
     };
 
-    /// <summary>GET /api/v1/auth/config (anonymous, spec player-auth A10).</summary>
-    public static void MapAuthEndpoints(this WebApplication app) =>
-        app.MapGet("/api/v1/auth/config", (IOptions<AuthOptions> options) =>
-        {
-            var auth = options.Value;
-            return new AuthConfigResponse(auth.Issuer, auth.ClientId, AuthOptions.Scopes);
-        });
-
     /// <summary>The caller of an endpoint that requires authorization (so the token was validated, its sub a uuid).</summary>
     public static Player Player(this ClaimsPrincipal user) =>
         new(Guid.Parse(user.FindFirstValue(JwtRegisteredClaimNames.Sub)!), user.FindFirstValue(UsernameClaim) ?? "");
@@ -173,6 +179,10 @@ public static class PlayerAuth
 
     /// <summary>True when the token carries the ops-admin realm role.</summary>
     public static bool IsOpsAdmin(this ClaimsPrincipal user) => user.HasRealmRole(OpsAdminRole);
+
+    /// <summary>Spec game-analytics G13: the analytics-reader realm role, or ops-admin (which may read too).</summary>
+    public static bool IsAnalyticsReader(this ClaimsPrincipal user) =>
+        user.HasRealmRole(AnalyticsReaderRole) || user.HasRealmRole(OpsAdminRole);
 
     private static bool HasRealmRole(this ClaimsPrincipal user, string role) =>
         user.FindAll(RoleClaim).Any(c => c.Value == role);

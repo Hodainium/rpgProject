@@ -27,7 +27,7 @@ public sealed partial class TestAccounts(HttpClient http, string realmUrl, strin
     private readonly string _password = password ?? Environment.GetEnvironmentVariable("RPG_TEST_PASSWORD") ?? DevPassword;
     private readonly string _realmUrl = realmUrl.TrimEnd('/');
     /// <summary>The realm roles a test sign-in sets exactly (spec player-auth A8); other roles (defaults) are left alone.</summary>
-    private static readonly string[] ManagedRoles = ["economy-admin", "ops-admin"];
+    private static readonly string[] ManagedRoles = ["economy-admin", "ops-admin", "analytics-reader"];   // + game-analytics G13
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<string, string> _ready = [];   // username → the role set last applied

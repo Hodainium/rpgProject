@@ -1,6 +1,7 @@
 # Local dev infrastructure. Secrets come from infra/.env (copy .env.example).
 #   Core only:            docker compose up -d   (Postgres, Redis, Redpanda, Keycloak + its Postgres, Mailpit)
 #   With Prom + Grafana:  docker compose --profile observability up -d
+#   With Analytics:       docker compose --profile analytics up -d   (its own Postgres and the service on :5200)
 # All ports bind to 127.0.0.1 only.
 name: rpg
 
@@ -188,7 +189,56 @@ services:
       timeout: 3s
       retries: 30
 
+  # Spec game-analytics G2: the Analytics service's own Postgres server (as Keycloak has its own): a heavy analytics query
+  # never touches the Runs database, and Analytics down never stops a run. Published on 5433 for the service on the host
+  # (tools/dev_stack.sh runs Rpg.Analytics there, as it does the API).
+  analytics-postgres:
+    image: postgres:16-alpine
+    profiles: ["analytics"]
+    environment:
+      POSTGRES_USER: analytics
+      POSTGRES_PASSWORD: ${ANALYTICS_POSTGRES_PASSWORD:-}   # required for this profile only (see .env.example): postgres refuses to start without it
+      POSTGRES_DB: rpg_analytics
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - analyticsdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U analytics -d rpg_analytics"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Spec game-analytics G1: the Analytics service in a container (consumer, views, read API on :5200). dev_stack.sh runs it on
+  # the host instead (same port): start one or the other.   docker compose --profile analytics up -d --build analytics
+  analytics:
+    profiles: ["analytics"]
+    build:
+      context: ..
+      dockerfile: infra/analytics/Dockerfile
+    environment:
+      ConnectionStrings__Analytics: Host=analytics-postgres;Database=rpg_analytics;Username=analytics;Password=${ANALYTICS_POSTGRES_PASSWORD:-}
+      Kafka__BootstrapServers: redpanda:9092
+      Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
+      Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
+      Auth__RequireHttpsMetadata: "false"
+      ASPNETCORE_ENVIRONMENT: Development
+      Urls: http://0.0.0.0:5200
+    ports:
+      - "127.0.0.1:5200:5200"
+    depends_on:
+      analytics-postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:5200/health/ready || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+
 volumes:
+  analyticsdata:
   pgdata:
   keycloakdata:
   grafanadata:

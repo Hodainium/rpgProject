@@ -9,7 +9,7 @@ namespace Rpg.GameServerApi.Observability;
 /// Custom instruments: rpg_build_info, rpg_dependency_health, and the run instruments of spec server-authority 5.
 /// Labels are small fixed sets; never item, character, room or encounter ids.
 /// </summary>
-public sealed class RpgMetrics
+public sealed class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics
 {
     public const string MeterName = "Rpg.GameServerApi";
 

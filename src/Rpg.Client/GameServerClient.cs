@@ -270,7 +270,8 @@ public sealed class GameServerClient(HttpClient http, string? accessToken = null
         return encoded;
     }
 
-    private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
+    /// <summary>Throws <see cref="GameServerApiException"/> with the ProblemDetails of a failed response (also used by <see cref="AnalyticsClient"/>).</summary>
+    internal static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
     {
         if (response.IsSuccessStatusCode)
         {

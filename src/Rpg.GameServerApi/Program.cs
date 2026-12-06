@@ -55,7 +55,7 @@ builder.Services.AddOptions<SeedOptions>().BindConfiguration(SeedOptions.Section
     .ValidateOnStart();
 builder.Services.AddOptions<RulesetOptions>().BindConfiguration(RulesetOptions.Section);
 builder.Services.AddSingleton<MigrationRunner>();
-builder.Services.AddHostedService<StartupMigration>();
+builder.Services.AddHostedService<Rpg.Hosting.Migrations.StartupMigration<MigrationRunner>>();
 builder.Services.AddSingleton<FloorSeeds>();
 builder.Services.AddSingleton<RulesetPolicy>();
 builder.Services.AddSingleton<RunStore>();
@@ -65,6 +65,7 @@ builder.Services.AddHostedService<RunsInProgressMonitor>();
 
 // Part B: bearer tokens (spec player-auth: Keycloak's, checked locally against its JWKS), the action log, battle sessions,
 // presence and rate limits.
+builder.Services.AddSingleton<IAuthMetrics>(sp => sp.GetRequiredService<RpgMetrics>());
 builder.Services.AddPlayerAuth();
 builder.Services.AddOptions<RunOptions>().BindConfiguration(RunOptions.Section);
 builder.Services.AddOptions<Rpg.Economy.RunVerifyOptions>().BindConfiguration(Rpg.Economy.RunVerifyOptions.Section);

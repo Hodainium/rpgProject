@@ -6,14 +6,17 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Rpg.Client/Rpg.Client.csproj" />
+    <Project Path="src/Rpg.Analytics/Rpg.Analytics.csproj" />
     <Project Path="src/Rpg.Client.Testing/Rpg.Client.Testing.csproj" />
     <Project Path="src/Rpg.Contracts/Rpg.Contracts.csproj" />
     <Project Path="src/Rpg.Economy/Rpg.Economy.csproj" />
     <Project Path="src/Rpg.GameServerApi/Rpg.GameServerApi.csproj" />
+    <Project Path="src/Rpg.Hosting/Rpg.Hosting.csproj" />
     <Project Path="src/Rpg.Verification/Rpg.Verification.csproj" />
     <Project Path="src/Rpg.VerifierWorker/Rpg.VerifierWorker.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Rpg.Analytics.Tests/Rpg.Analytics.Tests.csproj" />
     <Project Path="tests/Rpg.Client.Tests/Rpg.Client.Tests.csproj" />
     <Project Path="tests/Rpg.Contracts.Tests/Rpg.Contracts.Tests.csproj" />
     <Project Path="tests/Rpg.GameServerApi.Tests/Rpg.GameServerApi.Tests.csproj" />

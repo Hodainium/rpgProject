@@ -12,7 +12,7 @@
 # created in rpg-test on first use, with the admin roles a scenario's `server reward` needs), then the scenario's .sql (every line returns t),
 # .metrics (every line is a regex the final server /metrics scrape matches; "! <regex>": nothing may match) and .worker-metrics (the same for the verifier
 # worker's /metrics). Fault steps (`e2e <action>` in a script) reach the control loop here: server-stop, server-start,
-# redis-flush, worker-start, worker-stop (a kill), tamper-battle (spec battle-verify 6), tamper-genesis (spec run-verify 4 F23), tamper-conditions (spec run-verify 4 F15), tamper-wave (spec floor-rooms 5), tamper-snapshot-ids (spec hash-id-lists H11), kafka-stop and
+# redis-flush, worker-start, worker-stop (a kill), tamper-battle (spec battle-verify 6), tamper-genesis (spec run-verify 4 F23), tamper-conditions (spec run-verify 4 F15), tamper-wave (spec floor-rooms 5), analytics-stop and analytics-start (spec game-analytics F6; a "#! analytics" scenario), tamper-snapshot-ids (spec hash-id-lists H11), kafka-stop and
 # kafka-start (spec kafka-jobs F3, acceptance scenario 3: the shared Redpanda container is stopped, and started again;
 # start returns once the scenario's outbox has drained into it; run such a scenario alone, other scenarios share the
 # broker), keycloak-stop and keycloak-start (spec player-auth 6.4: the shared Keycloak container is stopped while the
@@ -21,6 +21,10 @@
 # verifier worker (the real headless Godot per job, on the fixtures content) with the server; without it a scenario
 # starts the worker itself with `e2e worker-start`. A "#! content real" line runs the game and the worker on the real
 # res://content/ instead of the fixtures (the worker may load the content folders at any time).
+# Spec game-analytics 6.4: a "#! analytics" line also runs Rpg.Analytics for the scenario (its own database e2e_<stamp>_<scenario>
+# on analytics-postgres, the scenario's topic prefix, views refreshed every 2 s); its .analytics-sql lines (selects against
+# that database, each retried until it returns t or 90 s pass) are checked after the script, and the scenario's facts on
+# run.actions, run.facts and run.verified are written to facts.jsonl (the golden stream's capture).
 # Output in build/e2e/<stamp>/<scenario>/; one "ok|FAIL <scenario>" line each. Exit 0 all ok, 1 any failure (incl.
 # infra down), 124 a stalled Godot. Never touches the dev database, Redis index 0 or user://game_main.cfg.
 set -uo pipefail
@@ -53,17 +57,22 @@ validate() {  # <scenario>
 	[[ $name =~ ^[a-z0-9_]+$ ]] || { echo "e2e.sh: $name: scenario names are lower case, digits and _"; problems=$((problems + 1)); }
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
-		if [[ $line == "#! "* && ! $line =~ ^#!\ (worker-)?env\ [A-Za-z_][A-Za-z0-9_]*=.*$ && $line != "#! worker" && $line != "#! worker-stub" && $line != "#! content real" && $line != "#! cards" ]]; then
-			echo "e2e.sh: $name: bad directive '$line' (only '#! env KEY=VALUE', '#! worker', '#! worker-stub', '#! worker-env KEY=VALUE' , '#! content real' and '#! cards')"; problems=$((problems + 1))
+		if [[ $line == "#! "* && ! $line =~ ^#!\ (worker-)?env\ [A-Za-z_][A-Za-z0-9_]*=.*$ && $line != "#! worker" && $line != "#! worker-stub" && $line != "#! content real" && $line != "#! cards" && $line != "#! analytics" ]]; then
+			echo "e2e.sh: $name: bad directive '$line' (only '#! env KEY=VALUE', '#! worker', '#! worker-stub', '#! worker-env KEY=VALUE' , '#! content real', '#! cards' and '#! analytics')"; problems=$((problems + 1))
 		fi
 	done < "$file"
-	if [[ -f $scenarios_dir/$name.sql ]]; then
+	local sql_file
+	for sql_file in "$scenarios_dir/$name.sql" "$scenarios_dir/$name.analytics-sql"; do
+		[[ -f $sql_file ]] || continue
 		while IFS= read -r line || [[ -n $line ]]; do
 			line=${line%$'\r'}
 			[[ -z $line ]] && continue
-			[[ $line == *";"* ]] && { echo "e2e.sh: $name.sql: one statement per line, no ';': $line"; problems=$((problems + 1)); }
-			[[ ${line,,} == select* ]] || { echo "e2e.sh: $name.sql: only select queries: $line"; problems=$((problems + 1)); }
-		done < "$scenarios_dir/$name.sql"
+			[[ $line == *";"* ]] && { echo "e2e.sh: $(basename "$sql_file"): one statement per line, no ';': $line"; problems=$((problems + 1)); }
+			[[ ${line,,} == select* ]] || { echo "e2e.sh: $(basename "$sql_file"): only select queries: $line"; problems=$((problems + 1)); }
+		done < "$sql_file"
+	done
+	if [[ -f $scenarios_dir/$name.analytics-sql ]] && ! grep -qE '^#! analytics' "$file"; then
+		echo "e2e.sh: $name: has .analytics-sql but no '#! analytics' line"; problems=$((problems + 1))
 	fi
 	if [[ -f $scenarios_dir/$name.worker-metrics ]] && ! grep -qE '^#! worker(-stub)?$|e2e worker-start' "$file"; then
 		echo "e2e.sh: $name: has .worker-metrics but never starts the worker"; problems=$((problems + 1))
@@ -117,6 +126,17 @@ echo "e2e.sh: building the server, the verifier worker and the Godot C# assembly
 	|| { echo "e2e.sh: build failed, see $out/build*.log"; exit 1; }
 server_dir="$root/src/Rpg.GameServerApi/bin/Debug/net10.0"
 worker_dir="$root/src/Rpg.VerifierWorker/bin/Debug/net10.0"
+analytics_dir="$root/src/Rpg.Analytics/bin/Debug/net10.0"
+# Spec game-analytics 6.4: a scenario with "#! analytics" needs analytics-postgres (compose profile analytics) and the service.
+apsql() { "${compose[@]}" exec -T analytics-postgres psql -U analytics -v ON_ERROR_STOP=1 -tA "$@" < /dev/null; }
+if grep -lqE '^#! analytics' $(for name in "${picked[@]}"; do echo "$scenarios_dir/$name.txt"; done) 2> /dev/null; then
+	[[ -n ${ANALYTICS_POSTGRES_PASSWORD:-} ]] || { echo "e2e.sh: ANALYTICS_POSTGRES_PASSWORD is not in infra/.env (see .env.example)"; exit 1; }
+	apsql -d rpg_analytics -c "SELECT 1" > /dev/null 2>&1 \
+		|| { echo "e2e.sh: analytics-postgres is not running: cd infra && docker compose --profile analytics up -d analytics-postgres"; exit 1; }
+	"$root/tools/watch.sh" --name e2e-build-analytics --timeout 600 --log "$out/build-analytics.log" -- \
+		dotnet build "$root/src/Rpg.Analytics/Rpg.Analytics.csproj" -v q \
+		|| { echo "e2e.sh: build failed, see $out/build-analytics.log"; exit 1; }
+fi
 "$root/tools/watch.sh" --name e2e-ruleset --timeout 300 --log "$out/ruleset.log" -- \
 	"$godot" --headless --path "$root/client-godot" --quit-after 100000 res://game/tools/print_ruleset_version.tscn
 ruleset=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+\.[a-z0-9.]+\+[0-9a-f]{16}' "$out/ruleset.log")
@@ -154,6 +174,7 @@ run_scenario() {  # <name> <index 1-15>
 	local -a worker_extra=()
 	local manual_worker=0
 	local content_root="res://tests/fixtures/" cards=0
+	local analytics=0 aport=$((5300 + $2)) analytics_pid_file="$dir/analytics.pid"
 	mkdir -p "$control"
 	local -a env=(ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=http://127.0.0.1:$port"
 		"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$db;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"
@@ -180,7 +201,24 @@ run_scenario() {  # <name> <index 1-15>
 		[[ $line == "#! worker-env "* ]] && worker_extra+=("${line#\#! worker-env }")
 		[[ $line == "#! content real" ]] && content_root=""
 		[[ $line == "#! cards" ]] && cards=1
+		[[ $line == "#! analytics" ]] && analytics=1
 	done < "$scenarios_dir/$name.txt"
+	# Spec game-analytics 6.4: Rpg.Analytics on the scenario's prefix (group <prefix>rpg-analytics), its own database.
+	start_analytics() {
+		(cd "$analytics_dir" && exec env ASPNETCORE_ENVIRONMENT=Development "Urls=http://127.0.0.1:$aport" \
+			"ConnectionStrings__Analytics=Host=127.0.0.1;Port=5433;Database=$db;Username=analytics;Password=$ANALYTICS_POSTGRES_PASSWORD" \
+			Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" "Auth__Authority=$authority" Auth__RequireHttpsMetadata=false \
+			Analytics__RefreshInterval=00:00:02 Analytics__MonitorInterval=00:00:02 \
+			dotnet Rpg.Analytics.dll >> "$dir/analytics.log" 2>&1) &
+		echo $! > "$analytics_pid_file"
+		local tries
+		for tries in $(seq 1 120); do
+			curl -sf -m 2 "http://127.0.0.1:$aport/health/live" > /dev/null 2>&1 && return 0
+			sleep 0.5
+		done
+		return 1
+	}
+	stop_analytics() { [[ -s $analytics_pid_file ]] && kill_tree "$(cat "$analytics_pid_file")"; : > "$analytics_pid_file"; }
 	# Spec card-collection: "#! cards" turns the card system on with the real catalog and seed files (use it with "#! content real":
 	# the catalog is the demo content's). The later entries win over the Cards__Enabled=false default above.
 	if (( cards )); then
@@ -261,6 +299,8 @@ run_scenario() {  # <name> <index 1-15>
 					server-start) start_server || answer="server not ready" ;;
 					redis-flush) redis -n "$index" FLUSHDB > /dev/null || answer="flush failed" ;;
 					worker-start) start_worker || answer="worker not ready" ;;
+					analytics-stop) stop_analytics ;;   # spec game-analytics F6: runs go on, their facts wait on the topics
+					analytics-start) start_analytics || answer="analytics not live" ;;
 					worker-stop)  # a kill, but only once a job is running in a slot (uncommitted), so the scenario proves a redelivery
 						local tries=0 busy=0
 						while (( tries < 120 )); do
@@ -336,6 +376,10 @@ run_scenario() {  # <name> <index 1-15>
 			echo "the card catalog and packs never appeared (the server's CardSeeder runs in the background)" > "$result"
 		elif (( want_worker )) && ! start_worker; then
 			echo "worker never ready: $(tail -40 "$dir/worker.log" | tr '\n' ' ')" > "$result"
+		elif (( analytics )) && ! apsql -d rpg_analytics -c "CREATE DATABASE $db" > /dev/null; then
+			echo "setup failed (the analytics database)" > "$result"
+		elif (( analytics )) && ! start_analytics; then
+			echo "analytics never live: $(tail -40 "$dir/analytics.log" | tr '\n' ' ')" > "$result"
 		else
 			control_loop & loop_pid=$!
 			"$root/tools/watch.sh" --name "e2e-$name" --timeout 600 --log "$dir/godot.log" -- \
@@ -373,12 +417,35 @@ run_scenario() {  # <name> <index 1-15>
 					grep -qE "$line" "$dir/worker-metrics.txt" || failures+=("worker metrics: no match for $line")
 				done < "$scenarios_dir/$name.worker-metrics"
 			fi
+			if (( analytics )) && [[ -f $scenarios_dir/$name.analytics-sql ]]; then
+				local until=$((SECONDS + 90))   # spec game-analytics 6.4: within 90 s (the facts, then a refresh)
+				while IFS= read -r line || [[ -n $line ]]; do
+					line=${line%$'\r'}; [[ -z $line ]] && continue
+					local value
+					while true; do
+						value=$(apsql -d "$db" -c "$line" 2>&1 | tr -d '\r')
+						[[ $value == t ]] || (( SECONDS >= until )) && break
+						sleep 1
+					done
+					echo "$value | $line" >> "$dir/analytics-sql.txt"
+					[[ $value == t ]] || failures+=("analytics sql: $line → $value")
+				done < "$scenarios_dir/$name.analytics-sql"
+			fi
+			if (( analytics )); then  # the scenario's facts, in topic and offset order (the golden stream's capture)
+				rpk topic consume "${prefix}run.actions" "${prefix}run.facts" "${prefix}run.verified" -o :end --format json --pretty-print=false \
+					> "$dir/facts.jsonl" 2> "$dir/facts.err" || failures+=("could not read the fact topics: $(head -3 "$dir/facts.err" | tr '\n' ' ')")
+			fi
 			if (( ${#failures[@]} == 0 )); then echo ok > "$result"
 			else printf '%s\n' "${failures[@]}" > "$result"; [[ $code == 124 ]] && echo 124 > "$dir/stalled"; fi
 		fi
 		[[ -n $loop_pid ]] && kill "$loop_pid" 2>/dev/null
+		stop_analytics
 		stop_worker
 		stop_server
+		if (( analytics )); then
+			(( keep )) || apsql -d rpg_analytics -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
+			rpk group delete "${prefix}rpg-analytics" > /dev/null 2>&1
+		fi
 		if [[ -f $dir/kafka-stopped ]]; then  # never leave the shared broker down; up before its topics are deleted below
 			docker start "$("${compose[@]}" ps -aq redpanda)" > /dev/null 2>&1
 			local ping=0
