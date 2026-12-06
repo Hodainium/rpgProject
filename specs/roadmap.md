@@ -4,14 +4,16 @@ Agreed 2026-10-14. This is the build order. Each slice gets its own `specs/<slic
 Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` → commit `spec:`.
 
 ## Next up
-The build order from here (user, 2026-11-29). The table below is sorted by slice number, not by this order.
+The build order from here (user, 2026-11-29; reordered 2026-12-06). The table below is sorted by slice number, not by this order.
 1. **4b `game-analytics`**: its own service, the first Kafka fact topics and consumers.
-2. **4j `challenges`**: the main menu's Challenges screen; one-time, tiered kill-count and weekly challenges on the
-   existing challenge rewards (added 2026-12-05, user).
-3. **4e `player-inbox`**: a consumer of run and economy facts (challenge completions among them).
-4. **4h `economy-split`**: Economy's own service and database, stateless verifier workers.
+2. **4h `economy-split`**, whole (user, 2026-12-06): Economy's own service and database, payouts from run facts, economy
+   facts on Kafka, the stateless verifiers with `verify.verdicts`, and the shared consumer host and outbox relay in
+   `Rpg.Hosting` (moved here from 4j).
+3. **4j `challenges`**: the Challenges service (its own database) and the main menu's Challenges screen; tiered kill
+   counts, weekly and one-time challenges, paid through Economy (spec written 2026-12-06).
+4. **4e `player-inbox`**: a consumer of run, economy and challenge facts.
 
-Design for 1, 3 and 4: `specs/design/target-architecture.md`. Built and **awaiting the user's playtest**, any time alongside:
+Design for 2 and 4: `specs/design/target-architecture.md`; for 3: `specs/challenges.md`. Built and **awaiting the user's playtest**, any time alongside:
 1f4 `event-items`, 5f `upload-compression`, 5h `item-power`, 5i `level-cap`, 5j `second-pack`, 5j2 `descent-lifebinder`.
 **Claude keeps this list current:** when a slice is done, remove it; when the order changes, change it here and in the
 change log together.
@@ -46,8 +48,8 @@ change log together.
 | 4g. `drop-kafka` | ✅ Done, merged 2026-11-29 (PR #100) (`specs/drop-kafka.md`; Redpanda, `Confluent.Kafka` and the 18 domain events removed, the outbox carries only verification jobs, `run_rollbacks` and the void columns hold what only the events held, migration 0014 backfills them; acceptance scenario 3 is now "RabbitMQ down", .NET `RabbitDown_JobsDrainInOrderWhenItReturns` and e2e `outbox_rabbit_down`) | 2026-11-29 |
 | 4i. `kafka-jobs` | ✅ Done (merged PR #107 2026-12-01; `specs/kafka-jobs.md`; verification jobs on Kafka (Redpanda): `verify.steps` keyed `runId:stepNo` over 64 partitions, retry topics held by the worker's `RetryRelay`, `verify.steps.dlq`, the offset committed after the Postgres commit, the stale-step sweeper, migration 0015; RabbitMQ removed; acceptance scenario 3 is now "Kafka down during uploads", e2e `outbox_kafka_down`; the load-test baseline is part of it, its tools `tools/load_baseline.sh` and `tools/load_report.py` built, its numbers measured 2026-11-30 (5.4): about 7 % lower throughput than RabbitMQ at 2 slots, verdict time better at the median) (spec drafted 2026-11-29; added 2026-11-29, user, on a mentor's advice: Kafka in, RabbitMQ out; the verification jobs' transport swapped and nothing else, measured against the load-test baseline; after the baseline, before 4f, `specs/design/target-architecture.md`) | 2026-11-29 |
 | 4b. `game-analytics` | 🔨 PR 1 merged 2026-12-05 (#112: the Runs side, run facts on three topics through the outbox; section 9 of the spec); PR 2 merged 2026-12-06 (#115: the `Rpg.Analytics` service, its database, views, read API; section 10; with its Godot step: the captured golden stream, e2e scenario `analytics`, the digest test; Runs fixes #113, #114: a death's end is now verified); PR 3 built 2026-12-06 (`feat/game-analytics-boards`: Redis leaderboards and `player_streaks`, the throttled backfill, Redpanda Console; section 11), then `/sync-spec`. Spec written 2026-12-05 (`specs/game-analytics.md`; its own service `Rpg.Analytics` and Postgres container, three fact topics (`run.actions`, `run.facts`, `run.verified`), verified leaderboards and streaks, review flags, a throttled backfill; built in three PRs: Runs facts, the service, boards and backfill) | 2026-12-05 |
-| 4j. `challenges` | ⬜ Not started (added 2026-12-05, user: a Challenges screen on the main menu; one-time, tiered kill-count and weekly class challenges on 4d's challenge rewards; after 4b, before 4e) | 2026-12-05 |
-| 4h. `economy-split` | ⬜ Not started (added 2026-11-29, user: Economy as its own service and database, payouts from run facts, stateless verifier workers with `verify.verdicts`; after 4e, `specs/design/target-architecture.md`) | 2026-11-29 |
+| 4j. `challenges` | 📝 Spec written 2026-12-06 (`specs/challenges.md`; its own service `Rpg.Challenges` on :5300 with its own Postgres, counting `run.verified`, publishing `challenge.facts`, paid by Economy's grant consumer; UI approved from the browser demo; tabs Weekly · Kills · Bosses · Completions, Isaac-style prompts on the main menu) (added 2026-12-05, user; **after 4h, before 4e**, user 2026-12-06) | 2026-12-05 |
+| 4h. `economy-split` | ⬜ Not started (added 2026-11-29, user: Economy as its own service and database, payouts from run facts, economy facts on Kafka, stateless verifier workers with `verify.verdicts`; **2026-12-06 (user): built next, whole, before 4j and 4e; also takes the shared consumer host and outbox relay (spec `challenges` J14)**; `specs/design/target-architecture.md`) | 2026-11-29 |
 | 5. `card-collection` | ✅ Done (spec synced; the account's cards on the server: catalog, packs with Epic / Legendary / Mythic pity and a Rare guarantee, dust and craft, the run lock, the run's item pool as a verified input, `POST /runs/{id}/abandon`; Godot: the pool in the run hash and steps, card tags on all 160 demo cards, core-set proposal, console commands, run-end gate; no Vault pool; 535 .NET, 626 Godot, 5 card e2e scenarios; not built: the Grafana row; the screens are 5b, the numbers 5c) | 2026-11-09 |
 | 5a. `vfx-framework` | ✅ Done, accepted by the user 2026-11-15 (`specs/vfx-framework.md`; data-driven FX in 2D, 3D and hybrid, the GodotGAS cue bridge, the hybrid stage, a shader library, a proof set of 12 effects, dev tools, the gallery; built on by 5a2 `vfx-content-pass` and 5a3 `vfx-stencil`) | 2026-11-15 |
 | 5a2. `vfx-content-pass` | ✅ Built 2026-11-09 (effects for hits, DoTs, controls, stat statuses, heals, revives, 24 ultimates, battle moments and damage numbers; open for playtest fixes) | `specs/vfx-content-pass.md` |
@@ -322,6 +324,10 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   in compose; built in three PRs.
 - 2026-12-06: 4b PR 2 merged (#115). PR 3 built: the Redis plan's live-counters row is gone (the live tiles are a view,
   G9) and the leaderboards row names the four verified boards.
+- 2026-12-06: 4j `challenges` spec written (user): Challenges as its own service (`Rpg.Challenges`, its own Postgres),
+  counting `run.verified`, publishing `challenge.facts`, paid by an Economy grant consumer; UI approved from a browser demo.
+- 2026-12-06: new order (user): 4h `economy-split` first and whole (Economy's service, payouts from run facts, the
+  stateless verifiers, and the shared consumer host and relay), then 4j `challenges`, then 4e `player-inbox`.
 
 
 ## Design tuning: any time, not just in breaks
@@ -632,6 +638,9 @@ own database, notices and read state) **that consumes run facts from Runs and ec
 verifier worker in the paying transaction. `specs/player-inbox.md` is revised to this before it is built.
 **2026-12-05 (user):** built after 4j `challenges`, whose completions (one-time, a kill-count tier, a weekly win) are
 among the notices the player clicks through after a run.
+**2026-12-06 (user):** built after 4h and 4j: it consumes run facts, Economy's facts and `challenge.facts` at once, and the
+challenge prompts move from the Challenges service's endpoint to the inbox (hidden from its list, shown as main-menu
+prompts; spec `challenges` J12).
 
 ### 4f. `player-auth`
 Added 2026-11-28 at the user's request. Real player accounts instead of the Development-only dev token: email and password
@@ -696,6 +705,8 @@ Postgres server is the cheap middle ground. (2026-11-29: the main Postgres is ou
 a separate database or a column store remains open; Kafka or Redpanda is decided in 4i.)
 
 ### 4j. `challenges`
+**2026-12-06 (user): spec written (`specs/challenges.md`); Challenges is its own service with its own database, paid
+through Economy's grant consumer; built after 4h, before 4e.**
 Added 2026-12-05 at the user's request (spec to write: `/spec challenges`). Puts 4d `economy-challenges` (a reward per
 challenge id, paid once per cycle after verification, weekly ISO-week cycles, conditions as Godot content) to real use
 with a **Challenges** button on the main menu: a screen listing every challenge, its progress and what it pays.
@@ -731,8 +742,11 @@ the run start asks Economy synchronously for party ownership, the card pool and 
 local view of active runs built from run facts (or a synchronous call, spec time); the login reward is paid in the
 session-start transaction. With it, the verifier workers become stateless: Runs builds each `StepRequest`, the worker
 publishes the verdict on `verify.verdicts`, Runs applies it in one transaction and settlement leaves the worker. Acceptance scenarios 1-3
-are proven again across the boundary, and the load test runs again against the baseline. Built after 4e. Optional
+are proven again across the boundary, and the load test runs again against the baseline. Optional
 later: a card market inside Economy (atomic trades, `TradeCompleted` fan-out).
+**2026-12-06 (user): moved first, built whole, before 4j and 4e.** It also moves 4b's consumer loop and the outbox
+relay into `Rpg.Hosting` for every service (spec `challenges` J14), and it hosts the grant consumer 4j needs
+(`rpg-economy-grants` on `challenge.facts`, built with 4j).
 
 ### 5. `card-collection` (replaces `gacha`, 2026-10-26)
 **Purpose:** Hearthstone-style collecting instead of gacha pulls. Every playable character and every item is a
