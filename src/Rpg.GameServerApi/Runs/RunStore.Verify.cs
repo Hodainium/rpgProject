@@ -13,8 +13,8 @@ public sealed partial class RunStore
         await migrations.EnsureMigratedAsync(ct);
         await using var command = dataSource.CreateCommand(
             """
-            SELECT count(*), min(b.submitted_at) FROM battle_sessions b JOIN runs r ON r.run_id = b.run_id
-            WHERE b.status = 'Submitted' AND b.dead_lettered_at IS NULL AND NOT r.legacy
+            SELECT count(*), min(b.submitted_at) FROM battle_sessions b
+            WHERE b.status = 'Submitted' AND b.dead_lettered_at IS NULL
             """);
         await using var reader = await command.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);

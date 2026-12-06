@@ -315,23 +315,6 @@ public class RunVerifyTests(StackFixture stack)
         Assert.Equal(1L, await ScalarAsync(factory, $"SELECT last_seq::bigint FROM runs WHERE run_id = '{run.RunId}'"));   // the late action stored nothing
     }
 
-    [Fact]
-    public async Task ARunStartedBeforeTheMigration_IsLegacy_NoStepsNoGateAndAWinIsNotHeld()
-    {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
-        var client = await ClientAsync(factory, "alice");
-        var run = await client.StartFencedRunAsync(Start, Ct);
-        await ExecuteAsync(factory, $"UPDATE runs SET legacy = true WHERE run_id = '{run.RunId}'");
-
-        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start(), RunLog.Room(2), RunLog.NextFloor(3)), Ct);
-        var stairs = await client.GetFloorSeedAsync(run.RunId, 1, new FloorSeedRequest(3), Ct);
-        var end = await client.EndRunAsync(run.RunId, RunLog.End(4, RunEndStatus.Won), Ct);
-
-        Assert.Equal(1, stairs.Floor);   // no gate
-        Assert.Equal(1L, await ScalarAsync(factory, $"SELECT count(*) FROM run_steps WHERE run_id = '{run.RunId}'"));   // only the genesis row
-        Assert.Equal(RunStatus.Won, end.Status);   // it was never going to be verified
-    }
-
     // ---- 2.6: the stairs gate (F12) -----------------------------------------------------------------------------------
 
     [Fact]

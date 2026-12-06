@@ -76,7 +76,7 @@ public sealed partial class RunStore
         var stepKinds = new List<string>();
         var anchorStored = false;
         var accepted = new List<RunActionAccepted>();   // spec game-analytics G4: one outbox row for the upload's new actions
-        var lastCheckpoint = run.Legacy ? 0 : await LastCheckpointAsync(connection, transaction, runId, ct);
+        var lastCheckpoint = await LastCheckpointAsync(connection, transaction, runId, ct);
         foreach (var action in actions)
         {
             var type = action.Action.Type;
@@ -124,50 +124,46 @@ public sealed partial class RunStore
                 }
 
                 // Spec run-verify 2.1: no per-battle job. The step that contains this battle replays it and commits its verdict.
-                // (A legacy run, started before slice 4a, is never verified: its battles stay Submitted.)
                 battles++;
             }
 
-            if (!run.Legacy)
+            if (type == RunActionTypes.NextFloor)
             {
-                if (type == RunActionTypes.NextFloor)
+                await Execute(connection, transaction,
+                    // The floor the run stands on, as the server knows it, not the action's own label (an unverified claim
+                    // that would steer the stairs gate).
+                    "UPDATE run_floors SET end_seq = $3 WHERE run_id = $1 AND floor = $2", ct, runId, run.CurrentFloor, action.Seq);
+            }
+
+            // A step is at most MaxStepActions actions, its closing checkpoint included (review fix 2026-11-09: the limit
+            // used to be checked only when a snapshot arrived, so a client could store any number of actions without one
+            // and make an unbounded step at the next checkpoint or at the end). An action without a snapshot is refused
+            // once only the checkpoint's own place is left; a queued end closes its own step like a checkpoint; the won
+            // end, which carries a snapshot, is checked in EndAsync.
+            var closesStep = action.Snapshot is not null || (type == RunActionTypes.End && lastCheckpoint > 0);
+            if (lastCheckpoint > 0 && action.Seq - lastCheckpoint >= verify.Value.MaxStepActions + (closesStep ? 1 : 0))
+            {
+                return new AppendResult(AppendOutcome.StepTooLong, run.LastSeq, [.. counted, (type, "too_long")]);
+            }
+
+            // Spec run-verify 2.6 (user, 2026-12-05): a queued end is a death (Lost) and closes a final step from the last
+            // checkpoint through it, with or without a snapshot. The client sends a death's end without one; the replay
+            // needs none (it starts from the checkpoint and checks every action's claimed hash, which covers the run's
+            // status), so the step proves the dying action ended the run Lost, a battle, an event or a field action alike.
+            if (closesStep)
+            {
+                if (lastCheckpoint == 0)
                 {
-                    await Execute(connection, transaction,
-                        // The floor the run stands on, as the server knows it, not the action's own label (an unverified claim
-                        // that would steer the stairs gate).
-                        "UPDATE run_floors SET end_seq = $3 WHERE run_id = $1 AND floor = $2", ct, runId, run.CurrentFloor, action.Seq);
+                    anchorStored = true;   // seq 1: the genesis step (made at run start) waits for this claim
+                }
+                else
+                {
+                    // A queued end is a death (Lost): its step replays the run like any other and has nothing to prove "won".
+                    stepKinds.Add(await InsertStepAsync(connection, transaction, runId, run, lastCheckpoint, action.Seq,
+                        type == RunActionTypes.Battle ? "battle" : "segment", now, ct));
                 }
 
-                // A step is at most MaxStepActions actions, its closing checkpoint included (review fix 2026-11-09: the limit
-                // used to be checked only when a snapshot arrived, so a client could store any number of actions without one
-                // and make an unbounded step at the next checkpoint or at the end). An action without a snapshot is refused
-                // once only the checkpoint's own place is left; a queued end closes its own step like a checkpoint; the won
-                // end, which carries a snapshot, is checked in EndAsync.
-                var closesStep = action.Snapshot is not null || (type == RunActionTypes.End && lastCheckpoint > 0);
-                if (lastCheckpoint > 0 && action.Seq - lastCheckpoint >= verify.Value.MaxStepActions + (closesStep ? 1 : 0))
-                {
-                    return new AppendResult(AppendOutcome.StepTooLong, run.LastSeq, [.. counted, (type, "too_long")]);
-                }
-
-                // Spec run-verify 2.6 (user, 2026-12-05): a queued end is a death (Lost) and closes a final step from the last
-                // checkpoint through it, with or without a snapshot. The client sends a death's end without one; the replay
-                // needs none (it starts from the checkpoint and checks every action's claimed hash, which covers the run's
-                // status), so the step proves the dying action ended the run Lost, a battle, an event or a field action alike.
-                if (closesStep)
-                {
-                    if (lastCheckpoint == 0)
-                    {
-                        anchorStored = true;   // seq 1: the genesis step (made at run start) waits for this claim
-                    }
-                    else
-                    {
-                        // A queued end is a death (Lost): its step replays the run like any other and has nothing to prove "won".
-                        stepKinds.Add(await InsertStepAsync(connection, transaction, runId, run, lastCheckpoint, action.Seq,
-                            type == RunActionTypes.Battle ? "battle" : "segment", now, ct));
-                    }
-
-                    lastCheckpoint = action.Seq;
-                }
+                lastCheckpoint = action.Seq;
             }
 
             counted.Add((type, "accepted"));
@@ -300,19 +296,17 @@ public sealed partial class RunStore
             return new EndResult(EndOutcome.UploadIncomplete, status, run.LastSeq);
         }
 
-        // Spec run-verify 2.6: a win waits for the verifier (Run:AutoApproveWins is gone). A legacy run was never verified.
-        var ended = request.Status == RunEndStatus.Lost ? RunStatus.Lost
-            : run.Legacy ? RunStatus.Won
-            : RunStatus.Verifying;
-        var previousCheckpoint = run.Legacy ? 0 : await LastCheckpointAsync(connection, transaction, runId, ct);
-        if (!run.Legacy && previousCheckpoint > 0 && request.Seq - previousCheckpoint > verify.Value.MaxStepActions)
+        // Spec run-verify 2.6: a win waits for the verifier (Run:AutoApproveWins is gone).
+        var ended = request.Status == RunEndStatus.Lost ? RunStatus.Lost : RunStatus.Verifying;
+        var previousCheckpoint = await LastCheckpointAsync(connection, transaction, runId, ct);
+        if (previousCheckpoint > 0 && request.Seq - previousCheckpoint > verify.Value.MaxStepActions)
         {
             // The end step is a step like the others (MaxStepActions). Uploads keep room for it, so only a log stored before
             // that rule can reach this.
             return new EndResult(EndOutcome.StepTooLong, status, run.LastSeq, run.Epoch, run.VerifiedSeq);
         }
 
-        if (!run.Legacy && request.Status == RunEndStatus.Won && previousCheckpoint == 0)
+        if (request.Status == RunEndStatus.Won && previousCheckpoint == 0)
         {
             // Without a checkpoint there is no end step to verify the win with: the start must be uploaded first. (Otherwise a
             // client could "win" with the start state's own hash and never play.)
@@ -328,18 +322,15 @@ public sealed partial class RunStore
             WHERE run_id = $1
             """,
             ct, runId, request.Seq, ended.ToString(), request.RunHash, ended != RunStatus.Verifying, now);
-        if (!run.Legacy)
+        // The end is a step like any checkpoint: its snapshot is what the verifier checks the win against.
+        if (previousCheckpoint > 0 && previousCheckpoint < request.Seq)
         {
-            // The end is a step like any checkpoint: its snapshot is what the verifier checks the win against.
-            if (previousCheckpoint > 0 && previousCheckpoint < request.Seq)
-            {
-                // Only a win has an end step (kind end: "the run is actually won"); a death is replayed as an ordinary segment.
-                await InsertStepAsync(connection, transaction, runId, run, previousCheckpoint, request.Seq,
-                    request.Status == RunEndStatus.Won ? "end" : "segment", now, ct);
-            }
+            // Only a win has an end step (kind end: "the run is actually won"); a death is replayed as an ordinary segment.
+            await InsertStepAsync(connection, transaction, runId, run, previousCheckpoint, request.Seq,
+                request.Status == RunEndStatus.Won ? "end" : "segment", now, ct);
         }
 
-        // Spec game-analytics G10: the end action like any accepted one; a Lost end (or a legacy win) also ends the run, and a
+        // Spec game-analytics G10: the end action like any accepted one; a Lost end also ends the run, and a
         // death whose every action is verified already is a verified run (F20).
         await RunFacts.ActionsAcceptedAsync(connection, transaction, playerId, runId, run.Epoch,
             [new RunActionAccepted(run.Epoch, request.Seq, run.CurrentFloor, new RunAction(RunActionTypes.End, run.CurrentFloor),
@@ -367,11 +358,10 @@ public sealed partial class RunStore
 
         RunStatus status;
         int epoch, verifiedSeq;
-        bool legacy;
         JsonElement? genesis = null;
         IReadOnlyList<string>? cardPool = null, unlockedCharacters = null;
         await using (var select = Command(connection, transaction,
-                         "SELECT status, epoch, verified_seq, legacy, genesis_snapshot::text, card_pool::text, unlocked_characters::text FROM runs WHERE run_id = $1 AND player_id = $2",
+                         "SELECT status, epoch, verified_seq, genesis_snapshot::text, card_pool::text, unlocked_characters::text FROM runs WHERE run_id = $1 AND player_id = $2",
                          runId, playerId))
         await using (var reader = await select.ExecuteReaderAsync(ct))
         {
@@ -383,10 +373,9 @@ public sealed partial class RunStore
             status = Enum.Parse<RunStatus>(reader.GetString(0));
             epoch = reader.GetInt32(1);
             verifiedSeq = reader.GetInt32(2);
-            legacy = reader.GetBoolean(3);
-            genesis = reader.IsDBNull(4) ? null : Parse(reader.GetString(4));
-            cardPool = reader.IsDBNull(5) ? null : JsonSerializer.Deserialize<List<string>>(reader.GetString(5), RpgJson.Options);
-            unlockedCharacters = reader.IsDBNull(6) ? null : JsonSerializer.Deserialize<List<string>>(reader.GetString(6), RpgJson.Options);
+            genesis = reader.IsDBNull(3) ? null : Parse(reader.GetString(3));
+            cardPool = reader.IsDBNull(4) ? null : JsonSerializer.Deserialize<List<string>>(reader.GetString(4), RpgJson.Options);
+            unlockedCharacters = reader.IsDBNull(5) ? null : JsonSerializer.Deserialize<List<string>>(reader.GetString(5), RpgJson.Options);
         }
 
         if (status != RunStatus.Active)
@@ -405,7 +394,7 @@ public sealed partial class RunStore
             }
         }
 
-        // Spec run-verify 2.6: the latest *verified* checkpoint (a legacy run: the latest claimed one, as before). Seq 1 is
+        // Spec run-verify 2.6: the latest *verified* checkpoint. Seq 1 is
         // served from the server's own genesis snapshot; a run with no uploads yet gets that snapshot at seq 0. Spec hash-id-lists
         // H12: the verifier's own state at that checkpoint when the step ending there wrote it, so every hashed field is one the
         // replay produced (the unhashed bookkeeping, such as the compact log, still comes from the step's claimed start).
@@ -414,9 +403,9 @@ public sealed partial class RunStore
         await using (var select = Command(connection, transaction,
                          """
                          SELECT seq, COALESCE(verified_snapshot, snapshot) FROM run_actions
-                         WHERE run_id = $1 AND snapshot IS NOT NULL AND ($2 OR seq <= GREATEST($3, 1))
+                         WHERE run_id = $1 AND snapshot IS NOT NULL AND seq <= GREATEST($2, 1)
                          ORDER BY seq DESC LIMIT 1
-                         """, runId, legacy, verifiedSeq))
+                         """, runId, verifiedSeq))
         await using (var reader = await select.ExecuteReaderAsync(ct))
         {
             if (await reader.ReadAsync(ct))
@@ -426,7 +415,7 @@ public sealed partial class RunStore
             }
         }
 
-        if (!legacy && checkpointSeq <= 1)
+        if (checkpointSeq <= 1)
         {
             // Never the client's own seq 1 claim (review fix 2026-11-09): until the genesis job has written the server's start,
             // there is no snapshot to serve, and the client waits and asks again (ServerLink retries a null snapshot).
@@ -494,18 +483,18 @@ public sealed partial class RunStore
     }
 
     private sealed record LockedRun(string Status, int LastSeq, int CurrentFloor, string Ruleset, int Epoch, int VerifiedSeq,
-        string? RollbackReason, bool Legacy);
+        string? RollbackReason);
 
     private static async Task<LockedRun?> LockRunAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         Guid playerId, Guid runId, CancellationToken ct)
     {
         await using var select = Command(connection, transaction,
-            "SELECT status, last_seq, current_floor, ruleset_version, epoch, verified_seq, rollback_reason, legacy FROM runs WHERE run_id = $1 AND player_id = $2 FOR UPDATE",
+            "SELECT status, last_seq, current_floor, ruleset_version, epoch, verified_seq, rollback_reason FROM runs WHERE run_id = $1 AND player_id = $2 FOR UPDATE",
             runId, playerId);
         await using var reader = await select.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct)
             ? new LockedRun(reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetString(3), reader.GetInt32(4),
-                reader.GetInt32(5), reader.IsDBNull(6) ? null : reader.GetString(6), reader.GetBoolean(7))
+                reader.GetInt32(5), reader.IsDBNull(6) ? null : reader.GetString(6))
             : null;
     }
 

@@ -84,7 +84,7 @@ public class MigrationTests(StackFixture stack)
     }
 
     [Fact]
-    public async Task Migration0007_MarksTheRunsThatExist_Legacy_AndReleasesTheirLedgerRows()
+    public async Task Migration0007_ReleasesTheLedgerRows_AndTheRunsItMarkedLegacyAreGoneAfter0018()
     {
         await using var dataSource = NpgsqlDataSource.Create(await stack.NewDatabaseAsync());
         var player = Guid.NewGuid();
@@ -112,7 +112,7 @@ public class MigrationTests(StackFixture stack)
         await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
         await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);   // a no-op
 
-        Assert.Equal(["true:0:0"], await ListAsync(dataSource, "SELECT legacy || ':' || epoch || ':' || verified_seq FROM runs"));
+        Assert.Empty(await ListAsync(dataSource, "SELECT run_id::text FROM runs"));   // 0007 marked it legacy, 0018 deleted it
         Assert.Equal(["released:true"], await ListAsync(dataSource,
             "SELECT status || ':' || (released_at IS NOT NULL) FROM wallet_ledger"));   // slice 4 settled it
         await using (var connection = await dataSource.OpenConnectionAsync(Ct))
@@ -126,7 +126,7 @@ public class MigrationTests(StackFixture stack)
                 $"VALUES ('{player}', 'gems', 5, 'completion_mark', 'k2', 'pending')");
         }
 
-        Assert.Equal(["false", "true"], await ListAsync(dataSource, "SELECT legacy::text FROM runs ORDER BY legacy"));
+        Assert.Equal(["Abandoned:false"], await ListAsync(dataSource, "SELECT status || ':' || legacy FROM runs"));
         Assert.Equal(["10"], await ListAsync(dataSource,
             $"SELECT COALESCE(sum(delta), 0)::text FROM wallet_ledger WHERE player_id = '{player}' AND status = 'released'"));
         var badStatus = await Assert.ThrowsAsync<PostgresException>(async () =>
@@ -137,6 +137,73 @@ public class MigrationTests(StackFixture stack)
                 $"VALUES ('{player}', 'gems', 1, 'x', 'k3', 'maybe')");
         });
         Assert.Equal(PostgresErrorCodes.CheckViolation, badStatus.SqlState);
+    }
+
+    /// <summary>
+    /// Spec run-verify decision 14: 0018 deletes the legacy runs with every row of theirs (actions, floors, battles, their old
+    /// battle jobs); another run and its rows stay, and so does the column (dropped later: expand/contract). A completion mark
+    /// on a legacy battle stops it.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Migration0018_DeletesTheLegacyRunsAndTheirRows_KeepsTheOthers(bool markOnALegacyBattle)
+    {
+        await using var dataSource = NpgsqlDataSource.Create(await stack.NewDatabaseAsync());
+        var player = Guid.NewGuid();
+        var (legacy, kept) = (Guid.NewGuid(), Guid.NewGuid());
+        await using (var connection = await dataSource.OpenConnectionAsync(Ct))
+        {
+            await ExecuteAsync(connection, "CREATE TABLE schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL)");
+            foreach (var (name, sql) in MigrationRunner.Scripts.Where(s => string.CompareOrdinal(s.Name, "0018") < 0))
+            {
+                await ExecuteAsync(connection, "BEGIN;" + sql + ";COMMIT;");   // as the runner does: some take locks
+                await ExecuteAsync(connection, $"INSERT INTO schema_migrations (name, applied_at) VALUES ('{name}', now())");
+            }
+
+            await ExecuteAsync(connection, $"INSERT INTO players (player_id, display_name, created_at) VALUES ('{player}', 'p', now())");
+            foreach (var (run, isLegacy) in new[] { (legacy, true), (kept, false) })
+            {
+                await ExecuteAsync(connection,
+                    $$"""
+                      INSERT INTO runs (run_id, player_id, ruleset_version, run_structure_id, character_ids, status, started_at, legacy)
+                      VALUES ('{{run}}', '{{player}}', 'r', 's', '{a}', 'Lost', now(), {{(isLegacy ? "true" : "false")}});
+                      INSERT INTO run_actions (run_id, seq, floor, type, action, state_hash, played_at, received_at)
+                      VALUES ('{{run}}', 1, 0, 'battle', '{}', 'h', now(), now());
+                      INSERT INTO run_floors (run_id, floor, floor_seed, issued_at) VALUES ('{{run}}', 0, 1, now());
+                      INSERT INTO battle_sessions (battle_id, run_id, run_seq, seed, ruleset_version, conditions, action_log, status, submitted_at)
+                      VALUES ('b-{{run}}', '{{run}}', 1, 1, 'r', '{}', '[]', 'Submitted', now());
+                      INSERT INTO outbox (id, destination, topic, key, type, payload, published_at)
+                      VALUES (gen_random_uuid(), 'rabbit', 'battle', '{{run}}/f0/c1', 'VerifyBattleJob', '{"runId":"{{run}}"}', now());
+                      """);
+            }
+
+            if (markOnALegacyBattle)
+            {
+                await ExecuteAsync(connection, "INSERT INTO completion_marks (player_id, character_id, challenge_id, battle_id) " +
+                    $"VALUES ('{player}', 'a', 'boss/x', 'b-{legacy}')");
+            }
+        }
+
+        var runner = new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance);
+        if (markOnALegacyBattle)
+        {
+            var refused = await Assert.ThrowsAsync<PostgresException>(() => runner.EnsureMigratedAsync(Ct));
+            Assert.Contains("completion mark", refused.MessageText);
+            Assert.Equal(["Lost", "Lost"], await ListAsync(dataSource, "SELECT status FROM runs"));   // nothing changed
+            return;
+        }
+
+        await runner.EnsureMigratedAsync(Ct);
+
+        Assert.Equal([kept.ToString()], await ListAsync(dataSource, "SELECT run_id::text FROM runs"));
+        foreach (var table in new[] { "run_actions", "run_floors", "battle_sessions" })
+        {
+            Assert.Equal([kept.ToString()], await ListAsync(dataSource, $"SELECT run_id::text FROM {table}"));
+        }
+
+        Assert.Equal([$"{kept}/f0/c1"], await ListAsync(dataSource, "SELECT key FROM outbox WHERE topic = 'battle'"));
+        Assert.Equal(["false"], await ListAsync(dataSource, "SELECT legacy::text FROM runs"));   // unread; a later migration drops it
     }
 
     /// <summary>Spec pack-shop 6: 0011 applies on top of slice 5's schema with its data, and a buy is a new request kind.</summary>

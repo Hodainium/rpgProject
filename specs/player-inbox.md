@@ -106,7 +106,7 @@ back online (Go online, or the app starts with the server answering)
 ### 2.5 Settled
 
 `GET /runs/{id}` and `GET /runs/current` gain `settled`: the run is terminal (`Won`, `Lost`, `Abandoned`, `Rejected`) and
-`verified_seq` ≥ its last stored action seq (a legacy run is settled). Computed on read from Postgres, never cached (3.4).
+`verified_seq` ≥ its last stored action seq. Computed on read from Postgres, never cached (3.4).
 
 ### 2.6 Go offline on every wait (client)
 
@@ -243,7 +243,7 @@ bucket `actions` on `read`.
 **.NET**
 - `InboxTests` (API, Testcontainers): the read (unread, all, order, page size, another player's messages never seen); `read` (own ids
   only, idempotent, the event); the admin send (roles, validation, unknown player, idempotent key, a gift's wallet row, ledger row,
-  account version and events in one transaction); `settled` on the summary (won, lost, rejected, legacy, an unverified tail); Redis
+  account version and events in one transaction); `settled` on the summary (won, lost, rejected, an unverified tail); Redis
   stopped and flushed; 503 with Postgres stopped; the metrics.
 - `StepProcessorTests` / `SettlementTests` (worker): a released row writes one reward message and its event; a redelivered step and a
   repeated release write none; AlreadyPaid and rollback voids write none.
