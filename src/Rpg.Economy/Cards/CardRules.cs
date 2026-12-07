@@ -8,6 +8,7 @@ public enum CardFailure
     PackUnavailable, CharacterLocked, RunVerifying,
     NoPackOwned,   // spec pack-shop 2.2
     SessionReplaced, AccountVersionStale,   // spec account-session 2.2
+    ServiceUnavailable,   // spec economy-split F13: a service the action needs (Runs, for a run lock's orphan check) is down
 }
 
 /// <summary>

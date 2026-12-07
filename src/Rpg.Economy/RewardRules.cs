@@ -244,8 +244,10 @@ public static class RewardRules
     /// transaction under an advisory lock (spec economy-challenges 2.2). Null when the challenge has no rule or the player
     /// does not exist (404 1303).
     /// </summary>
+    /// <param name="accountsTable">Where a player's existence is checked: <c>players</c> (the monolith) or <c>accounts</c> (Economy's
+    /// database, spec economy-split E13).</param>
     public static async Task<RewardCycleResetResponse?> ResetAsync(NpgsqlDataSource dataSource, RewardCycleResetRequest request,
-        Guid adminId, string adminName, DateTimeOffset now, CancellationToken ct)
+        Guid adminId, string adminName, DateTimeOffset now, CancellationToken ct, string accountsTable = "players")
     {
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
@@ -261,7 +263,7 @@ public static class RewardRules
 
         if (request.PlayerId is { } player)
         {
-            await using var exists = new NpgsqlCommand("SELECT 1 FROM players WHERE player_id = $1", connection, transaction);
+            await using var exists = new NpgsqlCommand($"SELECT 1 FROM {accountsTable} WHERE player_id = $1", connection, transaction);
             exists.Parameters.Add(new NpgsqlParameter { Value = player });
             if (await exists.ExecuteScalarAsync(ct) is null)
             {

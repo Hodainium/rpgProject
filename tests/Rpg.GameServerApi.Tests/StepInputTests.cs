@@ -61,6 +61,38 @@ public class StepInputTests(StackFixture stack)
         Assert.Equal(HttpStatusCode.OK, (await worker.GetAsync(InputUrl(run.RunId, 0, 0), Ct)).StatusCode);
     }
 
+    /// <summary>
+    /// Spec economy-split E8: Economy's orphan check asks Runs whether a run exists. 200 with its status; 404 is a problem naming
+    /// the run asked about (so a bare 404 from a wrong address never drops a lock); its own role, runs-status (not
+    /// runs-internal: the verifier reads step inputs, Economy run status).
+    /// </summary>
+    [Fact]
+    public async Task RunStatus_ForTheOrphanCheck()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
+        var player = await ClientAsync(factory, "alice");
+        var run = await player.StartFencedRunAsync(Start, Ct);
+        using var economy = Service(factory, PlayerAuth.RunsStatusRole);
+        using var game = Service(factory, "ops-admin");
+        using var verifier = Service(factory);   // runs-internal: step inputs, not run status (review, 4a)
+        var missing = Guid.NewGuid();
+
+        var found = await economy.GetFromJsonAsync<Rpg.Contracts.Internal.RunStatusResponse>($"/internal/v1/runs/{run.RunId}",
+            Rpg.Contracts.Serialization.RpgJson.Options, Ct);
+        using var notFound = await economy.GetAsync($"/internal/v1/runs/{missing:D}", Ct);
+        using var refused = await game.GetAsync($"/internal/v1/runs/{run.RunId}", Ct);
+        using var notTheVerifiers = await verifier.GetAsync($"/internal/v1/runs/{run.RunId}", Ct);
+
+        Assert.Equal((Guid.Parse(run.RunId), RunStatus.Active, (DateTimeOffset?)null), (found!.RunId, found.Status, found.EndedAt));
+        Assert.Equal(TestTokens.IdOf("alice"), found.PlayerId);
+        Assert.Equal(HttpStatusCode.NotFound, notFound.StatusCode);
+        Assert.Equal("application/problem+json", notFound.Content.Headers.ContentType?.MediaType);
+        Assert.Contains($"\"runId\":\"{missing:D}\"", await notFound.Content.ReadAsStringAsync(Ct));
+        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        Assert.Contains("1305", await refused.Content.ReadAsStringAsync(Ct));
+        Assert.Equal(HttpStatusCode.Forbidden, notTheVerifiers.StatusCode);
+    }
+
     /// <summary>The 200 body is the request Runs built, byte for byte, and each served input counts one attempt.</summary>
     [Fact]
     public async Task StepInput_IsTheBuiltRequest_ByteForByte_AndCountsAnAttempt()

@@ -391,6 +391,7 @@ public static class CardEndpoints
             CardFailure.NoPackOwned => (StatusCodes.Status409Conflict, ApiErrors.NoPackOwned, "No pack owned"),
             CardFailure.SessionReplaced => (StatusCodes.Status409Conflict, ApiErrors.AccountSessionReplaced, "Account session replaced"),
             CardFailure.AccountVersionStale => (StatusCodes.Status409Conflict, ApiErrors.AccountVersionStale, "Account changed"),
+            CardFailure.ServiceUnavailable => (StatusCodes.Status503ServiceUnavailable, ApiErrors.ServiceUnavailable, "Service unavailable"),
             _ => (StatusCodes.Status409Conflict, ApiErrors.RunVerifying, "A run is being verified"),
         };
         var extensions = new Dictionary<string, object?> { ["errorCode"] = code };
@@ -409,7 +410,18 @@ public static class CardEndpoints
             extensions["currentAccountVersion"] = problem.Current;
         }
 
-        return Results.Problem(statusCode: status, title: title, detail: problem.Detail, extensions: extensions);
+        var result = Results.Problem(statusCode: status, title: title, detail: problem.Detail, extensions: extensions);
+        return problem.Failure == CardFailure.ServiceUnavailable ? new WithRetryAfter(result) : result;   // 1501: 503 + Retry-After
+    }
+
+    /// <summary>A 503 1501 carries a Retry-After (ApiErrors.ServiceUnavailable's contract), as Economy's answers do.</summary>
+    private sealed class WithRetryAfter(IResult inner) : IResult
+    {
+        public Task ExecuteAsync(HttpContext context)
+        {
+            context.Response.Headers.RetryAfter = "5";
+            return inner.ExecuteAsync(context);
+        }
     }
 
     private static IResult Forbidden(RpgMetrics metrics)

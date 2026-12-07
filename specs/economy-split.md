@@ -208,13 +208,17 @@ namespace Rpg.Contracts.Internal;
 
 /// <summary>POST /internal/v1/accounts/{playerId}/run-start (Economy; role economy-internal). E7.
 /// Idempotent by RunId: a retry with the same run id returns the same pool.</summary>
-public sealed record RunStartCheckRequest(Guid RunId, long Session, IReadOnlyList<string> CharacterIds);
-// 200: Rpg.Contracts.Cards.RunPool (existing) │ 409 1412 (extension currentSession) │ 400 1409
+public sealed record RunStartCheckRequest(Guid RunId, long Session, IReadOnlyList<string> CharacterIds,
+    string? DisplayName = null);   // the token's name, for Economy's account row (E13; built in 4a)
+// 200 (built in 4a; no RunPool record existed in the contracts):
+public sealed record RunStartCheckResponse(Guid RunId, IReadOnlyList<string>? UnlockedCharacterIds,
+    IReadOnlyList<string>? CardPool, DateTimeOffset LockedAt);   // both lists null: no catalog yet
+// │ 409 1412 (extension currentSession) │ 400 1409 │ 503 1501 while the catalog is still being seeded │ 403 1306
 
 /// <summary>POST /internal/v1/accounts/{playerId}/fence (Economy; role economy-internal). E10. 204 │ 409 1412.</summary>
 public sealed record SessionFenceRequest(long Session);
 
-/// <summary>GET /internal/v1/runs/{runId} (Runs; role runs-internal). E8's orphan check. 404 when the run does not exist.</summary>
+/// <summary>GET /internal/v1/runs/{runId} (Runs; role runs-status). E8's orphan check. 404 when the run does not exist.</summary>
 public sealed record RunStatusResponse(Guid RunId, Guid PlayerId, RunStatus Status, DateTimeOffset StartedAt,
     DateTimeOffset? EndedAt);
 
@@ -222,7 +226,10 @@ public sealed record RunStatusResponse(Guid RunId, Guid PlayerId, RunStatus Stat
 // 200: Rpg.Contracts.Runs.StepRequest (existing) │ 425 not ready │ 409 {status} decided or voided │ 404
 // POST /api/v1/admin/runs/{runId}/reject {reason} (Runs; ops-admin). E19. 204 │ 409 already final │ 404
 ```
-`ApiErrors` gains `ServiceUnavailable = 1501` (503 + `Retry-After`: a service the request needs is down; E2, E9, E10).
+`ApiErrors` gains `ServiceUnavailable = 1501` (503 + `Retry-After`: a service the request needs is down; E2, E9, E10) and
+(built in 4a) `EconomyInternalRequired = 1306` (403: an Economy `/internal/**` call without the `economy-internal` role; 1305
+stays Runs': `runs-internal` for step inputs, `runs-status` for the run-status read, review 4a), and `RunStartSuperseded = 1414`. Runs' 404 on `GET /internal/v1/runs/{runId}` is a problem whose `runId` extension names the run,
+so Economy tells it from a bare 404 (a wrong address), which never drops a lock.
 
 ### 3.4 Economy facts (`src/Rpg.Contracts/Facts/EconomyFacts.cs`, PR 5)
 ```csharp
@@ -411,6 +418,25 @@ migration keeps `pending` in the ledger's status check and its index for that (a
 Economy's own `wallet_ledger` (PR 4) is created with `released | voided` only, and Runs' copy is dropped in PR 6. One
 loss on a revert of PR 3: a battle pending at its deploy and not yet paid from its fact stays unpaid (0021 voided its row,
 and PR 2's code releases only pending rows).
+
+**PR 4 is delivered as two pull requests (user, 2026-12-07)**, because it is far larger than PRs 1-3:
+- **4a `feat/economy-split-service`: the service alone.** `Rpg.EconomyApi` with its own database and migrations, every
+  economy endpoint, the seeders, the internal run-start and fence endpoints, `run_locks` with the on-demand orphan check
+  (Runs' `GET /internal/v1/runs/{runId}` is added here too), the payout and lock consumer on `run.verified` + `run.facts`,
+  the Redis `economy:` keys, the copy command, the contracts (3.3, 1501) and `tests/Rpg.EconomyApi.Tests`. The API is
+  unchanged and still serves everything; Economy is not deployed (it must not run beside the API's payout consumer: both
+  are the group `rpg-economy-runs` over two databases). Done when: both suites green, F12-F15, F21-F23 and the run-start
+  idempotency tested against the service alone.
+- **4b `feat/economy-split-cutover`: the cutover.** The proxy (E2), Runs' run-start and fence calls with the breaker
+  (E7, E9, E10), the API's economy code, tables' readers and tests removed (moved to 4a's suite), the worker suite's payout
+  tests rewired to Economy, Keycloak `rpg-runs` / `rpg-economy`, compose, `dev_stack.sh`, `e2e.sh` (`economy_split`,
+  `economy_down`), the Godot dust block (E18) and the start's 503 path, and the Development-only admin gem grant (carried
+  from PR 2). Done when: F10, F11, F16, F24 and section 6's PR 4 rows.
+
+**The run status Economy reports (user, 2026-12-07):** Economy learns about runs only from the run-start call and
+`RunStarted` / `RunEnded`, so it cannot tell an Active run from a Verifying one. An open lock is reported as **`Active`**
+(the collection's `activeRunStatus`, the 1403's `runStatus`). While a win waits for its verdict, the client offers Cancel
+run and the abandon answers 409 1410, which it already shows as "being verified".
 
 **PR 4 checklist (carried from PR 3, user 2026-12-07):**
 - The payout consumer adds `run.facts` (`RunStarted` / `RunEnded` for `run_locks`, 2.2); PR 3 reads `run.verified` only.
@@ -766,3 +792,87 @@ What was built:
 - **`rpg_final_facts_total` lives in `FactMetrics`** (both services write facts), reason `none` for `RunVerified`. It and
   every other fact counter count after the commit (`FactTally`, decided by the user 2026-12-07; before, they counted
   inside the transaction).
+
+### PR 4a, the Economy service alone (built 2026-12-07, `feat/economy-split-service`)
+What was built (the API unchanged and still serving everything; Economy not deployed, see section 7):
+- **Contracts:** `Internal/EconomyCalls.cs` (`RunStartCheckRequest` with `DisplayName`, `RunStartCheckResponse`,
+  `SessionFenceRequest`, `RunStatusResponse`), `ApiErrors.ServiceUnavailable` 1501 and `EconomyInternalRequired` 1306; JSON
+  pinned by `TheEconomyCalls_Json_IsPinned`.
+- **Shared code:** `Rpg.Hosting/Auth/ClientCredentialsTokens.cs` (the worker's token cache, moved: the worker's `ServiceTokens`
+  and Economy's `RunsTokens` derive from it; `TokenException` moved with it); `PlayerAuth.EconomyInternalRole`. In
+  `Rpg.Economy`, the seam `Cards/AccountSchema.cs`: the account table and "the run that holds the cards" are a schema object,
+  `AccountSchema.RunsDatabase` (the monolith's `players` and `runs`, the default, so the API is unchanged) or Economy's
+  `EconomyAccounts` (`accounts` and `run_locks`). `CardFailure.ServiceUnavailable` (503 1501). The dust asks for the lock with the
+  orphan check only when the lock would hold its card (acquired at or before the lock).
+- **`src/Rpg.EconomyApi` (:5400):** migration `0001_economy.sql` (3.5's tables over `accounts`, no battle foreign key,
+  `wallet_ledger` status `released | voided` only, every id an identity; `run_locks` with `unlocked_characters` and `card_pool`;
+  `economy_processed_events`, `economy_parked_events`, `economy_cutover`), runner lock key `rpg-econ`. Every economy endpoint at
+  the API's paths (cards, packs, refunds, session, wallet, reward rules and cycle reset, pack types and card rates, the economy-runs
+  redrive), the seeders, pack refunds, the gauges (`EconomyMonitor`: cards, packs, open run locks, parked facts). Internal:
+  `POST /internal/v1/accounts/{playerId}/run-start` and `/fence` (role `economy-internal`, else 403 1306) in `RunLocks.cs`:
+  the account lock, the replay by run id (before the fence: a retry answers what the first call locked), the session fence,
+  `SnapshotForRunAsync`, one lock per player upserted at `clock_timestamp()`. **Late starts (user 2026-12-07):** run ids are
+  UUIDv7 made by Runs (`Guid.CreateVersion7`), and Postgres compares uuids byte by byte, so a greater id is a later start. A
+  call for a run older than the locked one is 409 1414 (`RunStartSuperseded`; in 4b Runs treats it as a stale start) and never
+  replaces the newer lock (checked after the replay, and again in the upsert's `WHERE`); the same id is a retry (the same pool,
+  the same party, else 1407). Assumption: Runs' hosts keep their clocks within NTP tolerance and one player's two starts are
+  further apart than that; a host clock far ahead would make that player's next starts superseded until real time passes it. Until the card seeder's first pass the run start is
+  503 1501 (a run started before the catalog would hold no pool). `RunFactsHandler` in
+  `rpg-economy-runs` on `run.verified` (PR 3's payouts ported, the account row made if missing) and, **deviation (review,
+  approved by the user 2026-12-07)**, the same handling in a second group `rpg-economy-locks` on `run.facts` (`RunLockFactsHandler`;
+  `RunStarted` sets `started_seen_at`, `RunEnded` sets `ended_at`, each only for that run id; a lock fact of another version
+  or a malformed one is parked): one group on both topics, as 3.7 says, would stop releasing locks whenever
+  `Settlement:Enabled` pauses the payouts. Both handle every type, so a redrive from the shared parked table is right; while
+  the payouts are paused it takes only a row parked from `run.facts` (the parked row's topic names the group that parked it).
+  **Lag:** `EconomyLagMonitor` reads `rpg_economy_consumer_lag{group}` for both groups every `Monitors:Interval` (end offsets
+  minus each group's committed offsets, as Analytics does). The alerts come with the deployment in 4b: `rpg-economy-locks`
+  always alerts; only `rpg-economy-runs` is excused while settlement pauses it. Caches `economy:wallet:{id}` and
+  `economy:catalog:{cards|packs}:{db}` (generation key per database). Postgres unreachable answers 503 1501 with a Retry-After
+  (`PostgresUnavailableHandler`); readiness: Postgres required, Redis degrades. Metrics keep the API's names
+  (`rpg_economy_payouts_total`, ...) plus `rpg_economy_run_starts_total{result}`, `rpg_economy_run_start_duration`,
+  `rpg_economy_fences_total{result}`, `rpg_economy_orphan_checks_total{outcome}`, `rpg_economy_run_lock_facts_total{type,result}`,
+  `rpg_economy_run_locks`. The copy: `Rpg.EconomyApi --copy-from` with `ConnectionStrings__CopySource` set (or the connection inline, which puts the password on the command line; `CopyCommand.cs`).
+- **Runs (API):** `GET /internal/v1/runs/{runId}` (role `runs-status`, else 403 1305; `InternalStepEndpoints.cs`).
+- **The orphan check (E8):** before a dust takes the account lock (review: never inside its transaction, so no row lock and no
+  payout batch waits on Runs), `EconomyAccounts.CheckOrphanAsync` looks for a lock with no `RunStarted` after
+  `Runs:OrphanAfter` (10 min) that would hold the card. Runs' own 404, or the run found ended (Won, Lost, Abandoned, Rejected:
+  its `RunEnded` is only late), releases it; the run found in progress sets `started_seen_at` (asked once); anything else (a bare
+  404, a 200 for another run, 5xx, timeout, token failure) refuses the dust 503 1501. Each write is one autocommit statement
+  guarded by the run id. Inside the dust's transaction the lock is only read; one still unconfirmed there simply holds
+  (`AccountSchema.HeldRunAsync` is a read, never a call to another service). Only a dust from the account's current session
+  asks (a replaced one gets the fence's 1412, never a Runs call or a 503). Economy's token for it carries **`runs-status`**,
+  a role of its own for `GET /internal/v1/runs/{runId}` (review: `runs-internal` would also let Economy read step inputs,
+  each read a verify attempt); the verifier's `runs-internal` is refused there. 4b adds the role and the `rpg-economy`
+  client to the realms.
+- **The copy (2.6, E12):** refuses a non-empty target (F23) and a source with parked run facts; copies from one repeatable-read
+  snapshot in one target transaction (`players` → `accounts`; the ledger without `pending` rows; `economy_processed_events`
+  too, F5); a `run_locks` row per Active or Verifying run (its start as `locked_at` and `started_seen_at`, its pool); the
+  identities set past the copied ids; every table's count and the sums of gems, dust and the ledger checked, recorded in
+  `economy_cutover`, any difference rolls it all back.
+
+Decisions made while building (for review):
+- **Tests:** `tests/Rpg.EconomyApi.Tests` (61: run locks F12-F15, the run start's idempotency, late starts and UUIDv7 order in
+  Postgres, roles and fence; endpoints over Economy's tables, F21, F22; payouts F3-F5, poison, the consumer on a broker incl. F4
+  and F21's pause, the lag per group; the Runs client; the copy incl. F23, tested against a source built by the API's own
+  migration scripts; `CardRuleTests`, 15 of the API's card-rule tests ported as they are: replays, request keys, concurrency,
+  duplicates, pity, the stored draw seed, pack inventory, refunds, dust, craft, the admin's versioning, isolation). **The rest
+  of the API suite's ~130 card, pack, wallet, reward-rule and session tests move in 4b** (user 2026-12-07: a shared fixture
+  over both hosts was weighed and dropped, the two services' global `Program` classes and the tests' API-only services make it
+  a rewrite; 4b ports the rest and deletes the API's copies).
+- The run start's display name is kept only when Economy makes the account row (as the API's `EnsurePlayer`).
+- Review round 2: a missing or unreadable `Cards:CatalogFile` / `Cards:SeedFile` stops the host (it would refuse every run
+  start for good), and readiness has a `catalog` check (not ready until the seeder's first pass); the lock-fact counters and
+  the orphan-check counters are recorded after their commit; while payouts are paused the redrive takes a parked `RunStarted`
+  or `RunEnded` named by its `eventId` (nothing that can pay); `--copy-from=<connection>` is understood; the API maps
+  `CardFailure.ServiceUnavailable` to 503 1501 too (latent there).
+- `ClientCredentialsTokens` refuses a 200 without an `access_token` (`TokenException`, never cached), for the worker too.
+- `Rpg.EconomyApi --copy-from` reads the source from `ConnectionStrings:CopySource` when no value follows (the password stays
+  off the command line).
+- Review round 3: cache invalidations wait for Redis' first connect (2 s at most) instead of being dropped while it connects,
+  and every (re)connect bumps the catalog generation; the run start's replay must ask for the same party (stored in
+  `run_locks.party`, sorted), else 409 1407; the orphan check counts a misconfigured client or an unexpected body as Runs
+  unavailable (503, never 500) and `Runs:TokenEndpoint` must be empty or absolute; the API's 503 1501 carries its Retry-After.
+- Review round 3's late-start finding: decided (user 2026-12-07) and built in 4a, Economy only, by UUIDv7 order (above).
+- Open for 4b: a start Runs refuses because the previous run is still Verifying would leave an orphan lock that unlocks the
+  verifying run's cards early; Runs checks Active/Verifying before calling Economy (2.3's order).
+

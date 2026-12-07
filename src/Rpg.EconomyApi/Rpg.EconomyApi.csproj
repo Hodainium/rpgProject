@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- Spec economy-split E1: the Economy service on :5400. Wallets, ledgers, reward rules and cycles, completion marks, the card
+       catalog and collection, packs and the account session, in its own database (economy-postgres, rpg_economy). Pays verified
+       battles from run.verified and keeps the run locks from run.facts. Never connects to the Runs database; no game logic. -->
+  <PropertyGroup>
+    <UserSecretsId>rpg-economy</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rpg.EconomyApi.Tests" />
+    <ProjectReference Include="..\Rpg.Contracts\Rpg.Contracts.csproj" />
+    <ProjectReference Include="..\Rpg.Economy\Rpg.Economy.csproj" />
+    <ProjectReference Include="..\Rpg.Hosting\Rpg.Hosting.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Applied in name order by EconomyMigrations (the shared runner). -->
+    <EmbeddedResource Include="Migrations\*.sql" LogicalName="Rpg.EconomyApi.Migrations.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Rpg.Hosting.Auth" />
+    <Using Include="Rpg.Hosting.Facts" />
+    <Using Include="Rpg.Hosting.Kafka" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="StackExchange.Redis" />
+    <PackageReference Include="Confluent.Kafka" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.Http" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
+    <PackageReference Include="OpenTelemetry.Exporter.Prometheus.AspNetCore" />
+  </ItemGroup>
+
+</Project>

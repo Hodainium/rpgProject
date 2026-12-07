@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Spec economy-split 6 (PR 4a): the Economy service alone against real Postgres, Redis and Kafka (Redpanda) in Docker. Docker is required. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
+    <PackageReference Include="Testcontainers.Redis" />
+    <PackageReference Include="Testcontainers.Redpanda" />
+    <PackageReference Include="Confluent.Kafka" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rpg.EconomyApi\Rpg.EconomyApi.csproj" />
+    <!-- The fact topics' creation (the tests play Runs' part). -->
+    <ProjectReference Include="..\..\src\Rpg.Verification\Rpg.Verification.csproj" />
+    <ProjectReference Include="..\..\src\Rpg.Client\Rpg.Client.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The same containers and test tokens as the API tests (one definition of each). -->
+    <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\StackFixture.cs" Link="Infrastructure\StackFixture.cs" />
+    <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\TestTokens.cs" Link="Infrastructure\TestTokens.cs" />
+    <!-- The account-session helpers of the ported card-rule tests (session and version filled in, as the API suite's). -->
+    <Compile Include="..\Rpg.GameServerApi.Tests\AccountTestExtensions.cs" Link="Infrastructure\AccountTestExtensions.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <Using Include="Rpg.Hosting.Auth" />
+    <Using Include="Rpg.Hosting.Facts" />
+    <Using Include="Rpg.Hosting.Kafka" />
+  </ItemGroup>
+
+</Project>

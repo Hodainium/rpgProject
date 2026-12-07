@@ -50,10 +50,10 @@ internal static class CardSql
     public static Task LockNamedSharedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string name, CancellationToken ct) =>
         ExecAsync(connection, transaction, "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", ct, name);
 
-    public static Task EnsurePlayerAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId, string name,
-        DateTimeOffset now, CancellationToken ct) =>
+    public static Task EnsurePlayerAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, AccountSchema schema,
+        Guid playerId, string name, DateTimeOffset now, CancellationToken ct) =>
         ExecAsync(connection, transaction,
-            "INSERT INTO players (player_id, display_name, created_at) VALUES ($1, $2, $3) ON CONFLICT (player_id) DO NOTHING",
+            $"INSERT INTO {schema.AccountsTable} (player_id, display_name, created_at) VALUES ($1, $2, $3) ON CONFLICT (player_id) DO NOTHING",
             ct, playerId, name, now.ToUniversalTime());
 
     /// <summary>
@@ -61,11 +61,11 @@ internal static class CardSql
     /// call's session must be the player's current one, and (for a decision) the account must still be the version the screen
     /// showed. Null when both hold; nothing is written either way.
     /// </summary>
-    public static async Task<CardProblem?> FenceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
-        AccountFence fence, CancellationToken ct)
+    public static async Task<CardProblem?> FenceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, AccountSchema schema,
+        Guid playerId, AccountFence fence, CancellationToken ct)
     {
         long current;
-        await using (var select = Cmd(connection, transaction, "SELECT account_session FROM players WHERE player_id = $1", playerId))
+        await using (var select = Cmd(connection, transaction, $"SELECT account_session FROM {schema.AccountsTable} WHERE player_id = $1", playerId))
         {
             current = await select.ExecuteScalarAsync(ct) is long session ? session : 0;
         }
@@ -164,20 +164,6 @@ internal static class CardSql
         }
 
         return packs;
-    }
-
-    /// <summary>The player's Active or Verifying run: id, status, start. Null when there is none.</summary>
-    public static async Task<(Guid RunId, string Status, DateTimeOffset StartedAt)?> ActiveRunAsync(NpgsqlConnection connection,
-        NpgsqlTransaction? transaction, Guid playerId, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(
-            "SELECT run_id, status, started_at FROM runs WHERE player_id = $1 AND status IN ('Active', 'Verifying') LIMIT 1",
-            connection, transaction);
-        command.Parameters.Add(new NpgsqlParameter { Value = playerId });
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct)
-            ? (reader.GetGuid(0), reader.GetString(1), reader.GetFieldValue<DateTimeOffset>(2))
-            : null;
     }
 
     /// <summary>Eligible cards by rarity for a pack: in its sets, not core, not retired, sorted ordinally by id (spec 3.4).</summary>

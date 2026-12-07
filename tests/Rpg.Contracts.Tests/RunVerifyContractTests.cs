@@ -136,6 +136,24 @@ public class RunVerifyContractTests
                 Rpg.Contracts.Internal.StepInputReasons.RunGone, Rpg.Contracts.Internal.StepInputReasons.GenesisMissing });
     }
 
+    /// <summary>Spec economy-split 3.3: the calls between Runs and Economy are wire shapes; their JSON is pinned.</summary>
+    [Fact]
+    public void TheEconomyCalls_Json_IsPinned()
+    {
+        var id = Guid.Parse(RunId);
+        var player = Guid.Parse("11111111-2222-3333-4444-555555555555");
+        var run = $"\"runId\":\"{RunId}\"";
+        Assert.Equal("{" + run + ""","session":3,"characterIds":["warrior"],"displayName":"Ann"}""",
+            Json(new Rpg.Contracts.Internal.RunStartCheckRequest(id, 3, ["warrior"], "Ann")));
+        Assert.Equal("{" + run + ""","unlockedCharacterIds":["warrior"],"cardPool":["axe"],"lockedAt":"2026-11-08T12:00:00+00:00"}""",
+            Json(new Rpg.Contracts.Internal.RunStartCheckResponse(id, ["warrior"], ["axe"], At)));
+        Assert.Equal("{" + run + ""","unlockedCharacterIds":null,"cardPool":null,"lockedAt":"2026-11-08T12:00:00+00:00"}""",
+            Json(new Rpg.Contracts.Internal.RunStartCheckResponse(id, null, null, At)));   // no catalog yet: no pool
+        Assert.Equal("""{"session":3}""", Json(new Rpg.Contracts.Internal.SessionFenceRequest(3)));
+        Assert.Equal("{" + run + ""","playerId":"11111111-2222-3333-4444-555555555555","status":"Active","startedAt":"2026-11-08T12:00:00+00:00","endedAt":null}""",
+            Json(new Rpg.Contracts.Internal.RunStatusResponse(id, player, RunStatus.Active, At, null)));
+    }
+
     [Fact]
     public void AGenesisStepRequest_HasNoSnapshotNoHashAndNoActions()
     {
