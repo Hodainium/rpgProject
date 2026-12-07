@@ -32,6 +32,29 @@ groups:
         annotations:
           summary: "A step job was dead-lettered"
           description: "A step went to verify.steps.dlq (its reason is in run_steps.dead_letter_reason). Fix the cause, then POST /api/v1/admin/steps/redrive."
+      # Spec economy-split 5: Runs applies the workers' verdicts from verify.verdicts. A verdict Runs cannot apply is parked
+      # (parked_verdicts and verify.verdicts.dlq) and its step stays Pending. Runs falling behind on verdicts shows in
+      # VerifyLagGrowing above (a step is Pending until its verdict is applied).
+      - alert: VerdictsParked
+        expr: rpg_verdicts_parked > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A verification result could not be applied"
+          description: "Runs parked a result from verify.verdicts (see parked_verdicts: its error and attempts). Its step stays Pending and the player waits at the stairs. Fix the cause and re-drive it."
+      # Review (user 2026-12-06): a job for a step Runs does not know (404 unknown_step) is dropped with a warning; nothing
+      # else would show it. Runs never deletes steps yet (roadmap 7b, step-table retention), so today any is a bug: a job
+      # that names the wrong run or epoch, or a database that lost rows. Revisit when retention lands (late jobs for purged
+      # steps would be expected then).
+      - alert: VerifyJobsForUnknownSteps
+        expr: increase(rpg_step_input_seconds_count{outcome="not_found"}[10m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A verifier dropped a job for a step Runs does not know"
+          description: "The worker asked Runs for a step's input and got 404 unknown_step, so it dropped the job (the worker log names the run, epoch and step). Steps are never deleted yet: find why the job names a step that does not exist."
       - alert: VerifyWatchdogOrSweeper
         expr: increase(rpg_slot_watchdog_trips_total[10m]) > 0 or increase(rpg_stale_steps_requeued_total[10m]) > 0
         for: 0m

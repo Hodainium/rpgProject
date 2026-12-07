@@ -15,6 +15,15 @@ public class VerifyTopicsTests
             (VerifyTopics.Steps, VerifyTopics.DeadLetter, VerifyTopics.VerifierGroup, VerifyTopics.RetryGroup));
     }
 
+    /// <summary>Spec economy-split E5: the workers' results, Runs' consumer group of them and its dead-letter topic.</summary>
+    [Fact]
+    public void TheVerdictTopicAndGroup_ArePinned()
+    {
+        Assert.Equal(("verify.verdicts", "verify.verdicts.dlq", "rpg-runs-verdicts"),
+            (VerifyTopics.Verdicts, VerifyTopics.VerdictsDeadLetter, VerifyTopics.VerdictsGroup));
+        Assert.Equal(("fact-type", "schema-version"), (VerifyTopics.ResultKindHeader, VerifyTopics.SchemaVersionHeader));
+    }
+
     [Fact]
     public void TheHeaders_ArePinned()
     {

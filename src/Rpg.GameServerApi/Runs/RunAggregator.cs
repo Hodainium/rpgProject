@@ -3,9 +3,13 @@ using Npgsql;
 using Rpg.Contracts.Facts;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
+using Rpg.Economy;
 using Rpg.Verification;
 
-namespace Rpg.Economy;
+namespace Rpg.GameServerApi.Runs;
+
+// Spec economy-split E16: moved from Rpg.Economy. The aggregator is run authority; it lived in the economy module only while
+// settlement and the prefix shared a transaction (the pending gems still do until PR 3).
 
 /// <summary>Spec run-verify 3.4 (<c>Verify:*</c>), read by the aggregator.</summary>
 public sealed class RunVerifyOptions

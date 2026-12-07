@@ -5,6 +5,9 @@ using Npgsql;
 using Rpg.Contracts.Battle;
 using Rpg.Contracts.Serialization;
 using Rpg.Economy;
+using Rpg.GameServerApi.Infrastructure;
+using Rpg.GameServerApi.Observability;
+using Rpg.GameServerApi.Runs.Steps;
 using Rpg.Verification;
 
 namespace Rpg.VerifierWorker.Tests.Infrastructure;
@@ -14,7 +17,7 @@ public sealed record ReplayRun(ReplayRunStatus Status, ReplayResult? Result, str
 /// <summary>
 /// Settles one seeded battle the way a verifier step does (spec run-verify 2.2, 2.5): the guarded verdict and the settlement
 /// in one transaction with the gems pending, then the pending rows released as if the run's verified prefix reached the
-/// battle. The code under test is production's (<see cref="VerdictStore.CommitInTransactionAsync"/>, <see cref="PendingGems"/>);
+/// battle. The code under test is production's (<see cref="BattleVerdicts.CommitInTransactionAsync"/>, <see cref="PendingGems"/>);
 /// only the replay (a <see cref="FakeReplayRunner"/>) and the loop around it belong to the test. The settlement tests
 /// (settlement-outbox 2.2, economy-rewards, economy-challenges) were written against the per-battle worker, which is gone.
 /// </summary>
@@ -27,8 +30,8 @@ public sealed class BattleSettler(IServiceProvider services, FakeReplayRunner ru
     {
         var data = services.GetRequiredService<NpgsqlDataSource>();
         var clock = services.GetRequiredService<TimeProvider>();
-        var metrics = services.GetRequiredService<WorkerMetrics>();
-        var redis = services.GetRequiredService<VerifierRedis>();
+        var metrics = services.GetRequiredService<RpgMetrics>();
+        var redis = services.GetRequiredService<RedisConnection>();
         var state = services.GetRequiredService<WorkerState>();
         var settlement = services.GetRequiredService<IOptions<SettlementOptions>>().Value;
 
@@ -57,7 +60,7 @@ public sealed class BattleSettler(IServiceProvider services, FakeReplayRunner ru
         await using (var connection = await data.OpenConnectionAsync(ct))
         await using (var transaction = await connection.BeginTransactionAsync(ct))
         {
-            commit = await VerdictStore.CommitInTransactionAsync(connection, transaction, row, verdict, settlement, now, pending: true, ct);
+            commit = await BattleVerdicts.CommitInTransactionAsync(connection, transaction, row, verdict, settlement, now, pending: true, ct);
             if (!commit.Committed)
             {
                 await transaction.RollbackAsync(CancellationToken.None);
@@ -95,8 +98,17 @@ public sealed class BattleSettler(IServiceProvider services, FakeReplayRunner ru
 
         if (commit.Grants.Count > 0)
         {
-            metrics.GemsGranted("completion_mark", commit.Grants.Sum(g => g.Gems));
-            if (!await redis.InvalidateWalletAsync(row.PlayerId))
+            // The cached wallet is stale (fail open, as every cache write of Runs').
+            try
+            {
+                if (redis.Multiplexer is not { IsConnected: true } multiplexer)
+                {
+                    throw new NotConnectedException();
+                }
+
+                await multiplexer.GetDatabase().KeyDeleteAsync(VerifyPolicy.WalletKey(row.PlayerId));
+            }
+            catch (Exception ex) when (RedisConnection.IsError(ex))
             {
                 metrics.CacheError("delete");
             }

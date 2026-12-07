@@ -4,9 +4,8 @@ using NpgsqlTypes;
 using Rpg.Contracts.Battle;
 using Rpg.Contracts.Serialization;
 using Rpg.Economy;
-using Rpg.Verification;
 
-namespace Rpg.VerifierWorker;
+namespace Rpg.GameServerApi.Runs.Steps;
 
 /// <param name="ConditionsJson">The stored conditions, as text.</param>
 /// <param name="ActionLogJson">The stored action log, as text.</param>
@@ -20,40 +19,29 @@ public enum SettlementResult { None, Rejected, NoReward, NoRule, BadId, IgnoredF
 public sealed record CommitResult(bool Committed, SettlementResult Result, IReadOnlyList<Grant> Grants,
     SettlementSummary? Settlement = null);
 
-/// <summary>
-/// The worker's Postgres access (spec battle-verify 3.2, settlement-outbox 2.2). The verdict write is guarded by
-/// <c>status = 'Submitted'</c>: that conditional update, not a lock and not the queue, is what makes redelivery a no-op.
-/// </summary>
-public sealed class VerdictStore(NpgsqlDataSource dataSource)
+/// <summary>Configuration section <c>Settlement</c> (spec settlement-outbox 3.7; read by Runs since spec economy-split E5). What a boss pays is a server-owned rule (spec economy-rewards), not configuration.</summary>
+public sealed class SettlementOptions
 {
-    // The newest schema the worker writes: run_rollbacks and the void columns (spec drop-kafka).
-    public const string RequiredMigration = "0015_outbox_kafka.sql";   // spec kafka-jobs: the kafka outbox destination
+    public const string Section = "Settlement";
 
-    /// <summary>Blocks until the API has applied the verdict migration (the worker never migrates).</summary>
-    public async Task WaitForSchemaAsync(TimeSpan interval, CancellationToken ct)
-    {
-        while (true)
-        {
-            try
-            {
-                await using var command = dataSource.CreateCommand("SELECT 1 FROM schema_migrations WHERE name = $1");
-                command.Parameters.Add(new NpgsqlParameter { Value = RequiredMigration });
-                if (await command.ExecuteScalarAsync(ct) is not null)
-                {
-                    return;
-                }
-            }
-            catch (Exception ex) when (ex is NpgsqlException)
-            {
-                // Postgres down, or no migrations table yet: keep waiting.
-            }
-
-            await Task.Delay(interval, ct);
-        }
-    }
+    public bool Enabled { get; set; } = true;
 
     /// <summary>
-    /// The same writes inside a transaction the caller owns and commits (a verifier step's, spec run-verify 2.2). With
+    /// Added to a battle's <c>submitted_at</c> for the cycle key and <c>ends_at</c> (spec economy-challenges 1.2), so a test can
+    /// land in next week or after an event's end. Honoured in Development only; anywhere else it is ignored with a warning.
+    /// </summary>
+    public TimeSpan CycleClockOffset { get; set; } = TimeSpan.Zero;
+}
+
+/// <summary>
+/// A battle's verdict and its settlement (spec battle-verify 3.2, settlement-outbox 2.2; Runs' since spec economy-split E5).
+/// The verdict write is guarded by <c>status = 'Submitted'</c>: that conditional update, not a lock and not the queue, is what
+/// makes a second copy a no-op.
+/// </summary>
+public static class BattleVerdicts
+{
+    /// <summary>
+    /// The battle's verdict and settlement inside a transaction the caller owns and commits (a step verdict's, spec run-verify 2.2). With
     /// <paramref name="pending"/> the settlement leaves gems pending until the run's verified prefix reaches the battle.
     /// <see cref="CommitResult.Committed"/> false means the guarded update found the battle decided already: nothing was
     /// written and the caller should not commit on its account.

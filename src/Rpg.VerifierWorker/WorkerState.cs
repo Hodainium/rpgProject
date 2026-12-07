@@ -13,6 +13,9 @@ public sealed class WorkerState(IOptions<VerifierOptions> options)
 
     public bool Ready => _ready;
 
+    /// <summary>The worker's id on its results (spec economy-split 3.2): its static member id.</summary>
+    public string WorkerId => options.Value.EffectiveInstanceId;
+
     public void SetRulesetVersion(string version) => _rulesetVersion = version;
 
     public void SetReady(bool ready) => _ready = ready;

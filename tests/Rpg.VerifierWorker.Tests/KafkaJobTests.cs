@@ -48,7 +48,11 @@ public class KafkaJobTests(Stack stack)
             return worker.StepRunner.Honest(request);
         };
 
-    /// <summary>F1 (acceptance scenario 1): the relay produced a job twice; the second copy finds the step decided.</summary>
+    /// <summary>
+    /// F1 (acceptance scenario 1): the relay produced a job twice. Depending on timing the second copy finds the step decided
+    /// at Runs' input endpoint (409, the worker drops it, <c>duplicate</c>) or is replayed too and its verdict dropped by Runs'
+    /// step guard (<c>rpg.verdict_duplicates</c>, spec economy-split E5): one of the two, and one verdict either way.
+    /// </summary>
     [Fact]
     public async Task ADuplicateJob_IsOneVerdictAndOneSettlement()
     {
@@ -62,11 +66,15 @@ public class KafkaJobTests(Stack stack)
         await kafka.PublishStepAsync(StepJobOf(run, 0), headers: headers);   // same key, same message-id: same partition, in sequence
 
         await kafka.WaitUntilAsync(async () => await kafka.LagAsync() == 0, "both copies committed");
+        await kafka.WaitUntilAsync(() => Task.FromResult(Duplicates(worker) == 1), "the second copy dropped");
         Assert.Equal("Verified", await StatusAsync(worker, run, 0));
-        Assert.Equal(1, worker.StepRunner.Calls);   // the second copy never reached Godot: one verdict, one settlement transaction
-        Assert.Equal(1L, worker.Metrics.Count("rpg.step_jobs", "result=duplicate"));
-        Assert.Equal(1L, worker.Metrics.Count("rpg.step_jobs", "result=verified"));
+        Assert.InRange(worker.StepRunner.Calls, 1, 2);
+        Assert.Equal(1, worker.Metrics.Values("rpg.verdict_apply").Count - (int)worker.Metrics.Count("rpg.verdict_duplicates"));
     }
+
+    /// <summary>A copy the worker dropped (Runs answered it decided) plus a verdict Runs' guard dropped.</summary>
+    private static long Duplicates(WorkerHarness worker) =>
+        worker.Metrics.Count("rpg.step_jobs", "result=duplicate") + worker.Metrics.Count("rpg.verdict_duplicates");
 
     /// <summary>
     /// Spec kafka-jobs 5.1: a slot's time per job outside Godot, in three parts. Each job that ran Godot records its processor
@@ -97,37 +105,150 @@ public class KafkaJobTests(Stack stack)
         Assert.InRange(idle, 0, 60);
     }
 
-    /// <summary>F2 (acceptance scenario 2): the worker dies after the Postgres commit, before the offset commit.</summary>
+    /// <summary>
+    /// Spec economy-split F1: the worker dies after producing the verdict, before its transaction commits. A <c>read_committed</c>
+    /// reader (Runs) never sees that verdict; the restarted worker (same instance id, so the same transactional id) fences the
+    /// dead producer, aborts its open transaction, reads the job again and publishes its verdict once.
+    /// </summary>
     [Fact]
-    public async Task KilledAfterCommit_BeforeOffsetCommit_NoDoubleReward()
+    public async Task Worker_KilledMidTransaction_NoVisibleVerdict()
     {
-        var prefix = NewPrefix();
-        await using var first = await WorkerHarness.CreateAsync(stack, Group(prefix));
+        var settings = Group(NewPrefix(), more: new() { ["Verifier:InstanceId"] = $"worker-{Guid.NewGuid():N}" });
+        await using var first = await WorkerHarness.CreateAsync(stack, settings);
         using var kafka = await KafkaTools.OpenAsync(stack, first);
         var run = await first.SeedRunAsync();
-        first.Steps.AfterCommit = async () =>
-        {
-            first.StepConsumer.SimulateCrash();
-            await Task.Delay(500);   // the poll loop sees the crash before this job's result could reach it
-        };
+        first.Kafka.AbandonBeforeCommit = () => true;
         await first.StartStepConsumerAsync(Ct);
         await kafka.PublishStepAsync(StepJobOf(run, 0));
-        await kafka.WaitUntilAsync(Verified(first, run), "the first worker's verdict");
-        await Task.Delay(1000, Ct);
-        Assert.True(await kafka.LagAsync() >= 1, "the offset was never committed");
+        await kafka.WaitUntilAsync(() => Task.FromResult(first.Metrics.Count("rpg.worker_transactions", "outcome=aborted") == 1),
+            "the transaction left open");
 
-        await using var second = await WorkerHarness.CreateAsync(stack, Group(prefix), postgres: first.Postgres);
+        Assert.Empty(kafka.Read(VerifyTopics.Verdicts, TimeSpan.FromSeconds(3), atLeast: 0));
+        Assert.Equal("Pending", await StatusAsync(first, run, 0));
+        // (The group's offset is not read here: with a transactional offset commit pending, the coordinator answers
+        // UNSTABLE_OFFSET_COMMIT until the transaction ends, and the read times out. The empty topic and the Pending step show it.)
+
+        await using var second = await WorkerHarness.CreateAsync(stack, settings, postgres: first.Postgres);
         await second.StartStepConsumerAsync(Ct);
 
-        await kafka.WaitUntilAsync(async () => await kafka.LagAsync() == 0, "the job read again and committed", TimeSpan.FromSeconds(45));
-        Assert.Equal(1L, second.Metrics.Count("rpg.step_jobs", "result=duplicate"));
-        Assert.Equal(0, second.StepRunner.Calls);
-        Assert.Equal(1, first.StepRunner.Calls);
+        await kafka.WaitUntilAsync(Verified(second, run), "the job run again by the restarted worker", TimeSpan.FromSeconds(45));
+        await kafka.WaitUntilAsync(async () => await kafka.LagAsync() == 0, "its offset committed");
+        Assert.Equal((1, 1), (first.StepRunner.Calls, second.StepRunner.Calls));
+        Assert.Single(kafka.Read(VerifyTopics.Verdicts, TimeSpan.FromSeconds(5)));   // the aborted verdict never became visible
+        Assert.Equal(0L, first.Metrics.Count("rpg.verdict_duplicates") + second.Metrics.Count("rpg.verdict_duplicates"));
     }
 
-    /// <summary>F4: the verdict commits, the offset commit fails: the job is read again and found decided.</summary>
+    /// <summary>
+    /// Spec economy-split F1b: a zombie (a worker whose partition moved in a rebalance) commits its job's transaction with the
+    /// group metadata it read the job under. The coordinator refuses it: the worker reports <c>fenced</c>, nothing it produced
+    /// becomes visible, and its producer stays usable for the next job.
+    /// </summary>
     [Fact]
-    public async Task AFailedOffsetCommit_RereadsTheJobHarmlessly()
+    public async Task Worker_Zombie_Fenced()
+    {
+        var prefix = NewPrefix();
+        await using var worker = await WorkerHarness.CreateAsync(stack, Group(prefix, partitions: 1));
+        using var kafka = await KafkaTools.OpenAsync(stack, worker);
+        var run = await worker.SeedRunAsync();
+        await kafka.PublishStepAsync(StepJobOf(run, 0));
+        var config = KafkaClients.Consumer(worker.Kafka.Options, "zombie", instanceId: null, clientId: "zombie");
+
+        using var old = new Confluent.Kafka.ConsumerBuilder<string, byte[]>(config).Build();
+        old.Subscribe(worker.Kafka.Topic(VerifyTopics.Steps));
+        var job = ConsumeOne(old);
+        var stale = old.ConsumerGroupMetadata;
+        old.Close();   // the group moves to a new generation when the next member joins
+        using var next = new Confluent.Kafka.ConsumerBuilder<string, byte[]>(config).Build();
+        next.Subscribe(worker.Kafka.Topic(VerifyTopics.Steps));
+        Assert.Equal(job.Offset, ConsumeOne(next).Offset);   // the new owner reads the same job
+
+        var verdict = new OutgoingMessage(VerifyTopics.Verdicts, WorkerKafka.Message("zombie", [1], new Confluent.Kafka.Headers()));
+        var outcome = worker.Kafka.Commit([verdict], [new Confluent.Kafka.TopicPartitionOffset(job.TopicPartition, job.Offset + 1)], stale);
+
+        Assert.Equal(TransactionOutcome.Fenced, outcome);
+        Assert.Empty(kafka.Read(VerifyTopics.Verdicts, TimeSpan.FromSeconds(3), atLeast: 0));
+        Assert.Equal(TransactionOutcome.Committed, worker.Kafka.Commit([verdict],
+            [new Confluent.Kafka.TopicPartitionOffset(job.TopicPartition, job.Offset + 1)], next.ConsumerGroupMetadata));
+        Assert.Single(kafka.Read(VerifyTopics.Verdicts, TimeSpan.FromSeconds(5)));
+        Assert.Equal(job.Offset.Value + 1, next.Committed([job.TopicPartition], TimeSpan.FromSeconds(10)).Single().Offset.Value);
+        next.Close();
+    }
+
+    /// <summary>
+    /// A verdict Kafka refuses for good (larger than the producer's message.max.bytes) is <c>Refused</c>, not <c>Aborted</c>:
+    /// the step loop then commits the job's dead letter instead of reading and running it again for ever. Nothing of the refused
+    /// transaction is visible, and the producer stays usable.
+    /// </summary>
+    [Fact]
+    public async Task AVerdictTooLarge_IsRefused_AndTheProducerStaysUsable()
+    {
+        var prefix = NewPrefix();
+        await using var worker = await WorkerHarness.CreateAsync(stack, Group(prefix, partitions: 1));
+        using var kafka = await KafkaTools.OpenAsync(stack, worker);
+        var run = await worker.SeedRunAsync();
+        await kafka.PublishStepAsync(StepJobOf(run, 0));
+        using var consumer = new Confluent.Kafka.ConsumerBuilder<string, byte[]>(
+            KafkaClients.Consumer(worker.Kafka.Options, "large", instanceId: null, clientId: "large")).Build();
+        consumer.Subscribe(worker.Kafka.Topic(VerifyTopics.Steps));
+        var job = ConsumeOne(consumer);
+        var offsets = new[] { new Confluent.Kafka.TopicPartitionOffset(job.TopicPartition, job.Offset + 1) };
+
+        var huge = new OutgoingMessage(VerifyTopics.Verdicts, WorkerKafka.Message("large", new byte[4 * 1024 * 1024], new Confluent.Kafka.Headers()));
+        Assert.Equal(TransactionOutcome.Refused, worker.Kafka.Commit([huge], offsets, consumer.ConsumerGroupMetadata));
+
+        var deadLetter = new OutgoingMessage(VerifyTopics.DeadLetter, WorkerKafka.Message("large", [1], new Confluent.Kafka.Headers()));
+        Assert.Equal(TransactionOutcome.Committed, worker.Kafka.Commit([deadLetter], offsets, consumer.ConsumerGroupMetadata));
+        Assert.Empty(kafka.Read(VerifyTopics.Verdicts, TimeSpan.FromSeconds(3), atLeast: 0));
+        Assert.Single(kafka.Read(VerifyTopics.DeadLetter, TimeSpan.FromSeconds(5)));
+        Assert.Equal(1L, worker.Metrics.Count("rpg.worker_transactions", "outcome=refused"));
+        consumer.Close();
+    }
+
+    private static Confluent.Kafka.ConsumeResult<string, byte[]> ConsumeOne(Confluent.Kafka.IConsumer<string, byte[]> consumer)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (consumer.Consume(TimeSpan.FromMilliseconds(200)) is { Message: not null } result)
+            {
+                return result;
+            }
+        }
+
+        throw new TimeoutException("no message within 30 s");
+    }
+
+    /// <summary>
+    /// Spec economy-split F2 (acceptance scenario 2): Runs' verdict consumer dies after its Postgres commit, before its offset
+    /// commit. The result is handled again; the step guard finds the step decided: <c>duplicate</c>, nothing applied twice.
+    /// </summary>
+    [Fact]
+    public async Task VerdictConsumer_KilledAfterCommit()
+    {
+        await using var worker = await WorkerHarness.CreateAsync(stack);
+        using var kafka = await KafkaTools.OpenAsync(stack, worker);
+        var run = await worker.SeedRunAsync();
+        var kills = 0;
+        worker.Applier.AfterCommitHook = () => Interlocked.Increment(ref kills) == 1
+            ? throw new InvalidOperationException("killed after the commit")
+            : Task.CompletedTask;
+        await worker.StartStepConsumerAsync(Ct);
+
+        await kafka.PublishStepAsync(StepJobOf(run, 0));
+
+        await kafka.WaitUntilAsync(() => Task.FromResult(worker.Metrics.Count("rpg.verdict_duplicates") == 1), "the result read again");
+        Assert.Equal("Verified", await StatusAsync(worker, run, 0));
+        Assert.Equal(1, worker.StepRunner.Calls);
+        Assert.Equal(2, kills);
+        Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM run_steps WHERE run_id = $1 AND status = 'Verified'", run.RunId));
+    }
+
+    /// <summary>
+    /// F4: the job's transaction fails (here before its commit): nothing was published and the offset did not move, so the job
+    /// is read again, replayed again (the worker keeps no state) and its verdict published once.
+    /// </summary>
+    [Fact]
+    public async Task AFailedTransaction_RereadsTheJob_AndPublishesOnce()
     {
         await using var worker = await WorkerHarness.CreateAsync(stack);
         using var kafka = await KafkaTools.OpenAsync(stack, worker);
@@ -144,11 +265,12 @@ public class KafkaJobTests(Stack stack)
 
         await kafka.PublishStepAsync(StepJobOf(run, 0));
 
-        await kafka.WaitUntilAsync(async () => await kafka.LagAsync() == 0, "the second commit");
-        Assert.Equal("Verified", await StatusAsync(worker, run, 0));
+        await kafka.WaitUntilAsync(Verified(worker, run), "the verdict");
+        await kafka.WaitUntilAsync(async () => await kafka.LagAsync() == 0, "the second transaction");
         Assert.Equal(1L, worker.Metrics.Count("rpg.kafka_commit_failures"));
-        Assert.Equal(1L, worker.Metrics.Count("rpg.step_jobs", "result=duplicate"));
-        Assert.Equal(1, worker.StepRunner.Calls);
+        Assert.Equal(2, worker.StepRunner.Calls);
+        Assert.Single(kafka.Read(VerifyTopics.Verdicts, TimeSpan.FromSeconds(5)));
+        Assert.Equal(0L, worker.Metrics.Count("rpg.verdict_duplicates"));
     }
 
     /// <summary>F5: a replay far longer than max.poll.interval.ms: the partition is paused and the loop keeps polling.</summary>
@@ -200,12 +322,14 @@ public class KafkaJobTests(Stack stack)
         await kafka.WaitUntilAsync(async () => await kafka.LagAsync() == 0, "every offset committed", TimeSpan.FromSeconds(30));
         foreach (var run in runs)
         {
-            Assert.Equal("Verified", await StatusAsync(first, run, 0));
+            await kafka.WaitUntilAsync(Verified(first, run), "each step's verdict");
         }
 
-        // Exactly one verdict per step: the moved job was decided once, the other copy found it decided.
-        Assert.Equal(2L, first.Metrics.Count("rpg.step_jobs", "result=verified") + second.Metrics.Count("rpg.step_jobs", "result=verified"));
-        Assert.Equal(1L, first.Metrics.Count("rpg.step_jobs", "result=duplicate") + second.Metrics.Count("rpg.step_jobs", "result=duplicate"));
+        // Exactly one verdict per step reaches Runs: the moved job's first run skipped its transaction (or was fenced, F1b), and
+        // either its second copy found the step decided (409) or Runs' guard dropped the later verdict.
+        var verdicts = kafka.Read(VerifyTopics.Verdicts, TimeSpan.FromSeconds(5), atLeast: 2);
+        var duplicates = first.Metrics.Count("rpg.verdict_duplicates") + second.Metrics.Count("rpg.verdict_duplicates");
+        Assert.Equal(2, verdicts.Count - (int)duplicates);
     }
 
     /// <summary>F7: a crashed worker that does not come back: its partitions move within the session timeout and its job runs again.</summary>
@@ -262,7 +386,7 @@ public class KafkaJobTests(Stack stack)
         await Task.Delay(300, Ct);
         await using var restarted = await WorkerHarness.CreateAsync(stack, settings, postgres: first.Postgres);
         var started = DateTime.UtcNow;
-        await restarted.StartStepConsumerAsync(Ct);
+        await restarted.StartStepConsumerAsync(Ct, verdicts: false);   // two verdict consumers run already; this times the step consumer
         await kafka.WaitUntilAsync(() => Task.FromResult(restarted.Metrics.Count("rpg.kafka_rebalances", "event=assigned") >= 1),
             "the restarted member's partitions", TimeSpan.FromSeconds(30));
 
@@ -367,7 +491,7 @@ public class KafkaJobTests(Stack stack)
 
         await worker.StepConsumer.StopAsync(Ct);
 
-        Assert.Equal("Verified", await StatusAsync(worker, run, 0));
+        await kafka.WaitUntilAsync(Verified(worker, run), "the verdict applied by Runs");
         Assert.Equal(produced.Offset.Value + 1, await kafka.CommittedAsync(produced.Partition.Value));
         Assert.False(worker.State.Ready);
     }

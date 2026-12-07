@@ -47,6 +47,48 @@ public class RedriveTests(StackFixture stack)
         Assert.Equal(HttpStatusCode.Forbidden, steps.StatusCode);
     }
 
+    /// <summary>
+    /// Spec economy-split F20: a worker's result Runs parked is applied again by the operator (ops-admin); one that is still
+    /// unreadable stays parked. A player is refused.
+    /// </summary>
+    [Fact]
+    public async Task VerdictRedrive_AppliesParkedResults_AndKeepsTheUnreadable()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: new Dictionary<string, string?>(Ops) { ["Verdicts:Enabled"] = "false" });
+        var client = await ClientAsync(factory, "alice");
+        var run = await client.StartFencedRunAsync(Start, Ct);
+        var verdict = new Rpg.Contracts.Runs.StepVerdict(Rpg.Contracts.Battle.ReplayVerdict.Verified, null, null, null, "", "genesis-hash",
+            System.Text.Json.JsonDocument.Parse("""{"schemaVersion":1,"genesis":true}""").RootElement, [], null, ApiFactory.TestRuleset,
+            "test", DateTimeOffset.UtcNow);
+        var result = new Rpg.Contracts.Runs.VerifyStepResult(Guid.Parse(run.RunId), 0, 0, 1, Rpg.Contracts.Runs.StepResultKind.Verdict,
+            verdict, null, "worker-test", DateTimeOffset.UtcNow);
+        await ParkAsync(factory, Guid.NewGuid(), 0, Rpg.Verification.VerifyKafka.ResultBody(result));
+        await ParkAsync(factory, Guid.NewGuid(), 1, "not a result"u8.ToArray());
+
+        using var refused = await Http(factory, "alice").PostAsJsonAsync("/api/v1/admin/verdicts/redrive", new ParkedRedriveRequest(), Ct);
+        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        using var response = await Http(factory, "operator").PostAsJsonAsync("/api/v1/admin/verdicts/redrive", new ParkedRedriveRequest(), Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(new ParkedRedriveResponse(1, 1), await response.Content.ReadFromJsonAsync<ParkedRedriveResponse>(Ct));
+        Assert.Equal(1L, await ScalarAsync(factory, $"SELECT count(*) FROM run_steps WHERE run_id = '{run.RunId}' AND step_no = 0 AND status = 'Verified'"));
+        Assert.Equal(1L, await ScalarAsync(factory, $"SELECT count(*) FROM runs WHERE run_id = '{run.RunId}' AND genesis_hash = 'genesis-hash'"));
+    }
+
+    private static async Task ParkAsync(ApiFactory factory, Guid id, long offset, byte[] value)
+    {
+        await using var command = factory.Services.GetRequiredService<Npgsql.NpgsqlDataSource>().CreateCommand(
+            """
+            INSERT INTO parked_verdicts (event_id, topic, partition, "offset", type, key, value, headers, reason, attempts)
+            VALUES ($1, $2, 0, $3, 'Verdict', 'k', $4, '[]', 'test', 3)
+            """);
+        command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = id });
+        command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = factory.TopicPrefix + VerifyTopics.Verdicts });
+        command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = offset });
+        command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = value });
+        await command.ExecuteNonQueryAsync(Ct);
+    }
+
     [Fact]
     public async Task OutboxRedrive_MakesDeadLetteredRowsLeasableAgain_AndRefusesTheRabbitDestination()
     {
@@ -117,6 +159,39 @@ public class RedriveTests(StackFixture stack)
             $"SELECT count(*) FROM outbox WHERE type = 'VerifyStepJob' AND key = '{live.RunId}/0/0'"));   // the original and the fresh job
         Assert.Equal(1L, await ScalarAsync(factory,
             $"SELECT count(*) FROM run_steps WHERE run_id = '{ended.RunId}' AND dead_lettered_at IS NOT NULL"));
+    }
+
+    /// <summary>
+    /// Spec economy-split 2.1: a redrive starts a new requeue generation and its job carries it. A dead-letter result of the
+    /// old generation that comes later (a copy of the old job still in a retry tier) is stale: the redriven step stays live.
+    /// The new generation's own dead letter still marks it.
+    /// </summary>
+    [Fact]
+    public async Task StepRedrive_NewGeneration_AStaleDeadLetterResultMarksNothing()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: new Dictionary<string, string?>(Ops) { ["Verdicts:Enabled"] = "false" });
+        var run = await (await ClientAsync(factory, "alice")).StartFencedRunAsync(Start, Ct);
+        var applier = factory.Services.GetRequiredService<Rpg.GameServerApi.Runs.Steps.VerdictApplier>();
+        Rpg.Contracts.Runs.VerifyStepResult Dead(int gen) => new(Guid.Parse(run.RunId), 0, 0, 5,
+            Rpg.Contracts.Runs.StepResultKind.DeadLettered, null, "attempts", "worker-test", DateTimeOffset.UtcNow, gen);
+        var step = $"run_id = '{run.RunId}' AND step_no = 0";
+
+        Assert.Equal("dead_lettered", await applier.ApplyAsync(Dead(0), Ct));
+        using (var response = await Http(factory, "operator").PostAsJsonAsync("/api/v1/admin/steps/redrive", new RedriveRequest(), Ct))
+        {
+            Assert.Equal(1, (await response.Content.ReadFromJsonAsync<RedriveResponse>(Ct))!.Rows);
+        }
+
+        Assert.Equal(1L, await ScalarAsync(factory, $"SELECT count(*) FROM run_steps WHERE {step} AND requeue_gen = 1 AND dead_lettered_at IS NULL"));
+        Assert.Equal(1L, await ScalarAsync(factory,
+            $"SELECT count(*) FROM outbox WHERE type = 'VerifyStepJob' AND key = '{run.RunId}/0/0' AND (payload->>'requeueGen')::int = 1"));
+
+        Assert.Equal("stale", await applier.ApplyAsync(Dead(0), Ct));
+        Assert.Equal(1L, await ScalarAsync(factory, $"SELECT count(*) FROM run_steps WHERE {step} AND dead_lettered_at IS NULL"));
+
+        Assert.Equal("dead_lettered", await applier.ApplyAsync(Dead(1), Ct));
+        Assert.Equal("duplicate", await applier.ApplyAsync(Dead(1), Ct));
+        Assert.Equal(1L, await ScalarAsync(factory, $"SELECT count(*) FROM run_steps WHERE {step} AND dead_lettered_at IS NOT NULL"));
     }
 
     private static async Task ExecuteAsync(ApiFactory factory, string sql)

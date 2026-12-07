@@ -1,0 +1,2 @@
+rpg_run_rollbacks_total\{[^}]*reason="Illegal"[^}]*terminal="false"[^}]*\} 1( |$)
+rpg_anticheat_events_total\{[^}]*kind="Illegal"[^}]*\} 1( |$)

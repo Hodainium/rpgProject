@@ -10,7 +10,7 @@
   "panels": [
     {
       "id": 1, "type": "timeseries", "title": "Step jobs by result (per second)",
-      "description": "Worker: verified / rejected / malformed / duplicate / superseded / runner_error / retry / dead_letter / ruleset / postponed / run_gone.",
+      "description": "Worker, one series per result: verified / rejected / malformed / retry / dead_letter / ruleset / postponed, and the jobs Runs answered without a run: duplicate / superseded / run_gone / requeued / not_found. A verdict Kafka refuses (too large) counts under its verdict and again as dead_letter (its dead letter is what the worker commits), so never add these series into one total.",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
       "targets": [{ "expr": "sum by (result) (rate(rpg_step_jobs_total[1m]))", "legendFormat": "{{result}}" }]
     },
@@ -46,8 +46,8 @@
       "targets": [{ "expr": "rpg_verify_consumer_lag", "legendFormat": "{{topic}}" }]
     },
     {
-      "id": 6, "type": "stat", "title": "Messages kept in verify.steps.dlq (14 days)",
-      "description": "Spec kafka-jobs 5.1: everything the DLQ still holds within retention, including dead letters already redriven. Open dead letters are run_steps.dead_lettered_at in Postgres.",
+      "id": 6, "type": "stat", "title": "Dead-lettered steps waiting for a redrive",
+      "description": "rpg_verify_dlq_messages: undecided steps with run_steps.dead_lettered_at set (Postgres; since the economy-split review, user 2026-12-06), whoever dead-lettered them (a worker, or Runs: input_error, genesis_missing). POST /api/v1/admin/steps/redrive sends them back. verify.steps.dlq keeps the messages for inspection only.",
       "gridPos": { "h": 8, "w": 6, "x": 12, "y": 16 },
       "targets": [{ "expr": "rpg_verify_dlq_messages" }]
     },
@@ -141,6 +141,27 @@
         { "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_step_pickup_delay_seconds_bucket{attempt=\"first\"}[5m])))", "legendFormat": "p50" },
         { "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_step_pickup_delay_seconds_bucket{attempt=\"first\"}[5m])))", "legendFormat": "p95" },
         { "expr": "histogram_quantile(0.99, sum by (le) (rate(rpg_step_pickup_delay_seconds_bucket{attempt=\"first\"}[5m])))", "legendFormat": "p99" }
+      ]
+    },
+    {
+      "id": 42, "type": "timeseries", "title": "Verification end to end (p50 / p95) and verdict apply (p95)",
+      "description": "Spec economy-split 5: a step's creation to its verdict applied by Runs (outbox, broker, input call, Godot, verify.verdicts, apply), by step kind; and Runs' apply transaction alone by result.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 72 },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        { "expr": "histogram_quantile(0.5, sum by (le, kind) (rate(rpg_verify_end_to_end_seconds_bucket[5m])))", "legendFormat": "end to end p50 {{kind}}" },
+        { "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(rpg_verify_end_to_end_seconds_bucket[5m])))", "legendFormat": "end to end p95 {{kind}}" },
+        { "expr": "histogram_quantile(0.95, sum by (le, result) (rate(rpg_verdict_apply_seconds_bucket[5m])))", "legendFormat": "apply p95 {{result}}" }
+      ]
+    },
+    {
+      "id": 43, "type": "timeseries", "title": "Worker transactions, step inputs and duplicate verdicts (per minute)",
+      "description": "Spec economy-split E4-E6: the workers' Kafka transactions by outcome (aborted or fenced: the job is read again), Runs' answers to the input call, and verdicts the step guard dropped (near 0 with transactions; a batch retried message by message after a failure also counts what it had applied).",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 72 },
+      "targets": [
+        { "expr": "sum by (outcome) (increase(rpg_worker_transactions_total[1m]))", "legendFormat": "tx {{outcome}}" },
+        { "expr": "sum by (outcome) (increase(rpg_step_input_requests_total[1m]))", "legendFormat": "input {{outcome}}" },
+        { "expr": "sum(increase(rpg_verdict_duplicates_total[1m]))", "legendFormat": "duplicates" }
       ]
     }
   ]

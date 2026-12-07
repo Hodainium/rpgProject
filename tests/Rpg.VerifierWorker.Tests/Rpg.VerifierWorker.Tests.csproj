@@ -26,7 +26,10 @@
     <Using Include="Rpg.Hosting.Auth" />
     <Using Include="Rpg.Hosting.Kafka" />
     <Using Include="Rpg.Hosting.Outbox" />
+    <Using Include="Rpg.Hosting.Facts" />
     <None Include="stubs\**" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Spec economy-split E4: StatelessWorkerTests checks the worker's own settings carry no connection string. -->
+    <None Include="..\..\src\Rpg.VerifierWorker\appsettings.json" Link="worker-appsettings.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

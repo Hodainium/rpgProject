@@ -13,11 +13,6 @@ public sealed class WorkerMetrics
 
     private readonly Counter<long> _jobs;
     private readonly Counter<long> _rejections;
-    private readonly Counter<long> _settlements;
-    private readonly Counter<long> _gems;
-    private readonly Counter<long> _ruleLookups;
-    private readonly Counter<long> _marks;
-    private readonly Counter<long> _cacheErrors;
     private readonly Histogram<double> _replayDuration;
     private readonly Histogram<double> _latency;
     private readonly Histogram<double> _godotCpu;
@@ -25,16 +20,8 @@ public sealed class WorkerMetrics
     // Spec run-verify 5.
     private readonly Counter<long> _stepJobs;
     private readonly Counter<long> _stepMismatches;
-    private readonly Counter<long> _fanin;
-    private readonly Counter<long> _floorsVerified;
-    private readonly Counter<long> _runVerdicts;
-    private readonly Counter<long> _rollbacks;
-    private readonly Counter<long> _ledgerTransitions;
-    private readonly Counter<long> _antiCheat;
     private readonly Histogram<double> _stepDuration;
-    private readonly Histogram<double> _stepWait;
     // Spec kafka-jobs 5.1 (added in the baseline commit, on RabbitMQ).
-    private readonly Histogram<double> _pickupDelay;
     private readonly Counter<long> _rebalances;
     private readonly Counter<long> _watchdogTrips;
     private readonly Counter<long> _commitFailures;
@@ -43,6 +30,10 @@ public sealed class WorkerMetrics
     private readonly Histogram<double> _outsideGodot;
     private readonly Histogram<double> _slotHandback;
     private readonly Histogram<double> _slotIdle;
+    // Spec economy-split 5: the claim check and the transactions.
+    private readonly Histogram<double> _stepInput;
+    private readonly Counter<long> _transactions;
+    private readonly Histogram<double> _transactionTime;
     private int _pausedPartitions;
     private int _busySlots;
 
@@ -51,21 +42,9 @@ public sealed class WorkerMetrics
         var meter = meterFactory.Create(MeterName);
         _stepJobs = meter.CreateCounter<long>("rpg.step_jobs", description: "Step jobs handled, by result (spec run-verify 5).");
         _stepMismatches = meter.CreateCounter<long>("rpg.step_mismatches", description: "Rejected steps by mismatch reason.");
-        _fanin = meter.CreateCounter<long>("rpg.fanin", description: "Aggregator runs by result.");
-        _floorsVerified = meter.CreateCounter<long>("rpg.floor_verified", description: "Floors whose log became verified.");
-        _runVerdicts = meter.CreateCounter<long>("rpg.run_verdicts", description: "Runs the verifier decided, by result (won | rejected).");
-        _rollbacks = meter.CreateCounter<long>("rpg.run_rollbacks", description: "Runs rolled back or ended by the verifier, by reason and terminal.");
-        _ledgerTransitions = meter.CreateCounter<long>("rpg.ledger_transitions", description: "Ledger rows moved to released or voided.");
-        _antiCheat = meter.CreateCounter<long>("rpg.anticheat_events", description: "Rollbacks the worker decided for a mismatch, by kind (the API counts the ones it decides at upload).");
         _stepDuration = meter.CreateHistogram<double>("rpg.step_duration", unit: "s",
             description: "Time of the Godot process of one step, by kind.",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.5, 1, 1.5, 2, 2.25, 2.5, 2.75, 3, 3.5, 4, 5, 7.5, 10, 20, 40, 90] });
-        _stepWait = meter.CreateHistogram<double>("rpg.step_queue_wait", unit: "s",
-            description: "A step's creation to its verdict committed.",
-            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [1, 2, 5, 10, 30, 60, 120, 300, 900] });
-        _pickupDelay = meter.CreateHistogram<double>("rpg.step_pickup_delay", unit: "s",
-            description: "A step's creation to a slot starting its job: outbox, broker and backlog, without Godot time (spec kafka-jobs 5.1).",
-            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300] });
         _rebalances = meter.CreateCounter<long>("rpg.kafka_rebalances", description: "Partition assignment changes, by event (assigned | revoked | lost).");
         meter.CreateObservableGauge("rpg.kafka_paused_partitions", () => Volatile.Read(ref _pausedPartitions),
             description: "Partitions paused right now (a running job each, or the slots are full).");
@@ -85,13 +64,16 @@ public sealed class WorkerMetrics
         _slotIdle = meter.CreateHistogram<double>("rpg.slot_idle", unit: "s",
             description: "A slot freed to its next job starting (includes time with no job waiting: read it beside the backlog).",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60] });
+        _stepInput = meter.CreateHistogram<double>("rpg.step_input", unit: "s",
+            description: "Asking Runs for a step's input, by outcome (ok | not_ready | gone | not_found | unreadable | unavailable; spec economy-split E4).",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10] });
+        _transactions = meter.CreateCounter<long>("rpg.worker_transactions",
+            description: "Kafka transactions of the worker (a finished job or a moved retry), by outcome (committed | aborted | fenced; spec economy-split E6).");
+        _transactionTime = meter.CreateHistogram<double>("rpg.worker_transaction", unit: "s",
+            description: "One worker transaction, begin to commit (or abort).",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 5, 15] });
         _jobs = meter.CreateCounter<long>("rpg.verify_jobs", description: "Verify jobs handled, by result.");
         _rejections = meter.CreateCounter<long>("rpg.battle_rejections", description: "Rejected battles by mismatch reason.");
-        _settlements = meter.CreateCounter<long>("rpg.settlements", description: "Settlements by result (spec settlement-outbox 5).");
-        _gems = meter.CreateCounter<long>("rpg.gems_granted", description: "Gems granted, by reason.");
-        _marks = meter.CreateCounter<long>("rpg.completion_marks", description: "Completion marks a settlement touched, by result (spec economy-challenges 5).");
-        _ruleLookups = meter.CreateCounter<long>("rpg.reward_rule_lookups", description: "Reward-rule lookups per beaten boss, by result (spec economy-rewards 5).");
-        _cacheErrors = meter.CreateCounter<long>("rpg.cache_errors", description: "Redis operations that failed and were skipped.");
         _replayDuration = meter.CreateHistogram<double>("rpg.verify_replay_duration", unit: "s",
             description: "Time of the Godot process, by result.",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.5, 1, 2, 5, 10, 20, 40, 60] });
@@ -131,34 +113,6 @@ public sealed class WorkerMetrics
     public void Rejection(MismatchReason reason) =>
         _rejections.Add(1, new KeyValuePair<string, object?>("reason", reason.ToString()));
 
-    /// <summary>result: new | existing.</summary>
-    public void CompletionMarks(string result, int count)
-    {
-        if (count > 0)
-        {
-            _marks.Add(count, new KeyValuePair<string, object?>("result", result));
-        }
-    }
-
-    /// <summary>result: found | missing | retired | expired. A rising missing count means a boss without a reward rule.</summary>
-    public void RewardRuleLookups(string result, int count)
-    {
-        if (count > 0)
-        {
-            _ruleLookups.Add(count, new KeyValuePair<string, object?>("result", result));
-        }
-    }
-
-    /// <summary>result: granted | no_reward | no_rule | bad_id | ignored_fact | already_marked | rejected.</summary>
-    public void Settlement(string result) => _settlements.Add(1, new KeyValuePair<string, object?>("result", result));
-
-    /// <summary>reason: completion_mark.</summary>
-    public void GemsGranted(string reason, int gems) => _gems.Add(gems, new KeyValuePair<string, object?>("reason", reason));
-
-    /// <summary>operation: set | delete.</summary>
-    public void CacheError(string operation) =>
-        _cacheErrors.Add(1, new KeyValuePair<string, object?>("operation", operation));
-
     /// <summary>result: verified | rejected | error.</summary>
     public void ReplayDuration(string result, TimeSpan duration) =>
         _replayDuration.Record(duration.TotalSeconds, new KeyValuePair<string, object?>("result", result));
@@ -176,10 +130,6 @@ public sealed class WorkerMetrics
     public void SlotHandback(TimeSpan time) => _slotHandback.Record(Math.Max(0, time.TotalSeconds));
 
     public void SlotIdle(TimeSpan time) => _slotIdle.Record(Math.Max(0, time.TotalSeconds));
-
-    /// <summary>attempt: first | retry (the job came back through a retry tier).</summary>
-    public void PickupDelay(TimeSpan delay, bool retry) => _pickupDelay.Record(Math.Max(0, delay.TotalSeconds),
-        new KeyValuePair<string, object?>("attempt", retry ? "retry" : "first"));
 
     /// <summary>event: assigned | revoked | lost.</summary>
     public void Rebalance(string what, int partitions)
@@ -202,36 +152,24 @@ public sealed class WorkerMetrics
     public void RetryHold(string tier, TimeSpan held) =>
         _retryHold.Record(Math.Max(0, held.TotalSeconds), new KeyValuePair<string, object?>("tier", tier));
 
-    public void StepWait(TimeSpan wait) => _stepWait.Record(Math.Max(0, wait.TotalSeconds));
-
     public void StepMismatch(Rpg.Contracts.Runs.StepMismatchReason reason) =>
         _stepMismatches.Add(1, new KeyValuePair<string, object?>("reason", reason.ToString()));
 
-    /// <summary>result: advanced | waiting | rolled_back | rejected | won | noop.</summary>
-    public void Fanin(string result) => _fanin.Add(1, new KeyValuePair<string, object?>("result", result));
 
-    public void FloorsVerified(int count)
+    /// <summary>outcome: ok | not_ready | gone | not_found | unreadable | unavailable.</summary>
+    public void StepInput(string outcome, TimeSpan elapsed) => _stepInput.Record(elapsed.TotalSeconds,
+        new KeyValuePair<string, object?>("outcome", outcome));
+
+    /// <summary>One transaction and its time (an abandoned one, the tests' crash, is counted as aborted).</summary>
+    public void WorkerTransaction(TransactionOutcome outcome, TimeSpan elapsed)
     {
-        if (count > 0)
+        _transactions.Add(1, new KeyValuePair<string, object?>("outcome", outcome switch
         {
-            _floorsVerified.Add(count);
-        }
+            TransactionOutcome.Committed => "committed",
+            TransactionOutcome.Fenced => "fenced",
+            TransactionOutcome.Refused => "refused",
+            _ => "aborted",
+        }));
+        _transactionTime.Record(elapsed.TotalSeconds);
     }
-
-    /// <summary>result: won | rejected.</summary>
-    public void RunVerdict(string result) => _runVerdicts.Add(1, new KeyValuePair<string, object?>("result", result));
-
-    public void RunRolledBack(string reason, bool terminal) => _rollbacks.Add(1,
-        new KeyValuePair<string, object?>("reason", reason), new KeyValuePair<string, object?>("terminal", terminal));
-
-    /// <summary>to: released | voided | pending.</summary>
-    public void LedgerTransition(string to, long gems)
-    {
-        if (gems > 0)
-        {
-            _ledgerTransitions.Add(gems, new KeyValuePair<string, object?>("to", to));
-        }
-    }
-
-    public void AntiCheat(string kind) => _antiCheat.Add(1, new KeyValuePair<string, object?>("kind", kind));
 }

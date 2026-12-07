@@ -9,7 +9,8 @@ namespace Rpg.GameServerApi.Battle;
 
 /// <summary>
 /// Recomputes rpg_battles_unverified, rpg_battle_oldest_unverified_age_seconds, the step gauges (Postgres) and
-/// rpg_verify_consumer_lag, rpg_verify_dlq_messages and rpg_kafka_partitions (the Kafka admin client, spec kafka-jobs 5.1)
+/// rpg_verify_dlq_messages (Postgres since the economy-split review), rpg_verify_consumer_lag and rpg_kafka_partitions (the
+/// Kafka admin client, spec kafka-jobs 5.1)
 /// every <c>Monitors:Interval</c> (spec battle-verify 5). A dependency that is down keeps its last value.
 /// </summary>
 public sealed class BattleVerifyMonitor(RunStore store, KafkaConnection kafka, RpgMetrics metrics,
@@ -41,6 +42,7 @@ public sealed class BattleVerifyMonitor(RunStore store, KafkaConnection kafka, R
             var (steps, oldestStep) = await store.PendingStepsAsync(ct);
             metrics.SetStepsPending(steps, oldestStep is null ? 0 : (clock.GetUtcNow() - oldestStep.Value).TotalSeconds);
             metrics.SetGemsPending(await store.PendingGemsAsync(ct));
+            metrics.SetDlqMessages(await store.DeadLetteredStepsAsync(ct));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -62,29 +64,38 @@ public sealed class BattleVerifyMonitor(RunStore store, KafkaConnection kafka, R
                 metrics.SetKafkaPartitions(topic.Name, partitions.GetValueOrDefault(topic.Name));   // 0: the topic is missing (F15)
             }
 
-            long Sum(IReadOnlyDictionary<int, PartitionOffsets> offsets) => offsets.Values.Sum(o => o.Work);
-            if (partitions.TryGetValue(VerifyTopics.Steps, out var steps))
+            // Every offset first (steps; retry: the three tiers; verdicts: Runs' own consumer, spec economy-split 5), then one
+            // read_committed peek for the small lags.
+            var read = new List<(string Label, string Topic, IReadOnlyDictionary<int, PartitionOffsets> Offsets)>();
+            async Task ReadAsync(string label, string topic, string group)
             {
-                metrics.SetConsumerLag("steps", Sum(await KafkaOffsets.ReadAsync(kafka, options.Topic(VerifyTopics.Steps),
-                    steps, options.Group(VerifyTopics.VerifierGroup))));
-            }
-
-            long retry = 0;
-            foreach (var tier in VerifyTopics.RetryTiers)
-            {
-                if (partitions.TryGetValue(tier.Topic, out var count))
+                if (partitions.TryGetValue(topic, out var count))
                 {
-                    retry += Sum(await KafkaOffsets.ReadAsync(kafka, options.Topic(tier.Topic), count,
-                        options.Group(VerifyTopics.RetryGroup)));
+                    read.Add((label, options.Topic(topic), await KafkaOffsets.ReadAsync(kafka, options.Topic(topic), count, options.Group(group))));
                 }
             }
 
-            metrics.SetConsumerLag("retry", retry);
-            if (partitions.TryGetValue(VerifyTopics.DeadLetter, out var dlq))
+            await ReadAsync("steps", VerifyTopics.Steps, VerifyTopics.VerifierGroup);
+            foreach (var tier in VerifyTopics.RetryTiers)
             {
-                // Nobody consumes the DLQ: everything kept is "in" it.
-                var offsets = await KafkaOffsets.ReadAsync(kafka, options.Topic(VerifyTopics.DeadLetter), dlq, null);
-                metrics.SetDlqMessages(offsets.Values.Sum(o => Math.Max(0, o.End - o.Earliest)));
+                await ReadAsync("retry", tier.Topic, VerifyTopics.RetryGroup);
+            }
+
+            await ReadAsync("verdicts", VerifyTopics.Verdicts, VerifyTopics.VerdictsGroup);
+
+            // Review (user 2026-12-06): these topics are written in Kafka transactions (the workers, the retry relay), and a
+            // commit marker takes an offset no consumer offset ever passes, so a partition's lag read 1 or 2 for ever once
+            // its last transaction committed. A partition whose lag is 2 or less is peeked with a read_committed reader (the
+            // stale-step sweeper's KafkaConnection.Drained) and counts 0 when nothing is left to read; a larger lag is
+            // reported as it is (under load it can still count a marker per transaction; the alerts read Postgres).
+            var small = read.SelectMany(r => r.Offsets.Where(kv => kv.Value.Work is > 0 and <= 2)
+                    .Select(kv => (new Confluent.Kafka.TopicPartition(r.Topic, kv.Key), Math.Max(kv.Value.Committed, kv.Value.Earliest), kv.Value.End)))
+                .ToList();
+            var drained = small.Count == 0 ? [] : await Task.Run(() => kafka.Drained(small, TimeSpan.FromSeconds(2)), ct);
+            foreach (var label in read.Select(r => r.Label).Distinct())
+            {
+                metrics.SetConsumerLag(label, read.Where(r => r.Label == label).Sum(r => r.Offsets.Sum(kv =>
+                    drained.Contains(new Confluent.Kafka.TopicPartition(r.Topic, kv.Key)) ? 0 : kv.Value.Work)));
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

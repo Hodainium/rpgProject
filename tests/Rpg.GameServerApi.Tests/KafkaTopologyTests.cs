@@ -43,6 +43,8 @@ public class KafkaTopologyTests(StackFixture stack)
         Assert.Equal(4, probe.Partitions(VerifyTopics.Steps));
         Assert.All(VerifyTopics.RetryTiers, t => Assert.Equal(2, probe.Partitions(t.Topic)));
         Assert.Equal(2, probe.Partitions(VerifyTopics.DeadLetter));
+        Assert.Equal(2, probe.Partitions(VerifyTopics.Verdicts));             // spec economy-split E5
+        Assert.Equal(1, probe.Partitions(VerifyTopics.VerdictsDeadLetter));
         var config = await probe.Admin.DescribeConfigsAsync([new Confluent.Kafka.Admin.ConfigResource
         {
             Type = Confluent.Kafka.Admin.ResourceType.Topic, Name = probe.Topic(VerifyTopics.Steps),
@@ -128,7 +130,10 @@ public class KafkaTopologyTests(StackFixture stack)
         }
     }
 
-    /// <summary>Spec kafka-jobs 5.1 (K9): the lag and the DLQ size come from the admin client, no exporter.</summary>
+    /// <summary>
+    /// Spec kafka-jobs 5.1 (K9): the lag comes from the admin client, no exporter. Since the economy-split review (user
+    /// 2026-12-06) the dead-letter gauge counts Runs' open dead letters (Postgres), not the messages verify.steps.dlq keeps.
+    /// </summary>
     [Fact]
     public async Task Monitor_ExportsTheConsumerLag_AndTheDeadLetters()
     {
@@ -153,16 +158,63 @@ public class KafkaTopologyTests(StackFixture stack)
         }
 
         await probe.ProduceAsync(VerifyTopics.RetryTiers[1].Topic, "k0", job);
-        await probe.ProduceAsync(VerifyTopics.DeadLetter, "k0", job);
+        await probe.ProduceAsync(VerifyTopics.DeadLetter, "k0", job);   // kept for inspection: not counted
         await probe.ProduceAsync(VerifyTopics.DeadLetter, "k1", job);
+        var alice = await (await ClientAsync(factory, "alice")).StartFencedRunAsync(
+            new RunStartRequest(ApiFactory.TestRuleset, "descent", ["warrior"], Session: null), Ct);
+        var bob = await (await ClientAsync(factory, "bob")).StartFencedRunAsync(new RunStartRequest(ApiFactory.TestRuleset, "descent", ["warrior"], Session: null), Ct);
+        await using (var dead = factory.Services.GetRequiredService<Npgsql.NpgsqlDataSource>().CreateCommand(
+                         $"""
+                          UPDATE run_steps SET dead_lettered_at = now(), dead_letter_reason = 'attempts';
+                          UPDATE runs SET status = 'Abandoned' WHERE run_id = '{bob.RunId}';
+                          """))
+        {
+            await dead.ExecuteNonQueryAsync(Ct);   // bob's run ended: no redrive can clear its dead letter, so it is not counted
+        }
 
         await factory.Services.GetRequiredService<BattleVerifyMonitor>().CountOnceAsync(Ct);
         var metrics = await PollMetricsAsync(factory, text => text.Contains("rpg_verify_consumer_lag"));
 
         Assert.Equal("3", Sample(metrics, "rpg_verify_consumer_lag", "topic=\"steps\""));
         Assert.Equal("1", Sample(metrics, "rpg_verify_consumer_lag", "topic=\"retry\""));
-        Assert.Equal("2", Unlabelled(metrics, "rpg_verify_dlq_messages"));
+        Assert.Equal("1", Unlabelled(metrics, "rpg_verify_dlq_messages"));   // alice's genesis step, not the two DLQ messages
         Assert.DoesNotContain("rpg_verify_queue_depth", metrics);   // spec kafka-jobs 5.1: removed
+    }
+
+    /// <summary>
+    /// Review (user 2026-12-06): a retry tier the relay has emptied ends in a commit marker its group's offset never passes
+    /// (lag 1 by the offsets alone); the read_committed peek finds nothing left and the gauge reads 0. A real job waiting
+    /// after it is still counted.
+    /// </summary>
+    [Fact]
+    public async Task Monitor_ACommitMarkerIsNoLag()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
+        await factory.KafkaReadyAsync();
+        using var probe = KafkaProbe.For(factory);
+        var job = VerifyKafka.Body(new VerifyStepJob(Guid.NewGuid(), 0, 1, ApiFactory.TestRuleset, DateTimeOffset.UtcNow));
+        using var producer = new ProducerBuilder<string, byte[]>(
+            Rpg.Hosting.Kafka.KafkaClients.TransactionalProducer(probe.Options(), "monitor-test", "monitor-test")).Build();
+        producer.InitTransactions(TimeSpan.FromSeconds(15));
+        producer.BeginTransaction();
+        var moved = await producer.ProduceAsync(probe.Topic(VerifyTopics.RetryTiers[0].Topic), new Message<string, byte[]> { Key = "k0", Value = job }, Ct);
+        producer.CommitTransaction(TimeSpan.FromSeconds(15));
+        using (var consumer = new ConsumerBuilder<string, byte[]>(new ConsumerConfig
+               {
+                   BootstrapServers = stack.KafkaBootstrap, GroupId = factory.TopicPrefix + VerifyTopics.RetryGroup, EnableAutoCommit = false,
+               }).Build())
+        {
+            consumer.Commit([new TopicPartitionOffset(moved.TopicPartition, moved.Offset + 1)]);   // up to the marker
+        }
+
+        var monitor = factory.Services.GetRequiredService<BattleVerifyMonitor>();
+        await monitor.CountOnceAsync(Ct);
+        Assert.Equal("0", Sample(await PollMetricsAsync(factory, text => text.Contains("rpg_verify_consumer_lag")), "rpg_verify_consumer_lag", "topic=\"retry\""));
+
+        await probe.ProduceAsync(VerifyTopics.RetryTiers[0].Topic, "k0", job);   // a job really waiting, behind the marker
+        await monitor.CountOnceAsync(Ct);
+        Assert.Equal("2", Sample(await PollMetricsAsync(factory,   // the scrape may answer from its cache for a moment
+            text => Sample(text, "rpg_verify_consumer_lag", "topic=\"retry\"") == "2"), "rpg_verify_consumer_lag", "topic=\"retry\""));
     }
 
     /// <summary>The value of a gauge with no labels of its own (the exporter may still add its scope labels).</summary>

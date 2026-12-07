@@ -36,19 +36,26 @@ public static class TestTokens
         return new Guid(bytes, bigEndian: true);
     }
 
-    public static TestToken Issue(string name, IReadOnlyList<string>? roles = null, TimeSpan? lifetime = null)
+    public static TestToken Issue(string name, IReadOnlyList<string>? roles = null, TimeSpan? lifetime = null,
+        string client = "rpg-game")
     {
         var expires = DateTimeOffset.UtcNow + (lifetime ?? TimeSpan.FromMinutes(30));
-        var token = Create(IdOf(name).ToString("D"), name.ToLowerInvariant(), roles ?? [], expires: expires.UtcDateTime);
+        var token = Create(IdOf(name).ToString("D"), name.ToLowerInvariant(), roles ?? [], expires: expires.UtcDateTime,
+            client: client);
         return new TestToken(token, expires, IdOf(name).ToString("D"));
     }
 
     /// <summary>A token with any of its parts changed (for the validation tests).</summary>
     public static string Create(string? subject, string username, IEnumerable<string> roles, DateTime? expires = null,
-        DateTime? notBefore = null, string issuer = Issuer, string? audience = Audience, SigningCredentials? signing = null)
+        DateTime? notBefore = null, string issuer = Issuer, string? audience = Audience, SigningCredentials? signing = null,
+        string? client = "rpg-game")
     {
         var now = DateTime.UtcNow;
         var claims = new Dictionary<string, object> { ["preferred_username"] = username, ["typ"] = "Bearer" };
+        if (client is not null)
+        {
+            claims["azp"] = client;   // the client the token was issued to (spec player-auth A6: only player clients' are players)
+        }
         if (subject is not null)
         {
             claims["sub"] = subject;

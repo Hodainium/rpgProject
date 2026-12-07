@@ -16,6 +16,8 @@ public static class ApiErrors
     public const int RunRolledBack = 1108;            // 409, extensions `epoch`, `rollbackSeq`, `reason`: the verifier rolled the run back (spec run-verify 2.4)
     public const int RewardRuleInvalid = 1301;        // 400: unknown kind or currency, amount out of range, bad id
     public const int AdminRequired = 1302;            // 403: the economy-admin role is missing
+    public const int RunsInternalRequired = 1305;     // 403: an /internal/** endpoint without the runs-internal role (spec economy-split E11)
+    public const int ServiceAccountNotAPlayer = 1304; // 403: a service account's token (runs-internal) outside /internal/** (spec economy-split E11)
     public const int RewardTargetUnknown = 1303;      // 404: a cycle reset for a challenge with no rule, or a player that does not exist
     // Spec card-collection 3.1: card economy (plain request errors, not verdicts).
     public const int CardRuleInvalid = 1401;          // 400: bad odds sum, unknown rarity or set, craft cost not above dust value, amount out of range

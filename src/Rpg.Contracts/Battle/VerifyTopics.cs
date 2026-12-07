@@ -12,6 +12,15 @@ public static class VerifyTopics
     public const string VerifierGroup = "rpg-verifier";
     public const string RetryGroup = "rpg-verifier-retry";
 
+    /// <summary>Spec economy-split E5: the workers' results (a <c>VerifyStepResult</c>), keyed by run id; read by Runs.</summary>
+    public const string Verdicts = "verify.verdicts";
+
+    /// <summary>Spec economy-split 3.7: the results Runs' verdict consumer parked (unreadable, or failing for their content).</summary>
+    public const string VerdictsDeadLetter = "verify.verdicts.dlq";
+
+    /// <summary>Spec economy-split E5: Runs' verdict consumer.</summary>
+    public const string VerdictsGroup = "rpg-runs-verdicts";
+
     /// <summary>Shortest delay first; each topic holds one delay, so due times are ordered within a partition.</summary>
     public static readonly IReadOnlyList<RetryTier> RetryTiers =
     [
@@ -36,6 +45,12 @@ public static class VerifyTopics
     public const string NotBeforeHeader = "x-not-before";
 
     public const string TraceParentHeader = "traceparent";
+
+    /// <summary>On <see cref="Verdicts"/>: the result's kind (Verdict | DeadLettered), as the fact topics' type header.</summary>
+    public const string ResultKindHeader = "fact-type";
+
+    /// <summary>On <see cref="Verdicts"/>: the result's schema version (1).</summary>
+    public const string SchemaVersionHeader = "schema-version";
 }
 
 /// <param name="Topic">The retry topic.</param>

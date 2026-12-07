@@ -184,19 +184,21 @@ services:
     build:
       context: ..
       dockerfile: infra/verifier/Dockerfile
+    # Spec economy-split E4: stateless, no Postgres and no Redis. Each step's input comes from Runs (the API, on the host in
+    # the dev stack) with a client-credentials token of rpg-verifier (the test realm's fixed, non-production secret; a
+    # deployment sets RUNS_BASE_URL, VERIFIER_TOKEN_ENDPOINT and VERIFIER_CLIENT_SECRET).
     environment:
-      ConnectionStrings__Postgres: Host=postgres;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
-      ConnectionStrings__Redis: redis:6379,abortConnect=false
       Kafka__BootstrapServers: redpanda:9092
+      Runs__BaseUrl: ${RUNS_BASE_URL:-http://host.docker.internal:5000}
+      Runs__TokenEndpoint: ${VERIFIER_TOKEN_ENDPOINT:-http://keycloak:8080/realms/rpg-test/protocol/openid-connect/token}
+      Runs__ClientSecret: ${VERIFIER_CLIENT_SECRET:-rpg-verifier-secret-not-for-production}
       Urls: http://0.0.0.0:5100
       Verifier__Segment__Concurrency: 2
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:5100:5100"
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
       redpanda:
         condition: service_healthy
     healthcheck:

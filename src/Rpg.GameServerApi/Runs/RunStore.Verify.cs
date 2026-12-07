@@ -32,6 +32,25 @@ public sealed partial class RunStore
         return (reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetFieldValue<DateTimeOffset>(1));
     }
 
+    /// <summary>
+    /// Undecided steps that are dead-lettered (Pending with <c>dead_lettered_at</c> set), for <c>rpg_verify_dlq_messages</c>
+    /// (review, user 2026-12-06): what an operator still has to redrive, whoever dead-lettered it (a worker's result, or Runs
+    /// itself: input_error, genesis_missing). The topic's offsets counted transaction markers and redriven messages too.
+    /// Only what <c>POST /api/v1/admin/steps/redrive</c> can send back: the current epoch of an Active or Verifying run (an
+    /// ended run's or an old epoch's dead letter would otherwise hold the gauge above 0 for ever).
+    /// </summary>
+    public async Task<long> DeadLetteredStepsAsync(CancellationToken ct)
+    {
+        await migrations.EnsureMigratedAsync(ct);
+        await using var command = dataSource.CreateCommand(
+            """
+            SELECT count(*) FROM run_steps s JOIN runs r ON r.run_id = s.run_id
+            WHERE s.status = 'Pending' AND s.dead_lettered_at IS NOT NULL AND s.epoch = r.epoch
+              AND r.status IN ('Active', 'Verifying')
+            """);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct));
+    }
+
     /// <summary>Pending gems, for the <c>rpg_gems_pending</c> gauge.</summary>
     public async Task<long> PendingGemsAsync(CancellationToken ct)
     {

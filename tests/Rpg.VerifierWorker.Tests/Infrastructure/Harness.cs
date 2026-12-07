@@ -9,7 +9,10 @@ using Confluent.Kafka.Admin;
 using Rpg.Contracts.Battle;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
+using Rpg.GameServerApi.Infrastructure;
 using Rpg.GameServerApi.Migrations;
+using Rpg.GameServerApi.Observability;
+using Rpg.GameServerApi.Runs.Steps;
 using Rpg.Verification;
 using StackExchange.Redis;
 
@@ -95,9 +98,12 @@ public sealed class FakeStepRunner : IStepRunner
 public sealed record SeededBattle(string BattleId, Guid RunId, Guid PlayerId, int Seq, string Ruleset);
 
 /// <summary>
-/// The worker's services over a database of its own, the shared Redis and the shared Kafka broker (on a topic prefix of
-/// its own, spec kafka-jobs 6), with a fake runner. Each connection can be pointed somewhere unreachable to test the
-/// fail-open paths. Two harnesses given the same <c>Kafka:TopicPrefix</c> (and <c>postgres</c>) are two workers of one group.
+/// The worker's services and, in the same container, Runs' side of verification (spec economy-split E4, E5: the step inputs,
+/// the verdict applier and the verdict consumer, the API's own classes) over a database of its own, the shared Redis and the
+/// shared Kafka broker (on a topic prefix of its own, spec kafka-jobs 6), with a fake runner. The worker reaches Runs through
+/// <see cref="LocalStepInputSource"/> (the HTTP path has its own tests). Each connection can be pointed somewhere unreachable
+/// to test the fail-open paths. Two harnesses given the same <c>Kafka:TopicPrefix</c> (and <c>postgres</c>) are two workers of
+/// one group.
 /// </summary>
 public sealed class WorkerHarness : IAsyncDisposable
 {
@@ -121,7 +127,14 @@ public sealed class WorkerHarness : IAsyncDisposable
     /// <summary>Settles a seeded battle through the production settlement code (see BattleSettler).</summary>
     public BattleSettler Processor => _settler ??= new BattleSettler(Services, Runner);
 
-    public StepProcessor Steps => Services.GetRequiredService<StepProcessor>();
+    /// <summary>A job through the worker's processor and, for what it publishes, Runs' applier: the pipeline in one call.</summary>
+    public StepPipeline Steps => _steps ??= new StepPipeline(Services);
+
+    private StepPipeline? _steps;
+
+    public VerdictApplier Applier => Services.GetRequiredService<VerdictApplier>();
+
+    public FactConsumerHost<VerdictConsumer> VerdictConsumer => Services.GetRequiredService<FactConsumerHost<VerdictConsumer>>();
 
     public StepConsumer StepConsumer => Services.GetRequiredService<StepConsumer>();
 
@@ -137,6 +150,9 @@ public sealed class WorkerHarness : IAsyncDisposable
     public string TopicPrefix => Services.GetRequiredService<IConfiguration>()["Kafka:TopicPrefix"]!;
 
     public RetryRelay RetryRelay => Services.GetRequiredService<RetryRelay>();
+
+    /// <summary>The worker's transactional producer (spec economy-split E6).</summary>
+    public WorkerKafka Kafka => Services.GetRequiredService<WorkerKafka>();
 
     /// <summary>The prefix was made for this harness alone (a test that shares one between workers keeps its topics).</summary>
     private bool OwnsTopics { get; init; }
@@ -169,6 +185,7 @@ public sealed class WorkerHarness : IAsyncDisposable
             ["Kafka:RetryPartitions"] = "2",
             ["Kafka:FactPartitions"] = "2",   // spec game-analytics G3 (12 in a deployment): keeps the test broker small
             ["Kafka:FactDeadLetterPartitions"] = "1",
+            ["Kafka:VerdictPartitions"] = "2",
             ["Verifier:InstanceId"] = $"worker-{Guid.NewGuid():N}",
             ["Verifier:RulesetVersion"] = FakeGodotProcess.Version,
         };
@@ -185,7 +202,18 @@ public sealed class WorkerHarness : IAsyncDisposable
         services.AddVerifierWorker();
         services.AddSingleton<IGodotProcess>(runner);
         services.AddSingleton<IStepRunner>(new FakeStepRunner());
+        // Runs (spec economy-split E4, E5): what the API registers for verification, over the harness's database and Redis.
+        services.AddSingleton(sp => NpgsqlDataSource.Create(
+            sp.GetRequiredService<IConfiguration>().GetConnectionString("Postgres")!));
+        services.AddSingleton<MigrationRunner>();
+        services.AddSingleton<RedisConnection>();
+        services.AddSingleton<BuildInfo>();
+        services.AddSingleton<RpgMetrics>();
+        services.AddStepVerification();
+        services.AddSingleton<IStepInputSource, LocalStepInputSource>();
         var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<RedisConnection>().StartAsync(CancellationToken.None);
+        await provider.GetRequiredService<VerdictRedisConnection>().StartAsync(CancellationToken.None);   // hosted in the API
         var harness = new WorkerHarness(stack, provider, database, runner) { OwnsTopics = settings?.ContainsKey("Kafka:TopicPrefix") != true };
         harness.Metrics = new MetricsProbe(provider.GetRequiredService<IMeterFactory>());
         return harness;
@@ -395,15 +423,32 @@ public sealed class WorkerHarness : IAsyncDisposable
     public async Task<IDatabase> RedisAsync() =>
         (await ConnectionMultiplexer.ConnectAsync(_stack.RedisConnectionString)).GetDatabase();
 
-    /// <summary>Starts the step consumer and the retry relay, and waits until the consumer is attached to verify.steps.</summary>
-    public async Task StartStepConsumerAsync(CancellationToken ct)
+    /// <summary>
+    /// Starts the step consumer, the retry relay and (unless <paramref name="verdicts"/> is false) Runs' verdict consumer, and
+    /// waits until the step consumer is attached to verify.steps.
+    /// </summary>
+    public async Task StartStepConsumerAsync(CancellationToken ct, bool verdicts = true)
     {
+        if (verdicts)
+        {
+            await VerdictConsumer.StartAsync(ct);
+        }
+
         await RetryRelay.StartAsync(ct);
         await StepConsumer.StartAsync(ct);
         var deadline = DateTime.UtcNow.AddSeconds(30);
         while (!State.Ready)
         {
             Assert.True(DateTime.UtcNow < deadline, "the step consumer did not become ready");
+            await Task.Delay(100, ct);
+        }
+
+        // Runs' verdict consumer joins its own group (the broker's initial rebalance delay): a test that checks a step's status
+        // right after the worker's commit would otherwise race it. A second harness of one group may get no partition at all,
+        // so this waits a bounded time and never fails.
+        var joined = DateTime.UtcNow.AddSeconds(15);
+        while (verdicts && VerdictConsumer.Assigned.Count == 0 && DateTime.UtcNow < joined)
+        {
             await Task.Delay(100, ct);
         }
     }
@@ -420,7 +465,7 @@ public sealed class WorkerHarness : IAsyncDisposable
 
         _disposed = true;
         Metrics.Dispose();
-        foreach (var service in new Microsoft.Extensions.Hosting.BackgroundService[] { StepConsumer, RetryRelay })
+        foreach (var service in new Microsoft.Extensions.Hosting.BackgroundService[] { StepConsumer, RetryRelay, VerdictConsumer })
         {
             try
             {
@@ -472,7 +517,8 @@ public sealed class MetricsProbe : IDisposable
     {
         _listener.InstrumentPublished = (instrument, listener) =>
         {
-            if (instrument.Meter.Name == WorkerMetrics.MeterName && ReferenceEquals(instrument.Meter.Scope, factory))
+            // The worker's and, since spec economy-split E5, Runs' (the verdict applier's) instruments.
+            if (instrument.Meter.Name is WorkerMetrics.MeterName or RpgMetrics.MeterName && ReferenceEquals(instrument.Meter.Scope, factory))
             {
                 listener.EnableMeasurementEvents(instrument);
             }
@@ -577,6 +623,7 @@ public sealed class KafkaTools : IDisposable
         {
             BootstrapServers = _bootstrap, GroupId = "tools-" + Guid.NewGuid().ToString("N"), EnableAutoCommit = false,
             AutoOffsetReset = AutoOffsetReset.Earliest,
+            IsolationLevel = IsolationLevel.ReadCommitted,   // what Runs reads: an open or aborted transaction is invisible
         }).Build();
         consumer.Subscribe(Topic(topic));
         var messages = new List<ConsumeResult<string, byte[]>>();

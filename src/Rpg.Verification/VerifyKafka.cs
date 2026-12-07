@@ -38,6 +38,9 @@ public static class VerifyKafka
         new(VerifyTopics.Steps, options.Partitions, TimeSpan.FromDays(7)),
         .. VerifyTopics.RetryTiers.Select(t => new JobTopic(t.Topic, options.RetryPartitions, TimeSpan.FromDays(1))),
         new(VerifyTopics.DeadLetter, options.RetryPartitions, TimeSpan.FromDays(14)),
+        // Spec economy-split 3.7: the workers' results and the ones Runs parked.
+        new(VerifyTopics.Verdicts, options.VerdictPartitions, TimeSpan.FromDays(7)),
+        new(VerifyTopics.VerdictsDeadLetter, options.FactDeadLetterPartitions, TimeSpan.FromDays(30)),
     ];
 
     /// <summary>
@@ -157,6 +160,48 @@ public static class VerifyKafka
     }
 
     public static string Key(VerifyStepJob job) => VerifyTopics.Key(job.RunId, job.StepNo);
+
+    /// <summary>Spec economy-split 3.2: a result's key, the run id (one run's results go to one partition, so one consumer).</summary>
+    public static string ResultKey(VerifyStepResult result) => result.RunId.ToString("D");
+
+    public static byte[] ResultBody(VerifyStepResult result) => JsonSerializer.SerializeToUtf8Bytes(result, RpgJson.Options);
+
+    /// <summary>A result as JSON; throws <see cref="JsonException"/> on one that is not usable (the consumer parks it at once).</summary>
+    public static VerifyStepResult ParseResult(ReadOnlySpan<byte> body)
+    {
+        var result = JsonSerializer.Deserialize<VerifyStepResult>(body, RpgJson.Options);
+        return result is not null && result.RunId != Guid.Empty && result.Epoch >= 0 && result.StepNo >= 0
+               && (result.Kind == StepResultKind.Verdict ? result.Verdict is not null : result.DeadLetterReason is { Length: > 0 })
+            ? result
+            : throw new JsonException("not a usable step result");
+    }
+
+    /// <summary>
+    /// The headers of a result (spec economy-split 3.2): a <c>message-id</c> that names the result (UUIDv5 of
+    /// <c>runId:epoch:stepNo:kind:gen</c>, so two copies of one result carry one id, and a redriven job's result a new one), its
+    /// kind, the schema version, <c>occurred-at</c> (the result's time, unix ms) and the job's trace.
+    /// </summary>
+    public static Headers ResultHeaders(VerifyStepResult result, string? traceParent)
+    {
+        var headers = new Headers
+        {
+            { VerifyTopics.MessageIdHeader, Encoding.UTF8.GetBytes(ResultId(result).ToString("D")) },
+            { VerifyTopics.ResultKindHeader, Encoding.UTF8.GetBytes(result.Kind.ToString()) },
+            { VerifyTopics.SchemaVersionHeader, "1"u8.ToArray() },
+            // The shared host's publication-to-application delay (rpg_verdict_consumer_delay) reads it.
+            { Rpg.Contracts.Facts.FactTopics.OccurredAtHeader,
+                Encoding.UTF8.GetBytes(result.At.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)) },
+        };
+        if ((traceParent ?? Activity.Current?.Id) is { } trace)
+        {
+            headers.Add(VerifyTopics.TraceParentHeader, Encoding.UTF8.GetBytes(trace));
+        }
+
+        return headers;
+    }
+
+    public static Guid ResultId(VerifyStepResult result) =>
+        Rpg.Hosting.Facts.DeterministicIds.Of($"{result.RunId:D}:{result.Epoch}:{result.StepNo}:{result.Kind}:{result.RequeueGen}");
 
     /// <summary>The retry tier for the n-th failed attempt (1-based): 5 s, 30 s, then 120 s for attempt 3 and later.</summary>
     public static RetryTier TierForAttempt(int attempt) =>

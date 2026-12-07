@@ -9,7 +9,7 @@ namespace Rpg.GameServerApi.Observability;
 /// Custom instruments: rpg_build_info, rpg_dependency_health, and the run instruments of spec server-authority 5.
 /// Labels are small fixed sets; never item, character, room or encounter ids.
 /// </summary>
-public sealed class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxMetrics
+public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxMetrics
 {
     public const string MeterName = "Rpg.GameServerApi";
 
@@ -224,12 +224,12 @@ public sealed class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxMetrics
         meter.CreateObservableGauge("rpg.verify_consumer_lag",
             () => _consumerLag.Select(kv => new Measurement<long>(kv.Value,
                 new KeyValuePair<string, object?>("topic", kv.Key))),
-            description: "Sum over partitions of end offset minus the group's committed offset: steps (rpg-verifier) and retry (the three tiers, rpg-verifier-retry).");
+            description: "Sum over partitions of end offset minus the group's committed offset: steps (rpg-verifier), retry (the three tiers, rpg-verifier-retry) and verdicts (rpg-runs-verdicts). A partition at 2 or less counts 0 when a read_committed reader finds nothing left (its end is commit markers).");
         meter.CreateObservableGauge("rpg.verify_dlq_messages",
             () => Interlocked.Read(ref _dlqMessages) is var count and >= 0
                 ? [new Measurement<long>(count)]
                 : Array.Empty<Measurement<long>>(),
-            description: "Messages in verify.steps.dlq within retention.");
+            description: "Steps dead-lettered and not redriven yet (Pending with run_steps.dead_lettered_at set; since the economy-split review, no longer verify.steps.dlq's offsets).");
         meter.CreateObservableGauge("rpg.kafka_partitions",
             () => _kafkaPartitions.Select(kv => new Measurement<long>(kv.Value,
                 new KeyValuePair<string, object?>("topic", kv.Key))),
@@ -243,7 +243,7 @@ public sealed class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxMetrics
         _genesisClaims = meter.CreateCounter<long>("rpg.genesis_claims", description: "The client's seq 1 against the server's anchor, by result.");
         _rollbacks = meter.CreateCounter<long>("rpg.run_rollbacks", description: "Runs rolled back or ended by the verifier, by reason and terminal.");
         // Spec drop-kafka (user, 2026-11-29): the rollbacks decided here, at upload, counted like the worker's.
-        _antiCheat = meter.CreateCounter<long>("rpg.anticheat_events", description: "Rollbacks the API decided at upload for a mismatch, by kind (the worker counts its own).");
+        _antiCheat = meter.CreateCounter<long>("rpg.anticheat_events", description: "Rollbacks decided for a mismatch, by kind: at upload, or when a step verdict is applied (spec economy-split E5).");
         meter.CreateObservableGauge("rpg.steps_pending",
             () => Interlocked.Read(ref _stepsPending) is var count and >= 0
                 ? [new Measurement<long>(count)]
@@ -259,6 +259,8 @@ public sealed class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxMetrics
                 ? [new Measurement<long>(gems)]
                 : Array.Empty<Measurement<long>>(),
             description: "Gems in pending ledger rows: settled, waiting for their battle to be verified.");
+
+        CreateVerdictInstruments(meter);   // spec economy-split 5 (RpgMetrics.Verdicts.cs)
     }
 
     /// <summary>kind: genesis | segment | battle | end.</summary>
@@ -357,7 +359,7 @@ public sealed class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxMetrics
     public void RewardRuleChange(string result) => _ruleChanges.Add(1, new KeyValuePair<string, object?>("result", result));
 
     /// <summary>result: ok | unknown | forbidden | invalid.</summary>
-    /// <summary>target: outbox | steps; the count is the rows re-driven.</summary>
+    /// <summary>target: outbox | steps | verdicts; the count is the rows re-driven.</summary>
     public void Redriven(string target, long rows) => _redrives.Add(rows, new KeyValuePair<string, object?>("target", target));
 
     public void RewardCycleReset(string result) => _cycleResets.Add(1, new KeyValuePair<string, object?>("result", result));
@@ -439,7 +441,7 @@ public sealed class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxMetrics
         Interlocked.Exchange(ref _battlesUnverified, count);
     }
 
-    /// <summary>topic: steps | retry.</summary>
+    /// <summary>topic: steps | retry | verdicts.</summary>
     public void SetConsumerLag(string topic, long lag) => _consumerLag[topic] = lag;
 
     public void SetDlqMessages(long count) => Interlocked.Exchange(ref _dlqMessages, count);

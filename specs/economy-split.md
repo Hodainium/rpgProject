@@ -34,7 +34,7 @@ them on 2026-12-06 (section 8).
 | E9 | Economy down | **Server run starts are refused: 503, `errorCode` 1501, `Retry-After: 5`**, fast once the circuit breaker is open. **Runs already in progress keep playing, uploading and verifying**; their payouts wait and catch up. The game offers its existing **Go offline** (a local run, nothing rewarded). Card, pack and wallet screens answer 503 1501 (E2) | The user's choice. The outage cost is stated plainly: new server runs wait for Economy; play in progress does not. A core-classes-only run was considered (target-architecture 11) and not chosen: a second pool rule and client mode for an outage case. |
 | E10 | Run abandon's session fence | **Runs calls `POST /internal/v1/accounts/{playerId}/fence` (session only) before it abandons.** Economy down → 503 1501. **Known race, documented:** the check and the abandon are two transactions in two services, so a session replaced in that window (milliseconds) lets the stale device's abandon through; nothing is paid or lost | The session belongs to Economy (account-session). Runs never reads Economy's facts, so the dependency stays one-way: Runs calls Economy, Economy reads Runs' facts. Today one lock closes the window; closing it across services would need a lease or 2PC, not worth it for this case. |
 | E11 | Service-to-service auth | **Keycloak client credentials.** Confidential clients `rpg-runs` (role `economy-internal`), `rpg-economy` (role `runs-internal`, E8's check) and `rpg-verifier` (role `runs-internal`, E4) in realm `rpg`; `/internal/**` requires the role; the proxy never forwards `/internal/**` | Tokens checked locally against the JWKS, as for players (4f). No shared secrets in config besides each client's own. |
-| E12 | Moving the data | **Expand, copy, contract.** PR 4 creates the Economy database and a one-time copy command (`Rpg.EconomyApi --copy-from <runs connection>`), run at the cutover with the API and workers stopped; it refuses a non-empty target. PR 6 drops the economy tables from the Runs database (migration `0021`) | The pattern of run-verify decision 14 (the legacy column): every PR deploys on its own, and nothing is dropped before the new home has been running. A stop-the-world cutover is fine for a demo; the spec says so instead of pretending to an online migration. |
+| E12 | Moving the data | **Expand, copy, contract.** PR 4 creates the Economy database and a one-time copy command (`Rpg.EconomyApi --copy-from <runs connection>`), run at the cutover with the API and workers stopped; it refuses a non-empty target. PR 6 drops the economy tables from the Runs database (migration `0022`) | The pattern of run-verify decision 14 (the legacy column): every PR deploys on its own, and nothing is dropped before the new home has been running. A stop-the-world cutover is fine for a demo; the spec says so instead of pretending to an online migration. |
 | E13 | What stays in Runs | **`players` (id and display name), runs, floors, actions, battle sessions, steps, rollbacks, its outbox, the fact backfill.** `players.account_session` moves to Economy's `accounts` | Each table has one owner (target-architecture 4). |
 | E14 | Shared code (Challenges J14) | **`Rpg.Hosting` gains `FactConsumerHost<THandler>`** (4b's loop: batching, `FactFailure.Classify`, pause on down, retry, parking, redrive) **and the outbox** (`OutboxRelay`, `OutboxStore`, the Kafka sink, the writer from `Rpg.Verification/Outbox.cs`), each configured per service (table name, consumer group, topics, parking topic). Analytics, Runs and Economy use them; Challenges will | Two outboxes and four consumers would otherwise be copies of the hardest code in the backend. PR 1 is behaviour-neutral: the Analytics and API suites pass unchanged. |
 | E15 | Economy facts | **Topic `economy.facts`** keyed by account, through Economy's own outbox in the transaction of each change: `GemsCredited`, `PackBought`, `PackOpened`, `PackRefunded`, `CardDusted`, `CardCrafted`, `PlayerSessionStarted`. No consumer in this slice (the Inbox in 4e, Analytics' pack and dust figures later). **`GemsVoided` is not built** (E3: nothing is voided any more) | Target-architecture 5's list, minus the one fact E3 removes. Each fact comes from the service that owns it (target-architecture 2). |
@@ -100,6 +100,16 @@ Runs verdict consumer    group rpg-runs-verdicts, via FactConsumerHost
 ```
 A job that exhausts its retry tiers is parked on `verify.steps.dlq` as today, and the worker also publishes
 `VerifyStepResult{Kind: DeadLettered, Reason}` so Runs records `dead_lettered_at` (the worker can no longer write it).
+**Requeue generation** (user, 2026-12-06): `run_steps.requeue_gen` (0 at first) goes up by one at each operator redrive
+(`POST /api/v1/admin/steps/redrive`: in one transaction it selects the dead-lettered steps, increments the generation,
+clears `dead_lettered_at` and writes a new job through the outbox; the stale-step sweeper writes a lost job again with the
+step's own generation). The job carries it (`VerifyStepJob.RequeueGen`) and the result echoes it. A `DeadLettered` result is
+applied only `WHERE requeue_gen = $gen` (and while the step is not dead-lettered yet): one of an older generation is a
+counted no-op (`stale`), so a copy of the old job still in a retry tier can never re-mark a step the operator just redrove.
+Verdicts need no such check: the same input replays to the same verdict, and the step guard drops a second one. A job older
+than the step's generation is answered 409 `Pending`/`requeued` by the input endpoint and never runs Godot. Redrive reads
+Postgres, never `verify.steps.dlq` (kept for inspection only), so it also brings back the steps Runs dead-letters itself
+(`input_error`, `genesis_missing`); a redrive before Runs has applied the result finds nothing to redrive yet.
 A step whose epoch is older than the run's is voided by Runs when its input is asked for, and answered 409.
 
 ### 2.2 A verified battle pays out (PR 3 in the monolith, PR 4 in Economy)
@@ -185,10 +195,12 @@ public enum StepResultKind { Verdict, DeadLettered }
 /// <param name="Verdict">Set when Kind = Verdict: what step_main returned, unchanged.</param>
 /// <param name="DeadLetterReason">Set when Kind = DeadLettered.</param>
 public sealed record VerifyStepResult(Guid RunId, int Epoch, int StepNo, int Attempt, StepResultKind Kind,
-    StepVerdict? Verdict, string? DeadLetterReason, string WorkerId, DateTimeOffset At);
+    StepVerdict? Verdict, string? DeadLetterReason, string WorkerId, DateTimeOffset At, int RequeueGen = 0);
 ```
-`VerifyStepJob` and `StepRequest` are unchanged. Headers on `verify.verdicts`: `message-id` (UUIDv5 of
-`runId:epoch:stepNo:kind`), `traceparent` (the job's trace continues), `schema-version` 1.
+`StepRequest` is unchanged; `VerifyStepJob` and `VerifyStepResult` gain `int RequeueGen = 0` (2.1; left out of the JSON at 0,
+so a job written before the change reads as generation 0). Headers on `verify.verdicts`: `message-id` (UUIDv5 of
+`runId:epoch:stepNo:kind:gen`: two copies of one result share it, a redriven job's result gets a new one; never the attempt
+or the time), `traceparent` (the job's trace continues), `schema-version` 1.
 
 ### 3.3 Internal contracts (`src/Rpg.Contracts/Internal/`, service to service, never the game client)
 ```csharp
@@ -244,10 +256,10 @@ Every payload is v1, pinned by a golden; JSON Schemas committed with the registr
   when verified; in PR 3 a migration voids them as `superseded` and frees their keys first, F6).
 
 ### 3.6 Runs' database
-- **PR 3 (`0020_final_facts.sql`):** voids the remaining `pending` ledger rows (`void_reason = 'superseded'`, key
+- **PR 3 (`0021_final_facts.sql`; 0020 is PR 2's verdict parking):** voids the remaining `pending` ledger rows (`void_reason = 'superseded'`, key
   suffixed `#voided:<id>` as a rollback does); adds `runs.final_fact text NULL` (`verified` │ `rejected`), filled for
   ended runs from the facts already written (a run with `RunVerified` → `verified`, a `Rejected` run → `rejected`).
-- **PR 6 (`0021_drop_economy_tables.sql`):** drops 3.5's copied tables and `players.account_session`.
+- **PR 6 (`0022_drop_economy_tables.sql`):** drops 3.5's copied tables and `players.account_session`.
 
 ### 3.7 Kafka
 | Topic | Producer → consumers | Key | Partitions | Retention |
@@ -296,7 +308,7 @@ No locks: the step guard and Postgres advisory locks decide, as today.
 | F3 | An `ActionVerified` delivered twice to Economy | `economy_processed_events` skips it; even without it, the mark and the ledger key pay once | `Payout_DuplicateFact_PaysOnce` (scenario 1) |
 | F4 | Economy's consumer killed after its commit, before its offset commit | redelivered, skipped | `PayoutConsumer_KilledAfterCommit` (scenario 2) |
 | F5 | `rpg-economy-runs` replays the whole history after the cutover | battles already paid hit the copied marks and keys; pre-4h facts have no `Facts` | `Payout_ReplayFromZero_NoDoublePay` |
-| F6 | Pending rows at the PR 3 deploy | migration 0020 frees their keys; their `ActionVerified` (written later, with `Facts`) pays them once | `Pending_Superseded_PaidOnceByFact` |
+| F6 | Pending rows at the PR 3 deploy | migration 0021 frees their keys; their `ActionVerified` (written later, with `Facts`) pays them once | `Pending_Superseded_PaidOnceByFact` |
 | F7 | Kafka down during uploads | steps, their jobs and the run facts wait in Runs' outbox; verdicts wait (workers can't consume); payouts wait; once back every step is verified and paid once | e2e `economy_kafka_down` (scenario 3) |
 | F8 | A rollback after a battle was verified | cannot unpay: the rollback starts after the verified prefix; the rolled-back battles were never `ActionVerified` | `Rollback_NeverTouchesPaidBattles` |
 | F9 | A rejected battle (tampered log) | verdict 2002 through `verify.verdicts`; never in the prefix; nothing paid; the run's one final fact is `RunRejected` (Replay) | e2e `tamper` (scenario 5, re-run) |
@@ -389,10 +401,10 @@ payout delay, lag in the spike, recovery time.
 |---|---|---|---|
 | 1 | `feat/economy-split-hosting` | E14: `FactConsumerHost<THandler>` and the outbox (relay, store, sink, writer) into `Rpg.Hosting`; Analytics and the API switched to them | both suites unchanged and green |
 | 2 | `feat/economy-split-verdicts` | E4-E6, E16: the transactions spike first, then the input endpoint, `verify.verdicts`, Runs' verdict consumer (still running today's pending settlement, same database), the aggregator moved, the worker without Postgres and Redis, the dead-letter result, Keycloak `rpg-verifier` | F1, F1b, F2, F17-F19; e2e green |
-| 3 | `feat/economy-split-payouts` | E3, E19: `ActionVerified.Facts` / `Outcome`, `RunRejected` and the guarded final fact, the operator reject, the `rpg-economy-runs` consumer hosted in the API process for now, migration 0020, `PendingGems` and pending settlement deleted | F3-F6, F8, F25, F26; same payouts on the fixture |
+| 3 | `feat/economy-split-payouts` | E3, E19: `ActionVerified.Facts` / `Outcome`, `RunRejected` and the guarded final fact, the operator reject, the `rpg-economy-runs` consumer hosted in the API process for now, migration 0021, `PendingGems` and pending settlement deleted; the recorded-run fixture and its table diff (moved from PR 2, user 2026-12-06) | F3-F6, F8, F25, F26; same payouts on the fixture |
 | 4 | `feat/economy-split-service` | E1, E2, E7-E13, E17, E18: `Rpg.EconomyApi`, its database and compose profile, the proxy, the run-start and fence calls with the breaker, `run_locks` and the orphan check, the copy command, the consumer moved into Economy, Keycloak `rpg-runs` and `rpg-economy`, the client's dust block | F10-F16, F21-F24; e2e `economy_split`, `economy_down` |
 | 5 | `feat/economy-split-facts` | E15: Economy's outbox and relay, `economy.facts`, schemas | F27; every fact tested |
-| 6 | `feat/economy-split-contract` | E12: migration 0021, the load measurement, docs (target architecture: 4h built, the run start's dependency and the dust lock as decided here; game-analytics G22 gains `RunRejected`; roadmap; system map; root `CLAUDE.md` rows for `Rpg.EconomyApi`, the worker and the API) | measurement recorded in this spec |
+| 6 | `feat/economy-split-contract` | E12: migration 0022, the load measurement (first: does `tools/load_baseline.sh` use the compose verifier? then fix its route to the API, see PR 2's record), docs (target architecture: 4h built, the run start's dependency and the dust lock as decided here; game-analytics G22 gains `RunRejected`; roadmap; system map; root `CLAUDE.md` rows for `Rpg.EconomyApi`, the worker and the API) | measurement recorded in this spec |
 
 PRs 1-3 change no service boundary and can each be reverted alone; PR 4 is the one with a cutover (2.6).
 
@@ -451,3 +463,165 @@ What moved into `Rpg.Hosting` (E14), each piece configured per service, behaviou
   dashboard or alert changed; shared names would be decided when Economy gets its consumer (PR 3/4).
 - The relay's trace source is now `Rpg.Hosting.Outbox` (was `Rpg.GameServerApi.Outbox`); the span name `outbox.publish` is
   unchanged.
+
+### PR 2, stateless verifiers (built 2026-12-06, `feat/economy-split-verdicts`)
+**Spike (E6), first:** `tests/Rpg.VerifierWorker.Tests/KafkaTransactionSpikeTests.cs`, raw Confluent clients on the pinned
+Redpanda v26.2.7 and `Confluent.Kafka` 2.16.0, all three pass: offsets sent with the consumer's group metadata commit with the
+transaction and are gone with an abort; an open transaction is invisible to a `read_committed` reader, and a new producer with
+the same `transactional.id` aborts it and fences the old one; offsets sent with group metadata from before a rebalance are
+refused by the coordinator. So the worker is transactional, not the at-least-once fallback.
+
+What was built:
+- **Contracts:** `VerifyStepResult`, `StepResultKind` (`Runs/RunSteps.cs`); `VerifyTopics.Verdicts`, `VerdictsDeadLetter`,
+  `VerdictsGroup` (`rpg-runs-verdicts`), `ResultKindHeader`, `SchemaVersionHeader`; `Internal/StepInput.cs`:
+  `StepInputConflict(Status, Reason)` and `StepInputReasons` (duplicate, superseded, run_gone, genesis_missing). Pinned in
+  `RunVerifyContractTests` and `VerifyTopicsTests`.
+- **Hosting / verification:** `KafkaClients.Consumer` pins `read_committed`; `KafkaClients.TransactionalProducer`;
+  `KafkaOptions.VerdictPartitions` (16); `VerifyKafka` ensures `verify.verdicts` (7 days) and `verify.verdicts.dlq` (30 days)
+  and builds a result's key, body and headers (`message-id` = UUIDv5 of `runId:epoch:stepNo:kind:gen`, `fact-type`,
+  `schema-version` 1, `traceparent`); `PlayerAuth.RunsInternalRole` / `IsRunsInternal()`.
+- **Runs (E4, E5, E16):** `RunAggregator` moved to `Rpg.GameServerApi/Runs/`; the worker's `StepStore`, `VerdictStore` (now
+  `BattleVerdicts`) and `VerifierRedis` (now `VerdictCache`, over the API's `RedisConnection`) moved to `Runs/Steps/`.
+  `StepInputs` + `InternalStepEndpoints`: `GET /internal/v1/runs/{runId}/steps/{epoch}/{stepNo}/input` (role
+  `runs-internal`, else 403 1302): 200 the `StepRequest` as `BuildAsync` built it (one attempt counted), 425 genesis pending,
+  409 `StepInputConflict` (decided, voided, a stale epoch voided on the call (F19), a finished run, or a step 1 whose genesis
+  can never come, dead-lettered there), 404. `VerdictApplier` applies one result per transaction (the guarded step update,
+  the pending settlement as before, the aggregator), then the Redis work and metrics after the commit; a `DeadLettered`
+  result sets `dead_lettered_at`. `VerdictConsumer` is a `FactConsumerHost` handler (parked table `parked_verdicts`,
+  migration 0020, dead-letter topic `verify.verdicts.dlq`); `POST /api/v1/admin/verdicts/redrive` (ops-admin) re-applies
+  parked results. Registered by `AddStepVerification()`. The lag monitor gains the `verdicts` group.
+- **Worker:** no Postgres, no Redis, no `Rpg.Economy`. `HttpStepInputSource` asks Runs with a client-credentials token
+  (`ServiceTokens`, client `rpg-verifier`, cached, dropped on a 401/403); `StepProcessor` decides from the answer and the
+  replay (Runs unavailable or 425: postponed on a retry tier, the attempt kept; 409/404: dropped; runner error: attempts from
+  `x-attempt` + 1, dead letter at `MaxAttempts`). `WorkerKafka` holds one transactional producer (`verifier-{instanceId}`),
+  created at startup so a restart aborts what the previous process left open; each finished job is one transaction (its
+  verdict, retry or dead letter + result, and its offset), and so is each retry the relay moves. Fenced or aborted: the job is
+  read again. Settings: `Runs:BaseUrl`, `Runs:Timeout`, `Runs:TokenEndpoint`, `Runs:ClientId`, `Runs:ClientSecret`.
+- **Metrics:** Runs (`Rpg.GameServerApi`) took the moved instruments under their old names (fanin, floor_verified,
+  run_verdicts, ledger_transitions, settlements, completion_marks, reward_rule_lookups, step_queue_wait, step_pickup_delay)
+  and adds section 5's `rpg_verdict_apply_seconds`, `rpg_verify_end_to_end_seconds`, `rpg_step_input_requests_total`,
+  `rpg_verdict_duplicates_total`, the verdict consumer's `rpg_verdict_consumer_*` and `rpg_verdicts_parked`; the worker adds
+  `rpg_step_input_seconds`, `rpg_worker_transactions_total`, `rpg_worker_transaction_seconds`. Grafana: two panels in "Run
+  verification" (end to end and apply; transactions, inputs and duplicates); alert `VerdictsParked`.
+- **Keycloak:** role `runs-internal` and client `rpg-verifier` (confidential, client credentials only, audience `rpg-api`,
+  realm roles as `roles`) with its service account in both realms; `rpg-test` has the fixed non-production secret, `rpg` none
+  (Keycloak generates it). `tools/keycloak_reimport.sh --add-missing` adds them to a running Keycloak without deleting a realm.
+- **Infra and tools:** the compose verifier, `tools/dev_stack.sh` and `tools/e2e.sh` give the worker the Runs settings instead
+  of connection strings; settlement settings are the API's (`reward_clock_offset` sets its offset with `#! env`); e2e deletes
+  the scenario's `rpg-runs-verdicts` group too.
+- **Tests:** the worker suite runs the real Runs classes in process (`StepPipeline`: processor, then applier), so its existing
+  assertions on tables, wallets and metrics now check the moved apply path. New: F1 `Worker_KilledMidTransaction_NoVisibleVerdict`,
+  F1b `Worker_Zombie_Fenced`, F2 `VerdictConsumer_KilledAfterCommit`, `Verdicts_DuplicateIsNoOp`, F17 `Worker_RunsDown_Retries`,
+  `AFailedTransaction_RereadsTheJob_AndPublishesOnce`, `TheRetryRelay_MovesADueJob_InATransaction`, the input source and token
+  tests, `TheWorker_ReferencesNoDatabase_NoRedis_AndNoEconomy`; API: `StepInputTests` (F18 `StepInput_NotReady_425`, F19
+  `StepInput_StaleEpoch_Voided`, F24 `Internal_RequiresRole`, byte-for-byte input), `KeycloakAuthTests`' real `rpg-verifier`
+  token; realm file tests for the new client; `VerdictRedrive_AppliesParkedResults_AndKeepsTheUnreadable`.
+- **From the review (2026-12-06):** a verdict Kafka refuses for good (larger than `message.max.bytes`) is a `refused`
+  transaction, and the step loop commits the job's dead letter instead (reason `verdict_too_large`), so it is never run for
+  ever (`AVerdictTooLarge_IsRefused_AndTheProducerStaysUsable`); an input Runs cannot build from what it stored (not a
+  database or timeout error) dead-letters the step on the call (409 `DeadLettered`, reason `input_error`,
+  `StepInput_Unbuildable_DeadLettersTheStep`) instead of a 500 retried for ever; Runs' 404 carries
+  `{status: Unknown, reason: unknown_step}` and the worker drops a job only on that body (a bare 404, a wrong base address or
+  an API without the route, is `unavailable`); the ruleset is checked after Runs' answer, so a late duplicate of a decided
+  step is acked, not parked; the verdict cache's invalidations go through the API's Redis client (queued over a short
+  reconnect) was tried and reverted (round 2: with Redis down it stalls the verdict consumer 5 s per call; fail fast kept).
+  Round 2: the stale-step sweeper (F20) counts a partition quiet when a `read_committed` reader finds nothing left in it
+  (`KafkaConnection.Drained`): the workers' commit markers keep the group's offset one behind the end for ever, so the old
+  `Work == 0` test never saw a transactionally written partition quiet again (`APartitionEndingInACommitMarker_IsQuiet`); it
+  also waits for the run's `verify.verdicts` partition (a result Runs has not applied yet, `AResultWaitingForRuns_IsLeftAlone`)
+  and leaves runs with a parked result alone; a token endpoint the HTTP client cannot use postpones the job instead of
+  dead-lettering it.
+- **e2e (2026-12-06):** the worker-side metric lines of six scenarios moved to their server `.metrics` files (settlement,
+  fan-in, rollbacks, anti-cheat and ledger instruments are Runs' now; checked against the run's server metrics). Each
+  scenario's `verify.verdicts` has 4 partitions (`Kafka__VerdictPartitions=4`, like its job topics): at the default 16 the
+  parallel scenarios ran Redpanda (`--memory 1G`) out of partition memory. `verify_worker_kill`'s first `worker-start` kills
+  the worker at its first busy slot, polled from the launch (`start_worker_kill_first`), and `worker-stop` reports that kill:
+  the stateless worker verified floor 0's waiting steps before a later control step saw one in flight. All 36 scenarios
+  green (the two that stop a shared container run alone).
+
+**Differences from the text above, decided by the user (raised and accepted 2026-12-06):**
+- **Migration 0020 is `0020_verdict_parking.sql`** (the verdict consumer's parked table, and since the review
+  `run_steps.requeue_gen`): PR 3's migration is 0021 and PR 6's 0022 (3.6, E12, F6 and the PR table updated; 2.6 names no
+  number). Accepted.
+- **The 409 body** is `{status, reason}` and also covers a dead-lettered step (`status: DeadLettered`, reason
+  `genesis_missing`: a step 1 whose genesis can never be verified is dead-lettered by Runs on the call, as the worker did),
+  and a job older than the step's last redrive (`status: Pending`, reason `requeued`). Accepted.
+- **New admin endpoint** `POST /api/v1/admin/verdicts/redrive` (ops-admin), for F20's "redrive" of parked results; results
+  also carry `fact-type` (the result kind), which the shared host reads. Accepted.
+- **Measured where:** the pickup delay is recorded by Runs when it serves the input (its first/retry label from the step's
+  attempts); the worker counts mismatches and rejections when it publishes. Section 5's input outcome labels gain
+  `not_found` on the worker side (`unavailable` too) and the apply result labels gain `unknown_step` and `stale`. Accepted.
+  **Attempts:** the job's `x-attempt` header is the count that decides a dead letter (runner errors so far, kept over a
+  postponement); `run_steps.attempts` is informational and can drift from it (it counts every input Runs served with 200).
+- **A job for an unknown step is dropped** (404 with Runs' `unknown_step` body), where the worker used to dead-letter it as
+  poison; the alert `VerifyJobsForUnknownSteps` (`rpg_step_input_seconds_count{outcome="not_found"}` above 0 over 10 minutes)
+  shows it (revisit with step retention, roadmap 7b). Two new reasons: `input_error` (Runs dead-letters a step whose input it
+  cannot build) and `verdict_too_large` (the worker dead-letters a job whose verdict Kafka refuses); the transaction outcome
+  label gains `refused`. Accepted. The refused job counts under its verdict label and again as `dead_letter` (so
+  `VerifyDeadLetters` fires); panel 1 of `run_verification.json` is one series per result and says not to add them up.
+- **The player realm** now holds the service client and its service account (spec player-auth A6 updated). Accepted on
+  conditions, all built: the API refuses a `runs-internal` token 403 (code 1304, `ServiceAccountNotAPlayer`) everywhere but
+  `/internal/**`, so a service account never gets or creates a players row (`AServiceToken_IsNoPlayer`; the real token in
+  `VerifierServiceToken_OpensTheInternalEndpoint_APlayersDoesNot`); `runs-internal` is in no default role, composite or group
+  and held by the verifier alone (`RunsInternal_IsHeldByTheVerifierAlone`); the generated secret of realm `rpg` reaches the
+  worker as player-auth 3.4 says (read from Keycloak at deploy, `VERIFIER_CLIENT_SECRET` from the deployment's secret store).
+  Before this, every player endpoint took the service token for a player (its `sub` is a uuid).
+- **Not built from section 6, deferred:** the e2e scenario `worker_crash_mid_transaction` (it needs a way to kill the worker
+  between produce and commit in a real process; F1 is covered by the Testcontainers test,
+  `KafkaJobTests`/`KafkaTransactionSpikeTests`). The recorded-run table comparison moves to PR 3: one recorded-run fixture,
+  the tables dumped and diffed (ids and timestamps excluded) between the old and the new path, built so it also serves PR 3's
+  "same payouts on the fixture".
+- **Compose verifier** (`--profile workers`) cannot reach a dev API bound to 127.0.0.1 (the dev stack runs the worker on the
+  host, which is unaffected). Accepted for now; before PR 6's load measurement, check whether `tools/load_baseline.sh` uses
+  the compose verifier, and if it does add `extra_hosts: host.docker.internal:host-gateway` or bind the dev API to 0.0.0.0.
+
+**From the review decisions (user, 2026-12-06), built in PR 2:**
+- **Requeue generation** (2.1, 3.2): `run_steps.requeue_gen` (migration 0020); `VerifyStepJob.RequeueGen` and
+  `VerifyStepResult.RequeueGen` (left out of the JSON at 0; the user chose an optional job field over outbox row headers,
+  which would have reopened `Rpg.Hosting`); the step redrive increments it in its transaction and writes the job with it,
+  the sweeper writes a lost job with the step's own; the worker sends it as `?gen=` (only above 0) and echoes it; a
+  `DeadLettered` result marks only `WHERE requeue_gen = $gen` and while not dead-lettered yet, else `stale` (or `duplicate`
+  for a second copy, now counted: the old update re-marked a dead-lettered step); a job older than the step's generation is
+  answered 409 `requeued` and never runs Godot. Message-id: UUIDv5 of `runId:epoch:stepNo:kind:gen`. Tests:
+  `StepRedrive_NewGeneration_AStaleDeadLetterResultMarksNothing`, `StepInput_OlderGeneration_IsRequeued`,
+  `ResultId_NamesTheStepKindAndGeneration`, the JSON pins, the worker's `?gen=2` path.
+- **Redis:** the verdict consumer's own `VerdictRedisConnection` (1 s connect, sync and async timeouts, client name
+  `rpg-game-server-api-verdicts`) and a per-batch breaker in `VerdictCache` (the first Redis error of a batch skips the
+  rest of its cache work; `BeginBatch` at each batch). Every key it deletes has a TTL (summary, current run and floors
+  30 min, wallet 60 s, Submitted session 10 s, verdict 30 min, tombstones 2 min): a skipped delete is stale for at most
+  that long; a skipped rollback invalidation can serve a voided battle's cached verdict up to 30 min. `VerdictCacheTests`.
+- **Gauges:** `rpg_verify_dlq_messages` counts undecided steps with `dead_lettered_at` set (Postgres), not the topic's
+  offsets; `rpg_verify_consumer_lag` peeks partitions with a lag of 2 or less with a `read_committed` reader
+  (`KafkaConnection.Drained`, one call per pass) and counts 0 where only markers are left; larger lags are reported as they
+  are (they can still count a marker per transaction; the alerts read Postgres). `Monitor_ACommitMarkerIsNoLag`, the
+  updated `Monitor_ExportsTheConsumerLag_AndTheDeadLetters`. Dashboards: the DLQ panel is "Dead-lettered steps waiting for
+  a redrive".
+- **Sweeper:** the candidates and every Kafka read come before its transaction; the rewrite runs in a short one under the
+  advisory lock, through the guarded update, which now also re-checks the outbox and parked rules.
+- **Verdict size:** the largest legitimate result measured 2026-12-06 over 14,838 stored verdicts (dev and load-test
+  databases) is about 34 KB (a segment step whose verified snapshot is 29.7 KB): far under the producer's 1,000,000
+  bytes, so the topic keeps the broker default. Pinned as `golden/step_verdict_largest_measured.json` in
+  `TheLargestMeasuredResult_IsFarUnderTheMessageLimit` (at least 8x headroom). Re-measure with
+  `SELECT max(octet_length(verified_snapshot::text)) FROM run_actions` when content grows.
+- **CLAUDE.md:** the `Rpg.Economy` and API rows, the "Exactly-once effects" and "Outbox" decisions (one pattern per
+  boundary; the verifier is the outbox's one exception) and acceptance scenario 2. Spec `kafka-jobs` K5 and its gauge row.
+- **Review round after the decisions (code-review high, 2026-12-06):** fixed: `rpg_verify_dlq_messages` counts only what a
+  redrive can clear (the current epoch of an Active or Verifying run), so an ended run's dead letter no longer holds it above
+  0; results carry `occurred-at` (their `At`), so `rpg_verdict_consumer_delay` records; the verdict breaker also closes for a
+  single-message apply (the host's retry, the redrive); a 200 whose body the worker cannot read is `unreadable` and
+  dead-lettered (`input_error`) instead of postponed for ever (`StepInputAnswer.Unreadable`); a missing `runs-internal` role
+  is 403 code 1305 (`RunsInternalRequired`), not the economy-admin code 1302. Rejected: the multi-row CLAUDE.md edit (the
+  user's decision 6).
+- **One service-token guard (user, 2026-12-06):** the security review found that Analytics also took the verifier's token for
+  a player's. The API's own guard became `Rpg.Hosting`'s `UseServiceTokenGuard()`, used by the API and Analytics: an
+  allowlist on `azp` (`AuthOptions.PlayerClients`: `rpg-game`, and in the test realm `rpg-dev-tools`, the client the test
+  accounts sign in through), not a list of service roles, so a new service client is refused by default; 403 1304 outside
+  `/internal/**` (`StartsWithSegments`). Test tokens carry `azp`. Tests: `ServiceTokenGuardTests` (Hosting),
+  `AServiceClientsToken_IsRefusedEverywhere` (Analytics, a signed token: its suite has no Keycloak), the real token in the
+  API's `KeycloakAuthTests`. Gap noted in player-auth A6: `rpg-dev-tools`' own service account (test realm only).
+- **e2e tools:** a scenario's `.sql` line is retried until it returns t or 30 s pass (like `.analytics-sql`): `wait verdict
+  all` waits for battles, not every step, and Runs applies verdicts one hop later (`card_pack_bloodmoon` read a step still
+  Pending once). The old `worker-stop` probe stripped every newline from the metrics (`tr -d` of a literal line break), so
+  its awk never saw the busy-slots line; `busy_slots` strips `\r` only. `tools/dotnet_test.sh` idles out after 600 s, not
+  300 s: run one project at a time (`--max-parallel-test-modules 1`), the worker suite prints nothing for about 5.5 minutes.
+  The two e2e scenarios that need the bot to win are logged in the roadmap's open issues (fix planned for PR 3 or 4).

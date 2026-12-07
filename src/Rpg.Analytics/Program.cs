@@ -106,6 +106,7 @@ app.UseStatusCodePages();
 app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseServiceTokenGuard();   // spec player-auth A6: a service client's token (the verifier's) is no player here either
 
 app.MapAnalyticsHealth();
 app.MapPrometheusScrapingEndpoint().DisableHttpMetrics();

@@ -7,17 +7,24 @@ namespace Rpg.Contracts.Runs;
 // Spec run-verify 3.1. Wire shapes only: the server never interprets a snapshot, a floor digest or a step's actions.
 
 /// <summary>
-/// The Kafka message value on <see cref="VerifyTopics.Steps"/> (spec kafka-jobs 3). Small on purpose: the worker reads the step, the run and
-/// the claimed log from Postgres.
+/// The Kafka message value on <see cref="VerifyTopics.Steps"/> (spec kafka-jobs 3). Small on purpose, a claim check (spec
+/// economy-split E4): the worker asks Runs for the step's <see cref="StepRequest"/> when the job runs.
 /// </summary>
-public sealed record VerifyStepJob(Guid RunId, int Epoch, int StepNo, string RulesetVersion, DateTimeOffset CreatedAt);
+/// <param name="RequeueGen">The step's requeue generation when the job was written (<c>run_steps.requeue_gen</c>): 0 for the
+/// first job, one more for each operator redrive (spec economy-split 2.1). The worker echoes it in its result, and Runs applies a
+/// dead-letter result only for the step's current generation. Left out of the JSON at 0.</param>
+public sealed record VerifyStepJob(Guid RunId, int Epoch, int StepNo, string RulesetVersion, DateTimeOffset CreatedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int RequeueGen = 0);
 
 /// <summary>A genesis step is made at run start (step 0); a battle step ends at a <c>battle</c> action; <c>end</c> at the win.</summary>
 public enum StepKind { Genesis, Segment, Battle, End }
 
 public enum StepStatus { Pending, Verified, Rejected, Voided }
 
-/// <summary>What <c>step_main.tscn</c> reads (<c>--in</c>). Built by the worker from Postgres, never from the client.</summary>
+/// <summary>
+/// What <c>step_main.tscn</c> reads (<c>--in</c>). Built by Runs from Postgres, never from the client, and served to the worker
+/// (spec economy-split E4: <c>GET /internal/v1/runs/{runId}/steps/{epoch}/{stepNo}/input</c>).
+/// </summary>
 /// <param name="FloorSeeds">The server's seeds (floor to decimal string), never the client's.</param>
 /// <param name="StartSnapshot">Null for a genesis step (the job rebuilds the start).</param>
 /// <param name="EndRunHash">The <c>RunEndRequest.RunHash</c> for an <c>end</c> step.</param>
@@ -70,6 +77,24 @@ public sealed record StepVerdict(ReplayVerdict Status, int? ErrorCode, string? E
     IReadOnlyList<ReplayResult> Battles,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? FloorDigest,
     string VerifierRulesetVersion, string EngineVersion, DateTimeOffset VerifiedAt);
+
+/// <summary>What a worker publishes on <see cref="VerifyTopics.Verdicts"/> (spec economy-split 3.2).</summary>
+public enum StepResultKind { Verdict, DeadLettered }
+
+/// <summary>
+/// The message value on <see cref="VerifyTopics.Verdicts"/> (spec economy-split E5), keyed by run id. Runs applies it in one
+/// transaction; idempotent by (<paramref name="RunId"/>, <paramref name="Epoch"/>, <paramref name="StepNo"/>): the step's
+/// guarded update drops a second copy.
+/// </summary>
+/// <param name="Attempt">The job's attempt as its retry headers carry it (1-based: the attempt this result ends).</param>
+/// <param name="Verdict">Set when <paramref name="Kind"/> is Verdict: what step_main returned, with the worker's ruleset version.</param>
+/// <param name="DeadLetterReason">Set when <paramref name="Kind"/> is DeadLettered: ruleset | attempts | genesis_missing |
+/// input_error | verdict_too_large.</param>
+/// <param name="RequeueGen">The job's <see cref="VerifyStepJob.RequeueGen"/>: a dead-letter result of an older generation
+/// than the step's is stale (a redrive came after its job) and changes nothing. Left out of the JSON at 0.</param>
+public sealed record VerifyStepResult(Guid RunId, int Epoch, int StepNo, int Attempt, StepResultKind Kind,
+    StepVerdict? Verdict, string? DeadLetterReason, string WorkerId, DateTimeOffset At,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int RequeueGen = 0);
 
 /// <summary>
 /// GET /api/v1/runs/{runId}/floors/{floor}: the read model of a floor whose entering step is verified. <c>VerifiedAt</c> is
