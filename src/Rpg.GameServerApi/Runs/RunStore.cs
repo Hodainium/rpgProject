@@ -3,11 +3,9 @@ using Microsoft.Extensions.Options;
 using Npgsql;
 using Rpg.Contracts.Battle;
 using Rpg.Contracts.Facts;
+using Rpg.Contracts.Internal;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
-using Rpg.Economy;
-using Rpg.Economy.Cards;
-using Rpg.GameServerApi.Cards;
 using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Migrations;
 using Rpg.Verification;
@@ -18,16 +16,16 @@ namespace Rpg.GameServerApi.Runs;
 /// <summary>A run as stored, with its owner (the summary DTO has no owner, so ownership checks need this).</summary>
 public sealed record StoredRun(Guid PlayerId, RunSummaryResponse Summary);
 
-public enum StartOutcome { Created, AbandonedPrevious, PreviousVerifying, CharacterLocked, SessionReplaced }
+public enum StartOutcome { Created, AbandonedPrevious, PreviousVerifying, Superseded }
 
-/// <param name="CurrentSession">On <see cref="StartOutcome.SessionReplaced"/>: the player's current account session.</param>
+/// <param name="Pool">The pool Economy answered the run-start call with (spec economy-split E7); null lists: no catalog.</param>
 public sealed record StartResult(StartOutcome Outcome, Guid RunId, long FloorSeed, DateTimeOffset StartedAt,
-    Guid? AbandonedRunId, RunPool? Pool = null, string? Detail = null, long? CurrentSession = null);
+    Guid? AbandonedRunId, RunStartCheckResponse? Pool = null);
 
-public enum AbandonOutcome { Abandoned, AlreadyAbandoned, NotFound, NotActive, Verifying, SessionReplaced }
+public enum AbandonOutcome { Abandoned, AlreadyAbandoned, NotFound, NotActive, Verifying }
 
-/// <summary>An abandon's outcome; CurrentSession is the player's current account session on <see cref="AbandonOutcome.SessionReplaced"/>.</summary>
-public sealed record AbandonResult(AbandonOutcome Outcome, long? CurrentSession = null, string? Detail = null);
+/// <summary>An abandon's outcome (the session fence is Economy's, spec economy-split E10).</summary>
+public sealed record AbandonResult(AbandonOutcome Outcome);
 
 public enum FloorOutcome { Issued, Repeated, NotFound, NotActive, NotReachable, UploadIncomplete, Unverified, RolledBack }
 
@@ -41,39 +39,58 @@ public sealed record FloorResult(FloorOutcome Outcome, long FloorSeed = 0, int L
 /// changes (the player row for a run start, the run row for the stairs), so ordering never depends on Redis.
 /// </summary>
 public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunner migrations, FloorSeeds seeds,
-    IOptions<RunVerifyOptions> verify, IOptions<CardOptions> cardOptions)
+    IOptions<RunVerifyOptions> verify)
 {
     private const string SummaryColumns =
         "run_id, player_id, status, current_floor, last_seq, ruleset_version, started_at, ended_at, epoch, verified_seq";
 
     /// <summary>
-    /// Starts a run: abandons the player's Active run (a Verifying one can't be: <see cref="StartOutcome.PreviousVerifying"/>,
-    /// nothing written), inserts the run and its floor 0 seed.
+    /// The player's run in progress, if any: its id and status (Active or Verifying). Read before Runs calls Economy (spec
+    /// economy-split 4a, open item): a start refused because the previous run is still Verifying must not reach Economy, whose
+    /// new lock would replace the verifying run's and free its cards early.
     /// </summary>
-    public async Task<StartResult> StartAsync(Player player, RunStartRequest request, DateTimeOffset now,
-        CancellationToken ct)
+    public async Task<(Guid RunId, RunStatus Status)?> InProgressAsync(Guid playerId, CancellationToken ct)
+    {
+        await migrations.EnsureMigratedAsync(ct);
+        await using var select = dataSource.CreateCommand(
+            "SELECT run_id, status FROM runs WHERE player_id = $1 AND status IN ('Active', 'Verifying')");
+        select.Parameters.Add(new NpgsqlParameter { Value = playerId });
+        await using var reader = await select.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct) ? (reader.GetGuid(0), Enum.Parse<RunStatus>(reader.GetString(1))) : null;
+    }
+
+    /// <summary>
+    /// Starts the run <paramref name="runId"/> that Economy has already accepted with <paramref name="pool"/> (spec economy-split
+    /// E7: the session fence, the ownership check, the pool and the run lock are Economy's, answered before this): abandons the
+    /// player's Active run (a Verifying one can't be: <see cref="StartOutcome.PreviousVerifying"/>, nothing written), inserts the
+    /// run with the pool and its floor 0 seed.
+    /// </summary>
+    public async Task<StartResult> StartAsync(Player player, RunStartRequest request, Guid runId, RunStartCheckResponse? pool,
+        DateTimeOffset now, CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         using var factTally = FactTally.Begin();
         await using var transaction = await connection.BeginTransactionAsync(ct);
 
-        // Spec card-collection 3.3: the account lock first (before the player row lock below), so a dust that races this start
-        // either lands before the pool is read or after the run exists, and never in between.
-        await Execute(connection, transaction, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ct,
-            "acct:" + player.Id.ToString("D"));
         await Execute(connection, transaction,
             "INSERT INTO players (player_id, display_name, created_at) VALUES ($1, $2, $3) ON CONFLICT (player_id) DO NOTHING",
             ct, player.Id, player.Name, now);
         // Serializes concurrent starts of one player, so the one_active_run index is never what decides.
         await Execute(connection, transaction, "SELECT 1 FROM players WHERE player_id = $1 FOR UPDATE", ct, player.Id);
 
-        // Spec account-session 2.2: a run start abandons the active run, so it is fenced like the abandon (session only), under
-        // the account lock and before anything changes.
-        if (await CardStore.CheckFenceAsync(connection, transaction, player.Id, new AccountFence(request.Session!.Value, null), ct)
-            is { } fenced)
+        // Spec economy-split E7 (review): two starts of one player raced and the later one (a greater UUIDv7 run id) committed
+        // first: this older start must not abandon that run, which is in play. Answered 409 1414; the lock it added in Economy
+        // (one per run, E8) is an orphan the dust's check drops. Only runs still in progress count (review 4b): an ended run with
+        // a greater id (the host's clock stepped back) never blocks a start.
+        await using (var newer = Command(connection, transaction,
+                         "SELECT EXISTS (SELECT 1 FROM runs WHERE player_id = $1 AND run_id > $2 AND status IN ('Active', 'Verifying'))",
+                         player.Id, runId))
         {
-            return new StartResult(StartOutcome.SessionReplaced, Guid.Empty, 0, now, null, null, fenced.Detail, fenced.Current);
+            if (await newer.ExecuteScalarAsync(ct) is true)
+            {
+                return new StartResult(StartOutcome.Superseded, runId, 0, now, null);
+            }
         }
 
         Guid? abandoned = null;
@@ -91,19 +108,6 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
 
                 abandoned = reader.GetGuid(0);
             }
-        }
-
-        // Spec card-collection 2.5: the party must be unlocked characters and the item pool is fixed now.
-        RunPool? pool = null;
-        if (cardOptions.Value.Enabled)
-        {
-            var snapshot = await CardStore.SnapshotForRunAsync(connection, transaction, player.Id, request.CharacterIds, ct);
-            if (snapshot.Problem is { } locked)
-            {
-                return new StartResult(StartOutcome.CharacterLocked, Guid.Empty, 0, now, null, null, locked.Detail);
-            }
-
-            pool = snapshot.Value;
         }
 
         if (abandoned is { } previous)
@@ -127,7 +131,6 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
             }
         }
 
-        var runId = Guid.CreateVersion7(now);
         var floorSeed = seeds.Derive(runId, 0);
         await Execute(connection, transaction,
             """
@@ -137,8 +140,8 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
             """,
             ct, runId, player.Id, request.RulesetVersion, request.RunStructureId, request.CharacterIds.ToArray(),
             nameof(RunStatus.Active),
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb, Value = pool is null ? DBNull.Value : JsonSerializer.Serialize(pool.CardPool, RpgJson.Options) },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb, Value = pool is null ? DBNull.Value : JsonSerializer.Serialize(pool.UnlockedCharacterIds, RpgJson.Options) });
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb, Value = pool?.CardPool is { } cards ? JsonSerializer.Serialize(cards, RpgJson.Options) : DBNull.Value },
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb, Value = pool?.UnlockedCharacterIds is { } unlocked ? JsonSerializer.Serialize(unlocked, RpgJson.Options) : DBNull.Value });
         await Execute(connection, transaction,
             "INSERT INTO run_floors (run_id, floor, floor_seed, issued_at) VALUES ($1, 0, $2, $3)",
             ct, runId, floorSeed, now);
@@ -169,18 +172,29 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
     }
 
     /// <summary>
-    /// Cancels the player's Active run (spec card-collection 2.3): the path the dust pop-up offers. The same Abandoned status
-    /// that "start a new run" gives the previous one. A run waiting for its verdict can't be cancelled.
+    /// A run's status for the abandon's first look (before Economy's session fence, spec economy-split E10): null when the
+    /// player has no such run.
     /// </summary>
-    public async Task<AbandonResult> AbandonAsync(Guid playerId, Guid runId, long session, DateTimeOffset now, CancellationToken ct)
+    public async Task<RunStatus?> StatusOfAsync(Guid playerId, Guid runId, CancellationToken ct)
+    {
+        await migrations.EnsureMigratedAsync(ct);
+        await using var select = dataSource.CreateCommand("SELECT status FROM runs WHERE run_id = $1 AND player_id = $2");
+        select.Parameters.Add(new NpgsqlParameter { Value = runId });
+        select.Parameters.Add(new NpgsqlParameter { Value = playerId });
+        return await select.ExecuteScalarAsync(ct) is string status ? Enum.Parse<RunStatus>(status) : null;
+    }
+
+    /// <summary>
+    /// Cancels the player's Active run (spec card-collection 2.3): the path the dust pop-up offers. The same Abandoned status
+    /// that "start a new run" gives the previous one. A run waiting for its verdict can't be cancelled. The session fence is
+    /// Economy's and comes first (spec economy-split E10, the caller); a session replaced between the two is the documented race.
+    /// </summary>
+    public async Task<AbandonResult> AbandonAsync(Guid playerId, Guid runId, DateTimeOffset now, CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         using var factTally = FactTally.Begin();
         await using var transaction = await connection.BeginTransactionAsync(ct);
-        // The account lock first, as the dust and the run start take it: a dust sees the run either Active or gone.
-        await Execute(connection, transaction, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ct,
-            "acct:" + playerId.ToString("D"));
         string status;
         await using (var select = Command(connection, transaction,
                          "SELECT status FROM runs WHERE run_id = $1 AND player_id = $2 FOR UPDATE", runId, playerId))
@@ -198,13 +212,6 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
             // A retried cancel (the first 204 was lost) is a success, not a second run end, whatever the session now: it changes
             // nothing, like the replay of a committed account action (spec account-session 2.2, step 2).
             return new AbandonResult(AbandonOutcome.AlreadyAbandoned);
-        }
-
-        // Spec account-session 2.2: fenced by the account session (no version: a cancel is not a decision on the account's
-        // contents), under the lock and before anything changes, so a stale device never cancels a run.
-        if (await CardStore.CheckFenceAsync(connection, transaction, playerId, new AccountFence(session, null), ct) is { } fenced)
-        {
-            return new AbandonResult(AbandonOutcome.SessionReplaced, fenced.Current, fenced.Detail);
         }
 
         if (status == nameof(RunStatus.Verifying))

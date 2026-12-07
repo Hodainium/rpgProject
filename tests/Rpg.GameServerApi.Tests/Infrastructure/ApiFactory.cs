@@ -36,6 +36,12 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
     public bool RealIdentityProvider { get; init; }
 
     /// <summary>
+    /// Spec economy-split PR 4b: the Economy service as Runs and the proxy reach it, a stand-in answering the session, the run
+    /// start and the fence (the real service is tested in its own suite).
+    /// </summary>
+    public FakeEconomy Economy { get; } = new();
+
+    /// <summary>
     /// A token for a test player (the same id for the same name). Names listed under <c>Test:Admins</c> in this factory's
     /// settings carry the economy-admin and ops-admin realm roles (they replace the old <c>Auth:DevAdmins</c>).
     /// </summary>
@@ -87,6 +93,13 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment(environment);
+        builder.ConfigureTestServices(services =>
+        {
+            services.AddHttpClient(Rpg.GameServerApi.Economy.EconomyClient.HttpClientName).ConfigurePrimaryHttpMessageHandler(Economy.Handler);
+            // rpg-runs' client-credentials token from a stand-in token endpoint (required in Production, which some tests host).
+            services.AddHttpClient(Rpg.Hosting.Auth.ClientCredentialsTokens.HttpClientName)
+                .ConfigurePrimaryHttpMessageHandler(FakeEconomy.TokenEndpoint);
+        });
         if (TestServices is { } testServices)
         {
             builder.ConfigureTestServices(testServices);
@@ -110,8 +123,9 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
                 ["Ruleset:AcceptAny"] = "false",
                 ["Ruleset:Accepted:0"] = TestRuleset,
                 ["Auth:Authority"] = TestTokens.Issuer,
-                ["Cards:Enabled"] = "false",   // spec card-collection: the card tests turn it on over their own fixtures
-
+                ["Economy:BaseUrl"] = "http://economy.test",   // spec economy-split E2: the stand-in below answers it
+                ["Economy:TokenEndpoint"] = "http://keycloak.test/token",   // the stand-in token endpoint above, not the local Keycloak
+                ["Economy:ClientSecret"] = "test-secret",
             };
             foreach (var bucket in new[] { "actions", "runs", "floors" })
             {

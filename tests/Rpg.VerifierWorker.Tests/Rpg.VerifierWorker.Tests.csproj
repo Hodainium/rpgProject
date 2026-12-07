@@ -19,6 +19,8 @@
     <ProjectReference Include="..\..\src\Rpg.VerifierWorker\Rpg.VerifierWorker.csproj" />
     <!-- Only for MigrationRunner: the worker never migrates, the API does. -->
     <ProjectReference Include="..\..\src\Rpg.GameServerApi\Rpg.GameServerApi.csproj" />
+    <!-- Spec economy-split PR 4b: the payouts are Economy's (RunFactsHandler over Economy's own database). -->
+    <ProjectReference Include="..\..\src\Rpg.EconomyApi\Rpg.EconomyApi.csproj" />
   </ItemGroup>
 
   <ItemGroup>

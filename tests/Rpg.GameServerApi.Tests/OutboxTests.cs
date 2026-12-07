@@ -31,6 +31,30 @@ public class OutboxTests(StackFixture stack)
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    /// <summary>Spec economy-rewards 3.8, F11 (moved from the API's reward-rule tests in economy-split PR 4b): the outbox writer's trace parent.</summary>
+    [Fact]
+    public async Task AnExplicitTraceParent_WinsOverTheCurrentActivity_AndNoActivityStoresNull()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
+        await factory.Services.GetRequiredService<MigrationRunner>().EnsureMigratedAsync(Ct);
+        var data = factory.Services.GetRequiredService<NpgsqlDataSource>();
+        const string explicitParent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+
+        await using (var connection = await data.OpenConnectionAsync(Ct))
+        await using (var transaction = await connection.BeginTransactionAsync(Ct))
+        {
+            await OutboxWriter.InsertAsync(connection, transaction, new OutboxMessage(Guid.NewGuid(), OutboxDestination.Kafka,
+                VerifyTopics.Steps, "k", "explicit", "{}", explicitParent), Ct);
+            await OutboxWriter.InsertAsync(connection, transaction, new OutboxMessage(Guid.NewGuid(), OutboxDestination.Kafka,
+                VerifyTopics.Steps, "k", "none", "{}"), Ct);
+            await transaction.CommitAsync(Ct);
+        }
+
+        await using var explicitRow = data.CreateCommand("SELECT traceparent FROM outbox WHERE type = 'explicit'");
+        Assert.Equal(explicitParent, (string?)await explicitRow.ExecuteScalarAsync(Ct));
+        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox WHERE type = 'none' AND traceparent IS NOT NULL"));
+    }
+
     [Fact]
     public async Task Relay_PublishesInOrder_AndOnlyTheEarliestRowOfAKeyPerPass()
     {

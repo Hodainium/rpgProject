@@ -6,7 +6,6 @@ using Rpg.Contracts.Battle;
 using Rpg.Contracts.Facts;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
-using Rpg.Economy;
 using Rpg.Verification;
 using Rpg.Hosting.Facts;
 

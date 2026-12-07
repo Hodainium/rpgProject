@@ -36,7 +36,7 @@ public static class ApiErrors
     // Spec account-session 3.1: the fence on every account-changing call.
     public const int AccountSessionReplaced = 1412;   // 409, extension `currentSession`: the request's session is not the player's current one
     public const int AccountVersionStale = 1413;      // 409, extension `currentAccountVersion`: the account changed since the screen read it
-    public const int RunStartSuperseded = 1414;       // 409: a run-start call for a run older than the player's locked one (spec economy-split E7; Runs treats it as a stale start)
+    public const int RunStartSuperseded = 1414;       // 409: a run start older than a run Runs already stored for the player (spec economy-split E7; Runs' own check since 4b)
     public const int RateLimited = 1201;              // 429 + Retry-After
     public const int ServiceUnavailable = 1501;       // 503 + Retry-After: a service the request needs is down (spec economy-split E2, E9, E10)
 }

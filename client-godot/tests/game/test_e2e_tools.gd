@@ -372,6 +372,29 @@ func test_server_reward_reset_command() -> void:
 	await host.get_tree().process_frame
 
 
+## Spec economy-split PR 4b: `server gems` grants to the caller or a player id, a new request key each time; refusals and usage.
+func test_server_gems_command() -> void:
+	var bridge := _bridge()
+	var session := _session(bridge)
+	bridge.answers["GrantGems"] = [[true, {"playerId": "22222222-2222-2222-2222-222222222222", "gems": 500, "replayed": false}]]
+	var mine := await _run(session, "server gems 500")
+	check(mine["ok"] and mine["text"].contains("500 now"), "granted to me: " + mine["text"])
+	var grants := func() -> Array: return bridge.calls.filter(func(call: Array) -> bool: return call[0] == "GrantGems")
+	var first: Dictionary = JSON.parse_string(grants.call()[0][1])
+	check(int(first.get("gems", 0)) == 500 and not first.has("playerId") and str(first.get("requestKey", "")) != "",
+		"the amount and a request key, no player: " + str(first))
+	await _run(session, "server gems 20 player=11111111-1111-1111-1111-111111111111")
+	var second: Dictionary = JSON.parse_string(grants.call()[1][1])
+	check(second.get("playerId") == "11111111-1111-1111-1111-111111111111" and second.get("requestKey") != first.get("requestKey"),
+		"another player, a new key: " + str(second))
+	bridge.answers["GrantGems"] = [ServerTests._error(404, null, "Not Found")]
+	var refused := await _run(session, "server gems 5")
+	check(not refused["ok"] and refused["text"].contains("404"), "outside Development the path is gone: " + refused["text"])
+	for bad in ["server gems", "server gems x", "server gems 0", "server gems 5 colour=red"]:
+		check(not (await _run(session, bad))["ok"], "usage: " + bad)
+	await host.get_tree().process_frame
+
+
 ## Spec battle-verify 2.2: `wait verdict` polls until the verifier has decided (Verified or Rejected).
 func test_wait_verdict() -> void:
 	var bridge := _bridge()

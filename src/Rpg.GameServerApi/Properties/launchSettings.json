@@ -7,10 +7,7 @@
       "launchBrowser": false,
       "applicationUrl": "http://localhost:5000",
       "environmentVariables": {
-        "ASPNETCORE_ENVIRONMENT": "Development",
-        "Economy__SeedFile": "../../infra/economy/reward_rules.json",
-        "Cards__CatalogFile": "../../infra/economy/card_catalog.json",
-        "Cards__SeedFile": "../../infra/economy/card_economy.json"
+        "ASPNETCORE_ENVIRONMENT": "Development"
       }
     }
   }

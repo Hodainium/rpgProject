@@ -6,7 +6,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Rpg.Contracts\Rpg.Contracts.csproj" />
-    <ProjectReference Include="..\Rpg.Economy\Rpg.Economy.csproj" />
     <ProjectReference Include="..\Rpg.Hosting\Rpg.Hosting.csproj" />
     <ProjectReference Include="..\Rpg.Verification\Rpg.Verification.csproj" />
   </ItemGroup>
@@ -29,6 +28,8 @@
     <PackageReference Include="Npgsql" />
     <PackageReference Include="StackExchange.Redis" />
     <PackageReference Include="Confluent.Kafka" />
+    <!-- Spec economy-split E2: the economy paths are forwarded to the Economy service. -->
+    <PackageReference Include="Yarp.ReverseProxy" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
     <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />

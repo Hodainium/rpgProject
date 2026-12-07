@@ -43,7 +43,7 @@ public sealed class KeycloakAuthTests(StackFixture stack, KeycloakFixture keyclo
     {
         await using var factory = await ApiAsync();
         var player = await Accounts().SignInAsync("kc-player", ct: Ct);
-        var admin = await Accounts().SignInAsync("kc-admin", [PlayerAuth.EconomyAdminRole], Ct);
+        var admin = await Accounts().SignInAsync("kc-admin", [PlayerAuth.OpsAdminRole], Ct);
 
         var claims = JwtPayload.Read(player.AccessToken);
         Assert.Equal(keycloak.TestRealm, claims["iss"]);
@@ -52,9 +52,9 @@ public sealed class KeycloakAuthTests(StackFixture stack, KeycloakFixture keyclo
 
         var playerClient = new GameServerClient(factory.CreateClient(), player.AccessToken);
         await playerClient.GetCurrentRunAsync(Ct);
-        var refused = await Assert.ThrowsAsync<GameServerApiException>(() => playerClient.ListRewardRulesAsync(Ct));
-        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
-        await new GameServerClient(factory.CreateClient(), admin.AccessToken).ListRewardRulesAsync(Ct);
+        // An admin endpoint of Runs' own (the economy admin is Economy's since spec economy-split PR 4, behind the proxy).
+        Assert.Equal(HttpStatusCode.Forbidden, await AdminStatusAsync(factory, player.AccessToken));
+        Assert.Equal(HttpStatusCode.OK, await AdminStatusAsync(factory, admin.AccessToken));
     }
 
     /// <summary>A later test sign-in without the role takes it away again (review fix 2026-12-04).</summary>
@@ -62,14 +62,21 @@ public sealed class KeycloakAuthTests(StackFixture stack, KeycloakFixture keyclo
     public async Task TestAccount_RolesFollowTheLatestRequest()
     {
         await using var factory = await ApiAsync();
-        var admin = await Accounts().SignInAsync("kc-demoted", [PlayerAuth.EconomyAdminRole], Ct);
-        await new GameServerClient(factory.CreateClient(), admin.AccessToken).ListRewardRulesAsync(Ct);
+        var admin = await Accounts().SignInAsync("kc-demoted", [PlayerAuth.OpsAdminRole], Ct);
+        Assert.Equal(HttpStatusCode.OK, await AdminStatusAsync(factory, admin.AccessToken));
 
         var player = await Accounts().SignInAsync("kc-demoted", ct: Ct);
 
-        var refused = await Assert.ThrowsAsync<GameServerApiException>(() =>
-            new GameServerClient(factory.CreateClient(), player.AccessToken).ListRewardRulesAsync(Ct));
-        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, await AdminStatusAsync(factory, player.AccessToken));
+    }
+
+    /// <summary>Runs' own ops-admin read (spec economy-split F26), as a token's admin role sees it.</summary>
+    private static async Task<HttpStatusCode> AdminStatusAsync(ApiFactory factory, string token)
+    {
+        using var http = factory.CreateClient();
+        http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        using var response = await http.GetAsync("/api/v1/admin/runs/awaiting-final-fact", Ct);
+        return response.StatusCode;
     }
 
     /// <summary>

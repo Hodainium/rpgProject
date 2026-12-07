@@ -8,7 +8,6 @@ using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Serialization;
 using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Battle;
-using Rpg.GameServerApi.Cards;
 using Rpg.GameServerApi.Economy;
 using Rpg.GameServerApi.Health;
 using Rpg.GameServerApi.Infrastructure;
@@ -24,12 +23,6 @@ using Rpg.GameServerApi.Uploads;
 using Rpg.Hosting.Auth;
 
 var builder = WebApplication.CreateBuilder(args);
-// Spec economy-rewards 8.1: Economy:SeedFile names a JSON file shaped like configuration (Economy:SeedRules), loaded last.
-if (builder.Configuration["Economy:SeedFile"] is { Length: > 0 } seedFile)
-{
-    builder.Configuration.AddJsonFile(Path.GetFullPath(seedFile, builder.Environment.ContentRootPath), optional: false);
-}
-
 var buildInfo = new BuildInfo();
 
 builder.Services.AddSingleton(buildInfo);
@@ -96,9 +89,9 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<StaleStepSweeper>(
 // Spec economy-split E4, E5: the verifier pool is stateless. Runs serves each step's input (the internal endpoint) and applies
 // the workers' results from verify.verdicts (the shared consumer host, its own parked table and dead-letter topic).
 builder.Services.AddStepVerification();
-// Spec economy-split E3 (PR 3): Economy pays verified battles from run.verified (group rpg-economy-runs). Hosted here until
-// Economy is its own service (PR 4).
-builder.Services.AddRunPayouts();
+// Spec economy-split E2, E7, E10 (PR 4b): Economy is its own service (Rpg.EconomyApi, :5400). The API forwards the economy paths
+// to it and calls it at a run start and an abandon (behind a circuit breaker); it pays verified battles from run.verified itself.
+builder.Services.AddEconomyLink();
 // Spec game-analytics G12: the one-time, throttled backfill of the run facts before the cutover (started by an operator).
 builder.Services.AddOptions<BackfillOptions>().BindConfiguration(BackfillOptions.Section)
     .Validate(o => o.BatchRuns >= 1 && o.MaxUnpublished >= 0 && o.Interval > TimeSpan.Zero && o.IdlePoll > TimeSpan.Zero
@@ -109,20 +102,6 @@ builder.Services.AddSingleton<FactBackfill>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<FactBackfill>());
 builder.Services.AddSingleton<FinalFactBackfill>();   // spec economy-split E19: RunRejected for runs rejected before PR 3
 builder.Services.AddHostedService(sp => sp.GetRequiredService<FinalFactBackfill>());
-builder.Services.AddOptions<EconomyOptions>().BindConfiguration(EconomyOptions.Section);
-builder.Services.AddHostedService<RewardRuleSeeder>();
-builder.Services.AddSingleton<WalletStore>();
-// Spec card-collection: the card catalog, the account's cards, pack opening, dust and craft.
-builder.Services.AddOptions<CardOptions>().BindConfiguration(CardOptions.Section)
-    .Validate(o => o.MaxPacksPerBuy >= 1, "Cards:MaxPacksPerBuy must be at least 1 (spec pack-shop 3.4).")
-    .ValidateOnStart();
-builder.Services.AddSingleton<Rpg.Economy.Cards.CardStore>();
-builder.Services.AddSingleton<CatalogCache>();
-builder.Services.AddSingleton<CardSeedState>();
-builder.Services.AddHostedService<CardSeeder>();
-builder.Services.AddHostedService<CardsOwnedMonitor>();
-builder.Services.AddSingleton<PackRefunds>();   // spec pack-shop 2.5: POST /packs/refunds (the Open packs page), no timer
-builder.Services.AddSingleton<WalletCache>();
 builder.Services.AddSingleton<PresenceTracker>();
 builder.Services.AddHostedService<PresenceMonitor>();
 builder.Services.AddOptions<RateLimitOptions>().BindConfiguration(RateLimitOptions.Section);
@@ -161,7 +140,6 @@ builder.Services.AddOpenTelemetry()
             .AddHttpClientInstrumentation()
             .AddSource(OutboxRelay.Source.Name)
             .AddSource(VerdictConsumerOptions.Source.Name)
-            .AddSource(EconomyRunsOptions.Source.Name)
             .AddSource("Npgsql")  // Npgsql's built-in ActivitySource
             // Spec server-authority 5: Redis spans. The multiplexer connects in the background, so attach it then.
             .AddRedisInstrumentation()
@@ -178,7 +156,9 @@ var app = builder.Build();
 Rpg.Verification.RunFacts.Logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Rpg.Verification.RunFacts");   // unreadable verdict facts
 
 // Instantiate the custom instruments so they are registered before the first scrape.
-app.Services.GetRequiredService<RpgMetrics>();
+var rpgMetrics = app.Services.GetRequiredService<RpgMetrics>();
+var economyBreaker = app.Services.GetRequiredService<EconomyBreaker>();
+rpgMetrics.WatchEconomyBreaker(() => economyBreaker.IsOpen);
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
@@ -203,9 +183,7 @@ app.MapGet("/api/v1/info", (BuildInfo build, TimeProvider clock) =>
     new ServerInfoResponse(BuildInfo.ServiceName, build.Version, clock.GetUtcNow()));
 app.MapAuthEndpoints();
 app.MapRunEndpoints();
-app.MapWalletEndpoints();
-app.MapRewardRuleEndpoints();
-app.MapCardEndpoints();
+app.MapEconomyProxy();   // spec economy-split E2: the economy paths, forwarded to Economy (never /internal/**)
 app.MapPresenceEndpoints();
 app.MapRedriveEndpoints();
 app.MapRunRejectEndpoints();   // spec economy-split E19

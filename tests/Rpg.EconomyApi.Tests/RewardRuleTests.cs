@@ -1,45 +1,37 @@
-using System.Diagnostics;
 using System.Net;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Rpg.Client;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Economy;
-using Rpg.Contracts.Serialization;
 using Rpg.Economy;
-using Rpg.GameServerApi.Auth;
-using Rpg.GameServerApi.Migrations;
+using Rpg.EconomyApi.Tests.Infrastructure;
 using Rpg.GameServerApi.Tests.Infrastructure;
-using Rpg.Verification;
-using static Rpg.GameServerApi.Tests.RunTests;
 
-namespace Rpg.GameServerApi.Tests;
+namespace Rpg.EconomyApi.Tests;
 
 /// <summary>
-/// Spec economy-rewards (slice 4c): the reward-rule table and its admin path (F4–F6, F8, F9), the lookup the worker
-/// uses, and the outbox writer's trace parent (3.8, F11).
+/// Spec economy-rewards (slice 4c): the reward-rule table and its admin path (F4–F6, F8, F9), the lookup the payouts use, and
+/// the cycle resets (spec economy-challenges). Ported from the API suite (spec economy-split 4b) onto the Economy service: the
+/// admin is a token with the economy-admin role; Economy has no outbox, so the API suite's "no event written" checks on it went
+/// with the table (nothing here can write one).
 /// </summary>
 [Collection(StackCollection.Name)]
 public class RewardRuleTests(StackFixture stack)
 {
-    private static readonly Dictionary<string, string?> Admin = new()
-    {
-        ["Outbox:Enabled"] = "false",
-        ["Monitors:Interval"] = "01:00:00",
-        ["Test:Admins:0"] = "designer",
-    };
-
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private static RewardRuleRequest Lich(int amount) => new("boss/enemy.lich", "gems", amount);
 
+    /// <summary>The API suite's <c>ClientAsync(factory, "designer")</c>: the designer holds the economy-admin role.</summary>
+    private static GameServerClient Designer(EconomyFactory factory) => factory.Player("designer", PlayerAuth.EconomyAdminRole).Client;
+
     [Fact]
     public async Task APut_CreatesConsecutiveVersions_AndTheListShowsTheLatest()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
 
         var first = await admin.PutRewardRuleAsync(Lich(10), Ct);
         var second = await admin.PutRewardRuleAsync(Lich(25), Ct);
@@ -55,8 +47,8 @@ public class RewardRuleTests(StackFixture stack)
     [Fact]
     public async Task AWeeklyRule_StoresItsCycleAndEnd()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
         var ends = DateTimeOffset.UtcNow.AddDays(30);
 
         var put = await admin.PutRewardRuleAsync(new("demo.challenge.lich_trial.fast", "gems", 10, RewardCycles.Weekly, ends), Ct);
@@ -71,8 +63,8 @@ public class RewardRuleTests(StackFixture stack)
     [Fact]
     public async Task APut_AppendsAVersion_WhoChangedItAndTheAmountBeforeItAreInTheTable()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
 
         await admin.PutRewardRuleAsync(Lich(10), Ct);
         await admin.PutRewardRuleAsync(Lich(25), Ct);
@@ -80,14 +72,13 @@ public class RewardRuleTests(StackFixture stack)
         // Spec drop-kafka 3.1: the table is the record of a change (RewardRuleChanged repeated it).
         Assert.Equal(["1|10|designer", "2|25|designer"], await TextsAsync(factory,
             "SELECT version || '|' || amount || '|' || created_by FROM reward_rules WHERE challenge_id = 'boss/enemy.lich' ORDER BY version"));
-        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));   // no event written
     }
 
     [Fact]
     public async Task RetiringARule_IsAPutWithAmountZero()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
         await admin.PutRewardRuleAsync(Lich(10), Ct);
 
         var retired = await admin.PutRewardRuleAsync(Lich(0), Ct);
@@ -98,8 +89,8 @@ public class RewardRuleTests(StackFixture stack)
     [Fact]
     public async Task APutWithoutAnAmount_IsRefused_NotTreatedAsRetire()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
         using var request = new HttpRequestMessage(HttpMethod.Put, "api/v1/admin/reward-rules")
         {
             Content = new StringContent("""{"challengeId":"boss/enemy.lich","currency":"gems"}""", System.Text.Encoding.UTF8, "application/json"),
@@ -128,8 +119,8 @@ public class RewardRuleTests(StackFixture stack)
     [MemberData(nameof(BadRules))]
     public async Task InvalidRule_Is400_1301_AndNothingIsWritten(string id, string currency, string cycle, int amount, int endsInDays)  // C15
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
         DateTimeOffset? ends = endsInDays == 0 ? null : DateTimeOffset.UtcNow.AddDays(endsInDays);
 
         var error = await Assert.ThrowsAsync<GameServerApiException>(
@@ -137,17 +128,16 @@ public class RewardRuleTests(StackFixture stack)
 
         Assert.Equal((HttpStatusCode.BadRequest, ApiErrors.RewardRuleInvalid), (error.StatusCode, error.ErrorCode));
         Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM reward_rules"));
-        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));
     }
 
     [Fact]
     public async Task TheCap_IsConfigurable()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: new Dictionary<string, string?>(Admin)
+        await using var factory = await EconomyFactory.CreateAsync(stack, new Dictionary<string, string?>
         {
             ["Economy:MaxRewardAmount"] = "50",
         });
-        var admin = await ClientAsync(factory, "designer");
+        var admin = Designer(factory);
 
         Assert.Equal(50, (await admin.PutRewardRuleAsync(Lich(50), Ct)).Amount);
         var error = await Assert.ThrowsAsync<GameServerApiException>(() => admin.PutRewardRuleAsync(Lich(51), Ct));
@@ -157,8 +147,8 @@ public class RewardRuleTests(StackFixture stack)
     [Fact]
     public async Task Admin_RequiresTheRole()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var player = await ClientAsync(factory, "alice");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var (player, _) = factory.Player("alice");
         var anonymous = new GameServerClient(factory.CreateClient());
         var reset = new RewardCycleResetRequest("boss/enemy.lich");
 
@@ -175,14 +165,13 @@ public class RewardRuleTests(StackFixture stack)
         Assert.Equal(HttpStatusCode.Unauthorized, resetNoToken.StatusCode);
         Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM reward_rules"));
         Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM reward_cycle_resets"));
-        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));
     }
 
     [Fact]
     public async Task ConcurrentPuts_ProduceConsecutiveVersions()  // C17
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
 
         var responses = await Task.WhenAll(Enumerable.Range(1, 12).Select(n => admin.PutRewardRuleAsync(Lich(n), Ct)));
 
@@ -197,10 +186,10 @@ public class RewardRuleTests(StackFixture stack)
     [Fact]
     public async Task ARuleChange_IsTheCallersTransaction()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
-        var data = factory.Services.GetRequiredService<NpgsqlDataSource>();
-        await factory.Services.GetRequiredService<MigrationRunner>().EnsureMigratedAsync(Ct);
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
+        var data = factory.Data;
+        await factory.MigrateAsync();
 
         // The caller's transaction rolls back after both writes: neither survives.
         await using (var connection = await data.OpenConnectionAsync(Ct))
@@ -217,20 +206,20 @@ public class RewardRuleTests(StackFixture stack)
     [Fact]
     public async Task SeedRules_FillOnlyChallengesWithoutARule_AndNeverOverwriteAnAdminRule()
     {
-        var seeds = new Dictionary<string, string?>(Admin)
+        var seeds = new Dictionary<string, string?>
         {
             ["Economy:SeedRules:0:ChallengeId"] = "boss/enemy.lich", ["Economy:SeedRules:0:Currency"] = "gems",
             ["Economy:SeedRules:0:Amount"] = "10",
             ["Economy:SeedRules:1:ChallengeId"] = "demo.challenge.lich_trial.fast", ["Economy:SeedRules:1:Currency"] = "gems",
             ["Economy:SeedRules:1:Amount"] = "5", ["Economy:SeedRules:1:Cycle"] = "weekly",
         };
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: seeds);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack, seeds);
+        var admin = Designer(factory);
         await WaitAsync(async () => await ScalarAsync(factory, "SELECT count(*) FROM reward_rules") == 2);
 
         await admin.PutRewardRuleAsync(Lich(25), Ct);
-        var options = factory.Services.GetRequiredService<IOptions<Rpg.GameServerApi.Economy.EconomyOptions>>().Value;
-        var created = await RewardRules.SeedAsync(factory.Services.GetRequiredService<NpgsqlDataSource>(), options.SeedRules,  // a restart
+        var options = factory.Services.GetRequiredService<IOptions<EconomyOptions>>().Value;
+        var created = await RewardRules.SeedAsync(factory.Data, options.SeedRules,  // a restart
             options.MaxRewardAmount, DateTimeOffset.UtcNow, Ct);
 
         Assert.Equal(0, created);  // F9
@@ -245,8 +234,8 @@ public class RewardRuleTests(StackFixture stack)
     [Fact]
     public async Task TheSchema_RefusesBadChallengeIds_AndTheLookupTakesTheLatestVersionInForce()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
         await admin.PutRewardRuleAsync(Lich(10), Ct);
         await admin.PutRewardRuleAsync(Lich(25), Ct);
         await ExecuteAsync(factory,
@@ -260,8 +249,7 @@ public class RewardRuleTests(StackFixture stack)
 
         await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(factory,
             "INSERT INTO reward_rules (challenge_id, currency, amount, version, created_by) VALUES ('boss/enemy.lich','gems',1,2,'t')"));  // UNIQUE (challenge, version)
-        var data = factory.Services.GetRequiredService<NpgsqlDataSource>();
-        await using var connection = await data.OpenConnectionAsync(Ct);
+        await using var connection = await factory.Data.OpenConnectionAsync(Ct);
         await using var transaction = await connection.BeginTransactionAsync(Ct);
         var rule = await RewardRules.LookupAsync(connection, transaction, "boss/enemy.lich", DateTimeOffset.UtcNow, Ct);
         var none = await RewardRules.LookupAsync(connection, transaction, "boss/enemy.nobody", DateTimeOffset.UtcNow, Ct);
@@ -272,18 +260,18 @@ public class RewardRuleTests(StackFixture stack)
 
     // ---- Cycle resets (spec economy-challenges 2.2, C18-C20, C24) ----
 
-    private static async Task<Guid> AddPlayerAsync(ApiFactory factory, string name)
+    private static async Task<Guid> AddPlayerAsync(EconomyFactory factory, string name)
     {
         var id = Guid.NewGuid();
-        await ExecuteAsync(factory, $"INSERT INTO players (player_id, display_name, created_at) VALUES ('{id}', '{name}', now())");
+        await ExecuteAsync(factory, $"INSERT INTO accounts (player_id, display_name, created_at) VALUES ('{id}', '{name}', now())");
         return id;
     }
 
     [Fact]
     public async Task AResetForEveryone_RaisesTheGlobalGeneration_ShowsInTheList_AndRecordsItsReason()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
         await admin.PutRewardRuleAsync(Lich(10), Ct);
 
         var first = await admin.ResetRewardCycleAsync(new RewardCycleResetRequest("boss/enemy.lich", Reason: "run it again"), Ct);
@@ -301,8 +289,8 @@ public class RewardRuleTests(StackFixture stack)
     [Fact]
     public async Task AResetForOnePlayer_CountsItsOwnGeneration_AndLeavesTheGlobalOneAlone()  // C24
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
         var alice = await AddPlayerAsync(factory, "alice");
         var bob = await AddPlayerAsync(factory, "bob");
         await admin.PutRewardRuleAsync(Lich(10), Ct);
@@ -320,8 +308,8 @@ public class RewardRuleTests(StackFixture stack)
     [Fact]
     public async Task ConcurrentResets_AreConsecutive_InEveryScope()  // C20
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
         var alice = await AddPlayerAsync(factory, "alice");
         await admin.PutRewardRuleAsync(Lich(10), Ct);
 
@@ -335,8 +323,8 @@ public class RewardRuleTests(StackFixture stack)
     [Fact]
     public async Task AResetOfUnknownTargets_Is404_1303_AndABadIdIs400_1301()  // C19
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
         await admin.PutRewardRuleAsync(Lich(10), Ct);
 
         var noRule = await Assert.ThrowsAsync<GameServerApiException>(() => admin.ResetRewardCycleAsync(new("boss/enemy.nobody"), Ct));
@@ -347,14 +335,13 @@ public class RewardRuleTests(StackFixture stack)
         Assert.Equal((HttpStatusCode.NotFound, ApiErrors.RewardTargetUnknown), (noPlayer.StatusCode, noPlayer.ErrorCode));
         Assert.Equal((HttpStatusCode.BadRequest, ApiErrors.RewardRuleInvalid), (badId.StatusCode, badId.ErrorCode));
         Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM reward_cycle_resets"));
-
     }
 
     [Fact]
     public async Task AResetOfARetiredChallenge_IsAllowed_BecauseItStillHasARule()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
         await admin.PutRewardRuleAsync(Lich(10), Ct);
         await admin.PutRewardRuleAsync(Lich(0), Ct);
 
@@ -366,8 +353,8 @@ public class RewardRuleTests(StackFixture stack)
     [Fact]
     public async Task TheResetsUniqueIndex_RefusesATwinGeneration_InTheSameScope()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        var admin = await ClientAsync(factory, "designer");
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var admin = Designer(factory);
         var alice = await AddPlayerAsync(factory, "alice");
         await admin.PutRewardRuleAsync(Lich(10), Ct);
         await admin.ResetRewardCycleAsync(new("boss/enemy.lich"), Ct);
@@ -379,62 +366,16 @@ public class RewardRuleTests(StackFixture stack)
             $"INSERT INTO reward_cycle_resets (challenge_id, player_id, generation, reset_by) VALUES ('boss/enemy.lich', '{alice}', 1, 't')"));
     }
 
-    // ---- Trace continuity (spec economy-rewards 3.8, F11) ----
-
-    [Fact]
-    public async Task AnExplicitTraceParent_WinsOverTheCurrentActivity_AndNoActivityStoresNull()
+    private static async Task<long> ScalarAsync(EconomyFactory factory, string sql)
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Admin);
-        await factory.Services.GetRequiredService<MigrationRunner>().EnsureMigratedAsync(Ct);
-        var data = factory.Services.GetRequiredService<NpgsqlDataSource>();
-        const string explicitParent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
-
-        await using (var connection = await data.OpenConnectionAsync(Ct))
-        await using (var transaction = await connection.BeginTransactionAsync(Ct))
-        {
-            await OutboxWriter.InsertAsync(connection, transaction, new OutboxMessage(Guid.NewGuid(), OutboxDestination.Kafka,
-                Rpg.Contracts.Battle.VerifyTopics.Steps, "k", "explicit", "{}", explicitParent), Ct);
-            await OutboxWriter.InsertAsync(connection, transaction, new OutboxMessage(Guid.NewGuid(), OutboxDestination.Kafka,
-                Rpg.Contracts.Battle.VerifyTopics.Steps, "k", "none", "{}"), Ct);
-            await transaction.CommitAsync(Ct);
-        }
-
-        Assert.Equal(explicitParent, (await TextsAsync(factory, "SELECT traceparent FROM outbox WHERE type = 'explicit'")).Single());
-        Assert.Empty(await TextsAsync(factory, "SELECT traceparent FROM outbox WHERE type = 'none' AND traceparent IS NOT NULL"));
-    }
-
-    private static ActivityListener Listen()
-    {
-        var listener = new ActivityListener
-        {
-            ShouldListenTo = _ => true,
-            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
-        };
-        ActivitySource.AddActivityListener(listener);
-        return listener;
-    }
-
-    private sealed class StubEnvironment(string name) : IHostEnvironment
-    {
-        public string EnvironmentName { get; set; } = name;
-
-        public string ApplicationName { get; set; } = "test";
-
-        public string ContentRootPath { get; set; } = "";
-
-        public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } = null!;
-    }
-
-    private static async Task<long> ScalarAsync(ApiFactory factory, string sql)
-    {
-        await factory.Services.GetRequiredService<MigrationRunner>().EnsureMigratedAsync(Ct);
-        await using var command = factory.Services.GetRequiredService<NpgsqlDataSource>().CreateCommand(sql);
+        await factory.MigrateAsync();
+        await using var command = factory.Data.CreateCommand(sql);
         return Convert.ToInt64(await command.ExecuteScalarAsync(Ct));
     }
 
-    private static async Task<List<string>> TextsAsync(ApiFactory factory, string sql)
+    private static async Task<List<string>> TextsAsync(EconomyFactory factory, string sql)
     {
-        await using var command = factory.Services.GetRequiredService<NpgsqlDataSource>().CreateCommand(sql);
+        await using var command = factory.Data.CreateCommand(sql);
         await using var reader = await command.ExecuteReaderAsync(Ct);
         var values = new List<string>();
         while (await reader.ReadAsync(Ct))
@@ -445,11 +386,10 @@ public class RewardRuleTests(StackFixture stack)
         return values;
     }
 
-    private static async Task ExecuteAsync(ApiFactory factory, string sql)
+    private static async Task ExecuteAsync(EconomyFactory factory, string sql)
     {
-        await factory.Services.GetRequiredService<MigrationRunner>().EnsureMigratedAsync(Ct);
-        await using var command = factory.Services.GetRequiredService<NpgsqlDataSource>().CreateCommand(sql);
-        await command.ExecuteNonQueryAsync(Ct);
+        await factory.MigrateAsync();
+        await factory.ExecuteAsync(sql);
     }
 
     private static async Task WaitAsync(Func<Task<bool>> condition)

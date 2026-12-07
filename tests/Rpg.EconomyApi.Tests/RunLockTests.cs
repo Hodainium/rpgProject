@@ -12,8 +12,8 @@ using static Rpg.EconomyApi.Tests.Infrastructure.EconomyFixtures;
 namespace Rpg.EconomyApi.Tests;
 
 /// <summary>
-/// Spec economy-split E7, E8, E10 (PR 4a): the run-start and fence calls Runs makes, and the run lock with its on-demand orphan
-/// check. F12-F15, the run start idempotent by run id, and the internal role.
+/// Spec economy-split E7, E8, E10 (PR 4a; one lock per run since 4b): the run-start and fence calls Runs makes, and the run locks
+/// with their on-demand orphan check. F12-F15, the run start idempotent by run id, and the internal role.
 /// </summary>
 [Collection(StackCollection.Name)]
 public class RunLockTests(StackFixture stack)
@@ -208,7 +208,7 @@ public class RunLockTests(StackFixture stack)
             (refused.ErrorCode, refused.Problem!.RunId, refused.Problem.RunStatus));
         Assert.True(free.DustGained > 0);
         Assert.Equal((runId.ToString("D"), "Active"), (collection.ActiveRunId, collection.ActiveRunStatus));
-        Assert.Equal(0, factory.Runs.Calls);   // a fresh lock is not checked with Runs
+        Assert.Equal(1, factory.Runs.Calls);   // the refused dust asked whether the run had just ended (review 4b): it had not
     }
 
     /// <summary>F12: Economy answered, Runs' transaction failed: an old unconfirmed lock is dropped on a dust once Runs says 404.</summary>
@@ -234,9 +234,12 @@ public class RunLockTests(StackFixture stack)
         Assert.Null((await client.GetCollectionAsync(Ct)).ActiveRunId);
     }
 
-    /// <summary>The orphan check finds the run (its RunStarted is only late): the lock holds and the run is not asked about again.</summary>
+    /// <summary>
+    /// The orphan check finds the run (its RunStarted is only late): the lock holds and is confirmed, so a later dust asks only
+    /// whether the run has ended (review 4b), never the orphan question again.
+    /// </summary>
     [Fact]
-    public async Task Lock_OrphanCheck_RunExists_KeepsTheLock_AndAsksOnce()
+    public async Task Lock_OrphanCheck_RunExists_KeepsTheLock_AndConfirmsIt()
     {
         await using var factory = await SeededAsync(stack);
         var (client, player) = factory.Player(Name());
@@ -252,8 +255,60 @@ public class RunLockTests(StackFixture stack)
             Assert.Equal(ApiErrors.CardLockedByRun, refused.ErrorCode);
         }
 
-        Assert.Equal(1, factory.Runs.Calls);
+        Assert.Equal(2, factory.Runs.Calls);   // the orphan question, then the ended question
         Assert.True(await factory.ScalarAsync<bool>("SELECT started_seen_at IS NOT NULL FROM run_locks WHERE player_id = $1", player));
+    }
+
+    /// <summary>
+    /// E8 (user 2026-12-07): a refused start's lock (Runs never wrote its run: 404) holds the card while it is within the grace
+    /// (Runs:OrphanAfter, 2 minutes: its run might still be committing), and is dropped past it, so the dust goes through.
+    /// </summary>
+    [Fact]
+    public async Task Lock_ARefusedStartsLock_HoldsWithinTheGrace_AndIsDroppedPastIt()
+    {
+        await using var factory = await SeededAsync(stack);
+        var (client, player) = factory.Player(Name());
+        await OwnAsync(factory, player, "item.k1", DateTimeOffset.UtcNow.AddHours(-2));
+        await GrantAsync(factory, player);
+        var session = (await client.StartAccountSessionAsync(Ct)).Session;
+        using var service = factory.Service();
+        var refusedRun = RunIds.Next();
+        await StartedAsync(service, player, refusedRun, session);
+        factory.Runs.Answer = _ => RunLookup.NotFound;
+
+        await factory.ExecuteAsync("UPDATE run_locks SET locked_at = locked_at - interval '1 minute' WHERE run_id = $1", refusedRun);
+        var within = await Assert.ThrowsAsync<GameServerApiException>(() => DustAsync(client, session, "item.k1"));
+        Assert.Equal(ApiErrors.CardLockedByRun, within.ErrorCode);
+        Assert.True(await factory.ScalarAsync<bool>("SELECT ended_at IS NULL FROM run_locks WHERE run_id = $1", refusedRun));
+
+        await factory.ExecuteAsync("UPDATE run_locks SET locked_at = locked_at - interval '2 minutes' WHERE run_id = $1", refusedRun);
+        Assert.True((await DustAsync(client, session, "item.k1")).DustGained > 0);
+        Assert.True(await factory.ScalarAsync<bool>("SELECT ended_at IS NOT NULL FROM run_locks WHERE run_id = $1", refusedRun));
+    }
+
+    /// <summary>E8: a run Runs commits during the grace (404 at first, then found) keeps its lock throughout, and is confirmed.</summary>
+    [Fact]
+    public async Task Lock_ARunCommittedDuringTheGrace_KeepsItsLock()
+    {
+        await using var factory = await SeededAsync(stack);
+        var (client, player) = factory.Player(Name());
+        await OwnAsync(factory, player, "item.k1", DateTimeOffset.UtcNow.AddHours(-2));
+        await GrantAsync(factory, player);
+        var session = (await client.StartAccountSessionAsync(Ct)).Session;
+        using var service = factory.Service();
+        var run = RunIds.Next();
+        await StartedAsync(service, player, run, session);
+
+        factory.Runs.Answer = _ => RunLookup.NotFound;   // still committing
+        var early = await Assert.ThrowsAsync<GameServerApiException>(() => DustAsync(client, session, "item.k1"));
+        Assert.Equal(ApiErrors.CardLockedByRun, early.ErrorCode);
+
+        factory.Runs.Answer = _ => RunLookup.Exists;     // committed
+        await factory.ExecuteAsync("UPDATE run_locks SET locked_at = locked_at - interval '3 minutes' WHERE run_id = $1", run);
+        var later = await Assert.ThrowsAsync<GameServerApiException>(() => DustAsync(client, session, "item.k1"));
+
+        Assert.Equal((ApiErrors.CardLockedByRun, run.ToString("D")), (later.ErrorCode, later.Problem!.RunId));
+        Assert.True(await factory.ScalarAsync<bool>("SELECT ended_at IS NULL AND started_seen_at IS NOT NULL FROM run_locks WHERE run_id = $1", run));
     }
 
     /// <summary>The orphan check finds the run ended (its RunEnded is late): the lock is released and the dust goes through.</summary>
@@ -317,53 +372,161 @@ public class RunLockTests(StackFixture stack)
         Assert.Equal(0, factory.Runs.Calls);
     }
 
-    /// <summary>F12's other way out: the next start replaces the orphan (one lock per player).</summary>
+    /// <summary>
+    /// E8, one lock per run (user 2026-12-07): Economy answered a start Runs never wrote (B): run A's lock still holds, so a dust
+    /// of A's card is 1403 throughout; once B's lock is old, the dust's check drops it (Runs 404) and A's lock is what refuses.
+    /// </summary>
     [Fact]
-    public async Task Lock_Orphan_ReplacedByNextStart()
+    public async Task Lock_AStartRunsNeverWrote_LeavesThePreviousRunsLockHolding()
     {
         await using var factory = await SeededAsync(stack);
         var (client, player) = factory.Player(Name());
+        await OwnAsync(factory, player, "item.k1", DateTimeOffset.UtcNow.AddHours(-2));
+        await GrantAsync(factory, player);
         var session = (await client.StartAccountSessionAsync(Ct)).Session;
         using var service = factory.Service();
-        var orphan = RunIds.Next();
-        var next = RunIds.Next();
-        await StartedAsync(service, player, orphan, session);
-        await factory.ExecuteAsync("UPDATE run_locks SET started_seen_at = now() WHERE player_id = $1", player);
+        var a = RunIds.Next();
+        var b = RunIds.Next();
+        await StartedAsync(service, player, a, session);
+        await factory.LockHandler.HandleBatchAsync([KafkaFacts.Started(player, a)], Ct);
 
-        await StartedAsync(service, player, next, session);
+        await StartedAsync(service, player, b, session);   // Runs' transaction fails after this: B never exists
 
-        Assert.Equal(next, await factory.ScalarAsync<Guid>("SELECT run_id FROM run_locks WHERE player_id = $1", player));
-        Assert.True(await factory.ScalarAsync<bool>("SELECT started_seen_at IS NULL AND ended_at IS NULL FROM run_locks WHERE player_id = $1", player));
+        var whileYoung = await Assert.ThrowsAsync<GameServerApiException>(() => DustAsync(client, session, "item.k1"));
+        Assert.Equal((ApiErrors.CardLockedByRun, a.ToString("D")), (whileYoung.ErrorCode, whileYoung.Problem!.RunId));   // never the ghost B
+        Assert.Equal(2L, await factory.ScalarAsync<long>("SELECT count(*) FROM run_locks WHERE player_id = $1 AND ended_at IS NULL", player));
+
+        await factory.ExecuteAsync("UPDATE run_locks SET locked_at = locked_at - interval '1 hour' WHERE run_id = $1", b);
+        factory.Runs.Answer = id => id == b ? RunLookup.NotFound : RunLookup.Exists;
+        var asked = factory.Runs.Calls;
+        var afterTheCheck = await Assert.ThrowsAsync<GameServerApiException>(() => DustAsync(client, session, "item.k1"));
+
+        Assert.Equal((ApiErrors.CardLockedByRun, a.ToString("D")), (afterTheCheck.ErrorCode, afterTheCheck.Problem!.RunId));
+        Assert.Equal(asked + 2, factory.Runs.Calls);   // B as an orphan (404: dropped), A whether it ended (no: it holds)
+        Assert.True(await factory.ScalarAsync<bool>("SELECT ended_at IS NOT NULL FROM run_locks WHERE run_id = $1", b));
+        Assert.Equal(a.ToString("D"), (await client.GetCollectionAsync(Ct)).ActiveRunId);   // the ghost B is gone from the collection
     }
 
     /// <summary>
-    /// Spec economy-split E7 (user 2026-12-07): run A's call reaching Economy after run B's start (Runs timed out on A, the
-    /// player started again) is 409 1414 and leaves B's lock as it was; a retry of B still gets B's pool.
+    /// E8, review 4b (user 2026-12-07): Cancel run, then the same dust at once, before the run's RunEnded has come through
+    /// Kafka: Economy asks Runs, which reports the run ended, so the lock is released and the dust goes through; the late
+    /// RunEnded changes nothing.
     /// </summary>
     [Fact]
-    public async Task Lock_LateStartOfAnOlderRun_IsSuperseded()
+    public async Task Dust_RightAfterTheRunEnded_GoesThrough_BeforeItsRunEnded()
     {
         await using var factory = await SeededAsync(stack);
         var (client, player) = factory.Player(Name());
         await OwnAsync(factory, player, "item.k1", DateTimeOffset.UtcNow.AddMinutes(-5));
+        await GrantAsync(factory, player);
+        var session = (await client.StartAccountSessionAsync(Ct)).Session;
+        using var service = factory.Service();
+        var run = RunIds.Next();
+        await StartedAsync(service, player, run, session);
+        await factory.LockHandler.HandleBatchAsync([KafkaFacts.Started(player, run)], Ct);
+        factory.Runs.Answer = id => id == run ? RunLookup.Ended : RunLookup.Exists;   // abandoned in Runs; RunEnded not here yet
+
+        var dust = await DustAsync(client, session, "item.k1");
+
+        Assert.True(dust.DustGained > 0);
+        var released = await factory.ScalarAsync<DateTime>("SELECT ended_at FROM run_locks WHERE run_id = $1", run);
+        var late = await factory.LockHandler.HandleBatchAsync([KafkaFacts.Ended(player, run, Rpg.Contracts.Runs.RunStatus.Abandoned)], Ct);
+        Assert.Equal([FactResults.Processed], late);
+        Assert.Equal(released, await factory.ScalarAsync<DateTime>("SELECT ended_at FROM run_locks WHERE run_id = $1", run));
+        Assert.Null((await client.GetCollectionAsync(Ct)).ActiveRunId);
+    }
+
+    /// <summary>Review 4b: a run still in play keeps its lock (1403), and so does Runs unreachable: the usual 1403, never 503.</summary>
+    [Fact]
+    public async Task Dust_ALockWhoseRunIsInPlay_OrRunsDown_Is1403()
+    {
+        await using var factory = await SeededAsync(stack);
+        var (client, player) = factory.Player(Name());
+        await OwnAsync(factory, player, "item.k1", DateTimeOffset.UtcNow.AddMinutes(-5));
+        await GrantAsync(factory, player);
+        var session = (await client.StartAccountSessionAsync(Ct)).Session;
+        using var service = factory.Service();
+        var run = RunIds.Next();
+        await StartedAsync(service, player, run, session);
+        await factory.LockHandler.HandleBatchAsync([KafkaFacts.Started(player, run)], Ct);
+
+        foreach (var answer in new[] { RunLookup.Exists, RunLookup.Unavailable })
+        {
+            factory.Runs.Answer = _ => answer;
+            var refused = await Assert.ThrowsAsync<GameServerApiException>(() => DustAsync(client, session, "item.k1"));
+            Assert.Equal((HttpStatusCode.Conflict, ApiErrors.CardLockedByRun, run.ToString("D")),
+                (refused.StatusCode, refused.ErrorCode, refused.Problem!.RunId));
+        }
+
+        Assert.Equal(2, factory.Runs.Calls);
+        Assert.True(await factory.ScalarAsync<bool>("SELECT ended_at IS NULL FROM run_locks WHERE run_id = $1", run));
+    }
+
+    /// <summary>
+    /// E7, E8 (user 2026-12-07): run A's call reaching Economy after run B's start (Runs timed out on A, the player started again)
+    /// adds A's lock beside B's and never replaces it; B's cards stay locked, and A's orphan is dropped by the dust's check.
+    /// </summary>
+    [Fact]
+    public async Task Lock_ALateStartOfAnOlderRun_AddsAnOrphan_AndBsLockHolds()
+    {
+        await using var factory = await SeededAsync(stack);
+        var (client, player) = factory.Player(Name());
+        await OwnAsync(factory, player, "item.k1", DateTimeOffset.UtcNow.AddHours(-2));
+        await GrantAsync(factory, player);
         var session = (await client.StartAccountSessionAsync(Ct)).Session;
         using var service = factory.Service();
         var a = RunIds.Next();
         var b = RunIds.Next();
         var started = await StartedAsync(service, player, b, session);
 
-        using var late = await StartAsync(service, player, a, session);
+        await StartedAsync(service, player, a, session);   // late: Runs refuses A itself (1414), its Economy lock is an orphan
         var retried = await StartedAsync(service, player, b, session);
 
-        Assert.Equal(HttpStatusCode.Conflict, late.StatusCode);
-        Assert.Equal(ApiErrors.RunStartSuperseded, await ProblemCodeAsync(late));
-        Assert.Equal(b, await factory.ScalarAsync<Guid>("SELECT run_id FROM run_locks WHERE player_id = $1", player));
-        Assert.Equal(started.LockedAt, retried.LockedAt);
+        Assert.Equal(started.LockedAt, retried.LockedAt);   // B's lock is untouched
         Assert.Equal(started.CardPool, retried.CardPool);
-        Assert.Contains("item.k1", retried.CardPool!);
+        Assert.Equal(2L, await factory.ScalarAsync<long>("SELECT count(*) FROM run_locks WHERE player_id = $1 AND ended_at IS NULL", player));
+
+        await factory.ExecuteAsync("UPDATE run_locks SET locked_at = locked_at - interval '1 hour' WHERE run_id = $1", a);
+        factory.Runs.Answer = id => id == a ? RunLookup.NotFound : RunLookup.Exists;
+        var refused = await Assert.ThrowsAsync<GameServerApiException>(() => DustAsync(client, session, "item.k1"));
+
+        Assert.Equal((ApiErrors.CardLockedByRun, b.ToString("D")), (refused.ErrorCode, refused.Problem!.RunId));
+        Assert.True(await factory.ScalarAsync<bool>("SELECT ended_at IS NOT NULL FROM run_locks WHERE run_id = $1", a));
+        Assert.True(await factory.ScalarAsync<bool>("SELECT ended_at IS NULL FROM run_locks WHERE run_id = $1", b));
     }
 
-    /// <summary>The guard's premise: Postgres orders the ids Runs makes (Guid.CreateVersion7) by the time they were made.</summary>
+    /// <summary>E8: a normal start adds the new run's lock; the previous run's lock goes with its own RunEnded.</summary>
+    [Fact]
+    public async Task Lock_ANormalStart_ReleasesThePreviousLock_ByItsRunEnded()
+    {
+        await using var factory = await SeededAsync(stack);
+        var (client, player) = factory.Player(Name());
+        var session = (await client.StartAccountSessionAsync(Ct)).Session;
+        using var service = factory.Service();
+        var a = RunIds.Next();
+        var b = RunIds.Next();
+        await StartedAsync(service, player, a, session);
+        await factory.LockHandler.HandleBatchAsync([KafkaFacts.Started(player, a)], Ct);
+
+        await StartedAsync(service, player, b, session);
+        Assert.Equal(2L, await factory.ScalarAsync<long>("SELECT count(*) FROM run_locks WHERE player_id = $1 AND ended_at IS NULL", player));
+        // Until B's RunStarted the confirmed A is the run named (an unconfirmed lock may be an orphan, review 4b).
+        Assert.Equal(a.ToString("D"), (await client.GetCollectionAsync(Ct)).ActiveRunId);
+
+        // Runs abandons A in B's start transaction: RunEnded(A), then RunStarted(B).
+        await factory.LockHandler.HandleBatchAsync(
+            [KafkaFacts.Ended(player, a, Rpg.Contracts.Runs.RunStatus.Abandoned), KafkaFacts.Started(player, b)], Ct);
+
+        Assert.Equal(b, await factory.ScalarAsync<Guid>("SELECT run_id FROM run_locks WHERE player_id = $1 AND ended_at IS NULL", player));
+        Assert.True(await factory.ScalarAsync<bool>("SELECT started_seen_at IS NOT NULL FROM run_locks WHERE run_id = $1", b));
+        Assert.Equal(2L, await factory.ScalarAsync<long>("SELECT count(*) FROM run_locks WHERE player_id = $1", player));   // kept (7b)
+        Assert.Equal(b.ToString("D"), (await client.GetCollectionAsync(Ct)).ActiveRunId);
+    }
+
+    /// <summary>
+    /// The premise of Runs' superseded check (a start older than a stored run is 1414): Postgres orders the ids Runs makes
+    /// (Guid.CreateVersion7) by the time they were made. Economy no longer orders starts (one lock per run, 4b).
+    /// </summary>
     [Fact]
     public async Task RunIds_CompareInCreationOrder_InPostgres()
     {

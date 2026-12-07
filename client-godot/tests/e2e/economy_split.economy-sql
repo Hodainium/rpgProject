@@ -1,0 +1,4 @@
+select count(*) >= 1 from completion_marks
+select (select gems from wallets) = (select sum(delta) from wallet_ledger where currency = 'gems' and status = 'released')
+select count(*) = 1 and bool_and(started_seen_at is not null and ended_at is not null) from run_locks
+select count(*) = 1 and bool_and(display_name <> '') from accounts

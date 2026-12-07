@@ -227,6 +227,11 @@ func go_offline() -> bool:
 	return true
 
 
+## Spec economy-split E18: the active server run's card pool (its owned cards cannot be dusted while it runs), or null.
+func active_run_card_pool() -> Variant:
+	return server.active_run_card_pool() if server != null else null
+
+
 ## Signed in to a server that answers (the Shop and Open packs need it; card-ui playtest 2026-11-18).
 func is_online() -> bool:
 	return server != null and server.connected()
@@ -412,9 +417,11 @@ func _start_server_run(character_ids: Array, run_id: StringName) -> void:
 		return
 	var structure_id := String(picked["run"].id)
 	var link := server
-	link.begin_wait(&"start", wait_start_text)
-	var result := await link.start_run(RulesetVersion.current(), structure_id, character_ids)
-	link.end_wait(&"start")
+	link.begin_wait(ServerLink.START_WAIT_KEY, wait_start_text)
+	# Spec economy-split 3.9: on the main menu a 503 waits under the pop-up's Go offline; elsewhere (Play again on the run-end
+	# screen) Go offline is not offered, so the start gives up after a few tries and says why (review).
+	var result := await link.start_run(RulesetVersion.current(), structure_id, character_ids, mode == "menu")
+	link.end_wait(ServerLink.START_WAIT_KEY)
 	if not result["ok"]:
 		_server_problem_shown = true
 		# Spec ui-feedback row 22: a dialog in plain words; a 1409 the class pick shows itself, a 1412 the connecting

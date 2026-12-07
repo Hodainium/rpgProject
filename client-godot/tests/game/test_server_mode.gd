@@ -131,6 +131,9 @@ class FakeBridge:
 	func ResetRewardCycle(json: String) -> int:
 		return _answer("ResetRewardCycle", [json])
 
+	func GrantGems(json: String) -> int:
+		return _answer("GrantGems", [json])
+
 	func Heartbeat(json: String) -> int:
 		return _answer("Heartbeat", [json])
 

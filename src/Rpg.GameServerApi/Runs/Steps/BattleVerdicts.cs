@@ -14,20 +14,6 @@ public sealed record BattleRow(string BattleId, Guid RunId, int RunSeq, Guid Pla
 /// <param name="Committed">False: someone else already decided this battle, nothing changed.</param>
 public sealed record CommitResult(bool Committed);
 
-/// <summary>Configuration section <c>Settlement</c> (spec settlement-outbox 3.7; read by the payout consumer since spec economy-split E3). What a boss pays is a server-owned rule (spec economy-rewards), not configuration.</summary>
-public sealed class SettlementOptions
-{
-    public const string Section = "Settlement";
-
-    public bool Enabled { get; set; } = true;
-
-    /// <summary>
-    /// Added to a battle's <c>submitted_at</c> for the cycle key and <c>ends_at</c> (spec economy-challenges 1.2), so a test can
-    /// land in next week or after an event's end. Honoured in Development only; anywhere else it is ignored with a warning.
-    /// </summary>
-    public TimeSpan CycleClockOffset { get; set; } = TimeSpan.Zero;
-}
-
 /// <summary>
 /// A battle's verdict (spec battle-verify 3.2; Runs' since spec economy-split E5). The write is guarded by
 /// <c>status = 'Submitted'</c>: that conditional update, not a lock and not the queue, is what makes a second copy a no-op.

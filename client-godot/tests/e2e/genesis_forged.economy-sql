@@ -1,0 +1,2 @@
+select count(*) = 0 from wallet_ledger where status <> 'voided'
+select count(*) = 0 from completion_marks

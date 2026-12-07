@@ -2,6 +2,7 @@
 #   Core only:            docker compose up -d   (Postgres, Redis, Redpanda, Keycloak + its Postgres, Mailpit)
 #   With Prom + Grafana:  docker compose --profile observability up -d   (also Redpanda Console on 127.0.0.1:8088)
 #   With Analytics:       docker compose --profile analytics up -d   (its own Postgres and the service on :5200)
+#   With Economy:         docker compose --profile economy up -d     (its own Postgres and the service on :5400)
 # All ports bind to 127.0.0.1 only.
 name: rpg
 
@@ -258,8 +259,74 @@ services:
       timeout: 3s
       retries: 30
 
+  # Spec economy-split E1: the Economy service's own Postgres server (wallets, ledgers, cards, packs, run locks). Runs never
+  # connects to it, and Economy never to Runs' (the one-time --copy-from aside). Published on 5434 for the service on the host
+  # (tools/dev_stack.sh runs Rpg.EconomyApi there, as it does the API).
+  economy-postgres:
+    image: postgres:16-alpine
+    profiles: ["economy"]
+    environment:
+      POSTGRES_USER: economy
+      POSTGRES_PASSWORD: ${ECONOMY_POSTGRES_PASSWORD:-}   # required for this profile only (see .env.example): postgres refuses to start without it
+      POSTGRES_DB: rpg_economy
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - economydata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U economy -d rpg_economy"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Spec economy-split E1: the Economy service in a container (every economy endpoint, the internal run-start and fence calls,
+  # the payout and run-lock consumers on :5400). The API forwards the economy paths to it (E2). dev_stack.sh runs it on the host
+  # instead (same port): start one or the other.   docker compose --profile economy up -d --build economy
+  # Service tokens (E11): rpg-economy's client credentials for Runs' run-status read (the test realm's fixed, non-production
+  # secret; a deployment sets RUNS_BASE_URL, ECONOMY_TOKEN_ENDPOINT and ECONOMY_CLIENT_SECRET).
+  economy:
+    profiles: ["economy"]
+    build:
+      context: ..
+      dockerfile: infra/economy/Dockerfile
+    environment:
+      ConnectionStrings__Economy: Host=economy-postgres;Database=rpg_economy;Username=economy;Password=${ECONOMY_POSTGRES_PASSWORD:-}
+      ConnectionStrings__Redis: redis:6379,abortConnect=false   # E17: its caches, keys under economy:
+      Kafka__BootstrapServers: redpanda:9092
+      Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
+      Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
+      Auth__RequireHttpsMetadata: "false"
+      Runs__BaseUrl: ${RUNS_BASE_URL:-http://host.docker.internal:5000}
+      Runs__TokenEndpoint: ${ECONOMY_TOKEN_ENDPOINT:-http://keycloak:8080/realms/rpg-test/protocol/openid-connect/token}
+      Runs__ClientId: rpg-economy
+      Runs__ClientSecret: ${ECONOMY_CLIENT_SECRET:-rpg-economy-secret-not-for-production}
+      # The demo's catalog, card economy and reward rules (spec card-collection 2.1, economy-rewards 8.1), copied into the image.
+      Cards__CatalogFile: /app/seed/card_catalog.json
+      Cards__SeedFile: /app/seed/card_economy.json
+      Economy__SeedFile: /app/seed/reward_rules.json
+      # Development maps the admin gem grant and honours Settlement__CycleClockOffset: a deployment sets ECONOMY_ENVIRONMENT=Production.
+      ASPNETCORE_ENVIRONMENT: ${ECONOMY_ENVIRONMENT:-Development}
+      Urls: http://0.0.0.0:5400
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:5400:5400"
+    depends_on:
+      economy-postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:5400/health/ready || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+
 volumes:
   analyticsdata:
+  economydata:
   pgdata:
   keycloakdata:
   grafanadata:

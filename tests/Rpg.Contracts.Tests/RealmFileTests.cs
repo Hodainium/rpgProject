@@ -88,7 +88,8 @@ public class RealmFileTests
     public void PlayerRealm_HasNothingFromTheTestRealm()
     {
         var player = Realm("rpg");
-        Assert.Equal(["rpg-game", "rpg-verifier"], player["clients"]!.AsArray().Select(c => (string)c!["clientId"]!));
+        Assert.Equal(["rpg-game", "rpg-verifier", "rpg-runs", "rpg-economy"],   // the service clients: spec economy-split E11
+            player["clients"]!.AsArray().Select(c => (string)c!["clientId"]!));
         Assert.All(player["users"]!.AsArray(), u => Assert.NotNull((string?)u!["serviceAccountClientId"]));
         var text = player.ToJsonString();
         Assert.DoesNotContain("not-for-production", text);
@@ -134,6 +135,39 @@ public class RealmFileTests
     }
 
     /// <summary>
+    /// Spec economy-split E11 (PR 4b): Runs' client <c>rpg-runs</c> (role economy-internal, Economy's run start and fence) and
+    /// Economy's <c>rpg-economy</c> (role runs-status, the orphan check), shaped as the verifier's: client credentials only, the
+    /// rpg-api audience, the roles claim, a service account with its one role; the same in both realms but for the test secret.
+    /// </summary>
+    [Theory]
+    [InlineData("rpg", "rpg-runs", "economy-internal")]
+    [InlineData("rpg-test", "rpg-runs", "economy-internal")]
+    [InlineData("rpg", "rpg-economy", "runs-status")]
+    [InlineData("rpg-test", "rpg-economy", "runs-status")]
+    public void Realm_HasTheServiceClientsOfTheSplit(string name, string clientId, string role)
+    {
+        var realm = Realm(name);
+        var client = Client(realm, clientId);
+        Assert.False((bool)client["publicClient"]!);
+        Assert.True((bool)client["serviceAccountsEnabled"]!);
+        Assert.False((bool)client["standardFlowEnabled"]!);
+        Assert.False((bool)client["directAccessGrantsEnabled"]!);
+        var mappers = client["protocolMappers"]!.AsArray();
+        Assert.Contains(mappers, m => (string?)m!["config"]!["included.custom.audience"] == "rpg-api");
+        Assert.Contains(mappers, m => (string?)m!["protocolMapper"] == "oidc-usermodel-realm-role-mapper"
+                                      && (string?)m["config"]!["claim.name"] == "roles");
+        var account = realm["users"]!.AsArray().Single(u => (string?)u!["serviceAccountClientId"] == clientId)!;
+        Assert.Equal([role], account["realmRoles"]!.AsArray().Select(r => (string)r!));
+        Assert.Contains(realm["roles"]!["realm"]!.AsArray(), r => (string?)r!["name"] == role);
+        Assert.Equal(name == "rpg-test", client.ContainsKey("secret"));
+        var withoutSecret = client.DeepClone().AsObject();
+        withoutSecret.Remove("secret");
+        var other = Client(Realm(name == "rpg" ? "rpg-test" : "rpg"), clientId).DeepClone().AsObject();
+        other.Remove("secret");
+        Assert.True(JsonNode.DeepEquals(withoutSecret, other), $"{clientId} differs between the realms beyond its secret");
+    }
+
+    /// <summary>
     /// Spec economy-split E11 (the condition on player-auth A6, user 2026-12-06): runs-internal reaches no player. The realm
     /// sets no default role of its own (Keycloak's default-roles-{realm} then holds only its built-in roles), no role or group
     /// is a composite that includes it, and the verifier's service account is the only user that holds it.
@@ -153,10 +187,14 @@ public class RealmFileTests
         }
 
         Assert.Empty(realm["groups"]?.AsArray() ?? []);
-        var holders = (realm["users"]?.AsArray() ?? [])
-            .Where(u => u!["realmRoles"]?.AsArray().Any(r => (string?)r == "runs-internal") == true)
-            .Select(u => (string?)u!["serviceAccountClientId"]);
-        Assert.Equal(["rpg-verifier"], holders);
+        // PR 4b: each service role of the split has exactly one holder too.
+        foreach (var (role, holder) in new[] { ("runs-internal", "rpg-verifier"), ("economy-internal", "rpg-runs"), ("runs-status", "rpg-economy") })
+        {
+            var holders = (realm["users"]?.AsArray() ?? [])
+                .Where(u => u!["realmRoles"]?.AsArray().Any(r => (string?)r == role) == true)
+                .Select(u => (string?)u!["serviceAccountClientId"]);
+            Assert.Equal([holder], holders);
+        }
     }
 
     private static JsonObject Client(JsonObject realm, string clientId) =>

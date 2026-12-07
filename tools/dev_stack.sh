@@ -2,12 +2,13 @@
 # The whole local backend for playing the game in server mode, started and stopped in one command:
 #   docker infra (Postgres, Redis, Redpanda: the Kafka API)  +  Rpg.GameServerApi on :5000  +  the verifier worker on :5100
 #   +  Rpg.Analytics on :5200 with its own Postgres (analytics-postgres on :5433; spec game-analytics)
+#   +  Rpg.EconomyApi on :5400 with its own Postgres (economy-postgres on :5434; spec economy-split: always, the API needs it)
 #
 #   tools/dev_stack.sh start [--no-worker] [--no-analytics] [--observability] [--no-build]
 #   tools/dev_stack.sh stop  [--keep-infra]
 #   tools/dev_stack.sh restart [same options as start]
 #   tools/dev_stack.sh status
-#   tools/dev_stack.sh logs [api|worker|analytics]   (the last lines, then follows; Ctrl+C leaves the stack running)
+#   tools/dev_stack.sh logs [api|worker|analytics|economy]   (the last lines, then follows; Ctrl+C leaves the stack running)
 #
 # start: brings the docker infra up and waits until it is healthy, builds the server and the worker (unless
 # --no-build), starts both hidden in the background (they outlive this terminal), and waits until they answer. The server
@@ -36,6 +37,10 @@ server_dir="$root/src/Rpg.GameServerApi/bin/Debug/net10.0"
 worker_dir="$root/src/Rpg.VerifierWorker/bin/Debug/net10.0"
 analytics_url="http://127.0.0.1:5200"
 analytics_dir="$root/src/Rpg.Analytics/bin/Debug/net10.0"
+economy_url="http://127.0.0.1:5400"
+economy_dir="$root/src/Rpg.EconomyApi/bin/Debug/net10.0"
+# Spec economy-split E11: the service clients' secrets in the test realm the Development services trust (fixed, non-production).
+token_endpoint="http://127.0.0.1:8080/realms/rpg-test/protocol/openid-connect/token"
 
 win() { cygpath -m "$1" 2> /dev/null || echo "$1"; }  # Windows form of a path (env values are not converted by Git Bash)
 say() { echo "dev_stack: $*"; }
@@ -109,6 +114,16 @@ infra_up() {
 		done
 		[[ $status == healthy ]] || die "$service is not healthy (status: ${status:-unknown}): docker compose logs $service"
 	done
+	# Spec economy-split E1: the Economy service's own Postgres (profile economy). Required: the API forwards the card, pack and
+	# wallet paths to Economy and asks it at every run start.
+	[[ -n ${ECONOMY_POSTGRES_PASSWORD:-} ]] || die "ECONOMY_POSTGRES_PASSWORD is not in infra/.env (see .env.example): Economy needs it"
+	"${compose[@]}" --profile economy up -d economy-postgres >> "$state/docker.log" 2>&1 || die "economy-postgres did not start, see $state/docker.log"
+	for tries in $(seq 1 60); do
+		status=$(docker inspect -f '{{.State.Health.Status}}' rpg-economy-postgres-1 2> /dev/null | tr -d '\r')
+		[[ $status == healthy ]] && break
+		sleep 1
+	done
+	[[ $status == healthy ]] || die "economy-postgres is not healthy (status: ${status:-unknown})"
 	if (( want_analytics )); then
 		# Spec game-analytics G2: the Analytics service's own Postgres (profile analytics); its password is in infra/.env.
 		if [[ -z ${ANALYTICS_POSTGRES_PASSWORD:-} ]]; then
@@ -135,6 +150,9 @@ build() {
 	"$root/tools/watch.sh" --name dev-build-api --timeout 600 --log "$state/build-api.log" -- \
 		dotnet build "$root/src/Rpg.GameServerApi/Rpg.GameServerApi.csproj" -v q \
 		|| die "the server build failed, see $state/build-api.log"
+	"$root/tools/watch.sh" --name dev-build-economy --timeout 600 --log "$state/build-economy.log" -- \
+		dotnet build "$root/src/Rpg.EconomyApi/Rpg.EconomyApi.csproj" -v q \
+		|| die "the economy build failed, see $state/build-economy.log"
 	(( want_analytics )) && { "$root/tools/watch.sh" --name dev-build-analytics --timeout 600 --log "$state/build-analytics.log" -- \
 		dotnet build "$root/src/Rpg.Analytics/Rpg.Analytics.csproj" -v q \
 		|| die "the analytics build failed, see $state/build-analytics.log"; }
@@ -155,7 +173,8 @@ start_api() {
 	: > "$state/api.log"
 	# The same environment as launchSettings.json's http profile, with absolute seed-file paths (the secrets are user-secrets).
 	(
-		export ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=$api_url" ${DEV_STACK_DB:+"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$DEV_STACK_DB;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"} ${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} 			"Economy__SeedFile=$(win "$root/infra/economy/reward_rules.json")" 			"Cards__CatalogFile=$(win "$root/infra/economy/card_catalog.json")" 			"Cards__SeedFile=$(win "$root/infra/economy/card_economy.json")"
+		export ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=$api_url" ${DEV_STACK_DB:+"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$DEV_STACK_DB;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"} ${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} \
+			"Economy__BaseUrl=$economy_url" "Economy__TokenEndpoint=$token_endpoint" Economy__ClientSecret=rpg-runs-secret-not-for-production
 		spawn api "$server_dir" dotnet Rpg.GameServerApi.dll
 	)
 	echo "$db" > "$state/api.db"
@@ -178,7 +197,7 @@ start_worker() {
 	# the real headless Godot on the real content (ContentRoot empty).
 	# A fixed static member id (spec kafka-jobs K7): a restarted worker takes its partitions back at once.
 	(
-		export "Runs__BaseUrl=$api_url" "Runs__TokenEndpoint=http://127.0.0.1:8080/realms/rpg-test/protocol/openid-connect/token" 			Runs__ClientSecret=rpg-verifier-secret-not-for-production 			"Kafka__BootstrapServers=127.0.0.1:19092" "Verifier__InstanceId=${WORKER_INSTANCE:-dev-$worker_name}" ${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} 			"Urls=$worker_url" "Verifier__GodotPath=$(win "$godot")" "Verifier__ProjectPath=$(win "$root/client-godot")" 			Verifier__ContentRoot= Verifier__Segment__Concurrency=2
+		export "Runs__BaseUrl=$api_url" "Runs__TokenEndpoint=$token_endpoint" 			Runs__ClientSecret=rpg-verifier-secret-not-for-production 			"Kafka__BootstrapServers=127.0.0.1:19092" "Verifier__InstanceId=${WORKER_INSTANCE:-dev-$worker_name}" ${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} 			"Urls=$worker_url" "Verifier__GodotPath=$(win "$godot")" "Verifier__ProjectPath=$(win "$root/client-godot")" 			Verifier__ContentRoot= Verifier__Segment__Concurrency=2
 		spawn "$worker_name" "$worker_dir" dotnet Rpg.VerifierWorker.dll
 	)
 	echo "$db" > "$state/$worker_name.db"
@@ -220,11 +239,48 @@ start_analytics() {
 	say "analytics is up: $analytics_url"
 }
 
+start_economy() {
+	local db=${DEV_STACK_DB:-default}
+	# DEV_STACK_DB gets its own economy database too (rpg_economy_<name>), as it gets its own Runs database and topic prefix.
+	local economy_db=rpg_economy${DEV_STACK_DB:+_$DEV_STACK_DB}
+	if alive "$state/economy.pid" && healthy "$economy_url/health/live"; then
+		if [[ $(cat "$state/economy.db" 2> /dev/null) == "$db" ]]; then say "economy is already running"; return 0; fi
+		say "economy runs on another database: restarting it on $db"
+	fi
+	stop_one economy
+	healthy "$economy_url/health/live" && die "something else already answers on $economy_url (the compose economy container?): stop it first"
+	if [[ -n ${DEV_STACK_DB:-} ]]; then
+		local found
+		found=$("${compose[@]}" exec -T economy-postgres psql -U economy -d rpg_economy -tAc \
+			"SELECT 1 FROM pg_database WHERE datname = '$economy_db'" < /dev/null 2> /dev/null | tr -d '\r ')
+		[[ $found == 1 ]] || "${compose[@]}" exec -T economy-postgres psql -U economy -d rpg_economy \
+			-c "CREATE DATABASE $economy_db" < /dev/null > /dev/null || die "could not create the database $economy_db"
+	fi
+	: > "$state/economy.log"
+	# Its own database (economy-postgres); the same broker, Redis and Keycloak realm as the server; DEV_STACK_DB's topic prefix;
+	# the demo's catalog, card economy and reward rules; Runs (for the orphan check) with rpg-economy's token.
+	(
+		export ASPNETCORE_ENVIRONMENT=Development "Urls=$economy_url" \
+			"ConnectionStrings__Economy=Host=127.0.0.1;Port=5434;Database=$economy_db;Username=economy;Password=$ECONOMY_POSTGRES_PASSWORD" \
+			${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} \
+			"Economy__SeedFile=$(win "$root/infra/economy/reward_rules.json")" \
+			"Cards__CatalogFile=$(win "$root/infra/economy/card_catalog.json")" "Cards__SeedFile=$(win "$root/infra/economy/card_economy.json")" \
+			"Runs__BaseUrl=$api_url" "Runs__TokenEndpoint=$token_endpoint" Runs__ClientId=rpg-economy \
+			Runs__ClientSecret=rpg-economy-secret-not-for-production
+		spawn economy "$economy_dir" dotnet Rpg.EconomyApi.dll
+	)
+	echo "$db" > "$state/economy.db"
+	say "starting economy on $economy_db"
+	wait_for "economy" "$economy_url/health/ready" 90 || { tail -5 "$state/economy.err.log" 2> /dev/null; return 1; }
+	say "economy is up: $economy_url"
+}
+
 do_start() {
 	infra_up
 	ensure_db
 	(( no_build )) || build
-	start_api || exit 1
+	start_api || exit 1        # first: it creates the topics (a new DEV_STACK_DB prefix's too) Economy's consumers read
+	start_economy || exit 1
 	(( want_worker )) && { start_worker || exit 1; }
 	(( want_analytics )) && { start_analytics || exit 1; }
 	echo
@@ -237,10 +293,11 @@ do_stop() {
 	stop_one worker
 	stop_one analytics
 	stop_one api
+	stop_one economy
 	if (( keep_infra )); then
 		say "the docker infra keeps running (--keep-infra)"
 	elif docker info > /dev/null 2>&1; then
-		"${compose[@]}" --profile analytics --profile observability stop > "$state/docker.log" 2>&1 && say "stopped the docker infra (data kept)" || say "docker compose stop failed, see $state/docker.log"
+		"${compose[@]}" --profile analytics --profile economy --profile observability stop > "$state/docker.log" 2>&1 && say "stopped the docker infra (data kept)" || say "docker compose stop failed, see $state/docker.log"
 	fi
 	say "stopped"
 }
@@ -265,8 +322,14 @@ do_status() {
 	else
 		echo "analytics $analytics_url  DOWN"
 	fi
+	if alive "$state/economy.pid"; then
+		healthy "$economy_url/health/ready" && line="up, ready" || line="running, not ready"
+		echo "economy  $economy_url  pid $(tr -d '\r\n' < "$state/economy.pid")  $line"
+	else
+		echo "economy  $economy_url  DOWN"
+	fi
 	if docker info > /dev/null 2>&1; then
-		for service in postgres redis redpanda keycloak-postgres keycloak analytics-postgres; do
+		for service in postgres redis redpanda keycloak-postgres keycloak analytics-postgres economy-postgres; do
 			echo "docker   $service  $(docker inspect -f '{{.State.Status}} / {{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '\r' || echo missing)"
 		done
 	else
@@ -277,7 +340,7 @@ do_status() {
 
 do_logs() {
 	local which=${1:-api}
-	[[ -f $state/$which.log ]] || die "no log for '$which' (api, worker or analytics)"
+	[[ -f $state/$which.log ]] || die "no log for '$which' (api, worker, analytics or economy)"
 	tail -n 40 -f "$state/$which.log"
 }
 
@@ -292,7 +355,7 @@ for arg in "$@"; do
 		--no-build) no_build=1 ;;
 		--keep-infra) keep_infra=1 ;;
 		--observability) observability=1 ;;
-		api | worker | analytics) log_which=$arg ;;
+		api | worker | analytics | economy) log_which=$arg ;;
 		*) die "unknown option $arg" ;;
 	esac
 done

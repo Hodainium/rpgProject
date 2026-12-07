@@ -37,18 +37,7 @@ builder.Services.AddOptions<CardOptions>().BindConfiguration(CardOptions.Section
     .Validate(o => o.MaxPacksPerBuy >= 1, "Cards:MaxPacksPerBuy must be at least 1 (spec pack-shop 3.4).")
     .ValidateOnStart();
 builder.Services.AddOptions<MonitorOptions>().BindConfiguration(MonitorOptions.Section);
-builder.Services.AddOptions<SettlementOptions>().BindConfiguration(SettlementOptions.Section);
-// Spec economy-challenges 1.2: the clock offset is a Development tool, ignored (loudly) anywhere else.
-builder.Services.AddOptions<SettlementOptions>().PostConfigure<IHostEnvironment, ILoggerFactory>((options, environment, logs) =>
-{
-    if (options.CycleClockOffset != TimeSpan.Zero && !environment.IsDevelopment())
-    {
-        logs.CreateLogger("Settlement").LogWarning(
-            "Settlement:CycleClockOffset ({Offset}) is ignored outside Development (environment: {Environment})",
-            options.CycleClockOffset, environment.EnvironmentName);
-        options.CycleClockOffset = TimeSpan.Zero;
-    }
-});
+builder.Services.AddSettlementOptions();
 builder.Services.AddOptions<EconomyRunsOptions>().BindConfiguration(EconomyRunsOptions.Section)
     .Validate(o => o.MaxBatch >= 1 && o.MaxAttempts >= 1, "EconomyRuns: MaxBatch and MaxAttempts at least 1.")
     .ValidateOnStart();
@@ -149,7 +138,8 @@ if (CopyCommand.Requested(args))
     }
 }
 
-app.Services.GetRequiredService<EconomyMetrics>();
+app.Services.GetRequiredService<EconomyMetrics>().WatchPayoutsPaused(() => !EconomyRunsOptions.Runs(
+    app.Services.GetRequiredService<IOptions<EconomyRunsOptions>>().Value, app.Services.GetRequiredService<IOptions<SettlementOptions>>().Value));
 app.Services.GetRequiredService<CatalogCache>().Start();   // before the hosted services start the Redis connection
 app.UseExceptionHandler();
 app.UseStatusCodePages();
@@ -162,6 +152,7 @@ app.MapEconomyHealth();
 app.MapPrometheusScrapingEndpoint().DisableHttpMetrics();
 app.MapCardEndpoints();
 app.MapEconomyEndpoints();
+app.MapGemGrant();   // Development only (spec economy-split PR 4b)
 
 app.Run();
 return 0;

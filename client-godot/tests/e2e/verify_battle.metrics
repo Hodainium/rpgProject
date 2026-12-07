@@ -6,8 +6,6 @@ rpg_steps_created_total\{[^}]*kind="battle"[^}]*\} [1-9]
 rpg_stairs_gate_total\{[^}]*result="open"[^}]*\} [1-9]
 rpg_steps_pending(\{[^}]*\})? 0( |$)
 rpg_step_queue_wait_seconds_count(\{[^}]*\})? [1-9]
-rpg_economy_payouts_total\{[^}]*\} [1-9]
 rpg_fanin_total\{[^}]*result="advanced"[^}]*\} [1-9]
 rpg_floor_verified_total(\{[^}]*\})? 2( |$)
 rpg_run_verdicts_total\{[^}]*result="won"[^}]*\} 1( |$)
-rpg_economy_consumer_events_total\{[^}]*type="ActionVerified"[^}]*\} [1-9]

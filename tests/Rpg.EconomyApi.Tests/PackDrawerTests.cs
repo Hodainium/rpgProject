@@ -1,9 +1,12 @@
 using Rpg.Contracts.Cards;
 using Rpg.Economy.Cards;
 
-namespace Rpg.GameServerApi.Tests;
+namespace Rpg.EconomyApi.Tests;
 
-/// <summary>Spec card-collection 3.4, 3.4a, 3.4b, 6: the pack RNG, the pity timers and the Rare guarantee (pure, no stack).</summary>
+/// <summary>
+/// Spec card-collection 3.4, 3.4a, 3.4b, 6: the pack RNG, the pity timers and the Rare guarantee (pure, no stack). Moved from the
+/// API suite with the card rules (spec economy-split 4b), as they were.
+/// </summary>
 public class PackDrawerTests
 {
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> Eligible = new Dictionary<string, IReadOnlyList<string>>

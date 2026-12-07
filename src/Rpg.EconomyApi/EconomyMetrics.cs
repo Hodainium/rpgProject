@@ -110,7 +110,7 @@ public sealed class EconomyMetrics : IAuthMetrics
             description: "The run-start call's transaction (fence, ownership, pool, lock).");
         _fences = meter.CreateCounter<long>("rpg.economy_fences", description: "Session fence calls from Runs, by result (ok | session_replaced) (spec economy-split E10).");
         _orphanChecks = meter.CreateCounter<long>("rpg.economy_orphan_checks",
-            description: "Run locks checked with Runs because their RunStarted never arrived, by outcome (kept | dropped | runs_unavailable) (spec economy-split E8).");
+            description: "Run locks checked with Runs before a dust they would refuse, by outcome (orphans: kept | dropped | ended | runs_unavailable; a run that may have just ended: released_ended | ended_check_kept | ended_check_unavailable) (spec economy-split E8).");
         _runLockFacts = meter.CreateCounter<long>("rpg.economy_run_lock_facts",
             description: "Run facts applied to the run locks, by type and result (seen | released | no_lock).");
         meter.CreateObservableGauge("rpg.economy_run_locks",
@@ -119,8 +119,16 @@ public sealed class EconomyMetrics : IAuthMetrics
         meter.CreateObservableGauge("rpg.economy_consumer_lag",
             () => _consumerLag.Select(kv => new Measurement<long>(kv.Value, new KeyValuePair<string, object?>("group", kv.Key))),
             description: "End offset minus the group's committed offset, summed over the topic's partitions, per consumer group (rpg-economy-runs on run.verified, rpg-economy-locks on run.facts).");
+        meter.CreateObservableGauge("rpg.economy_payouts_paused",
+            () => _payoutsPaused is { } paused ? [new Measurement<int>(paused() ? 1 : 0)] : Array.Empty<Measurement<int>>(),
+            description: "1 while settlement (or EconomyRuns:Enabled) pauses the payout consumer: rpg-economy-runs' lag then grows by design (spec economy-split PR 4b alerts).");
         RunFacts = new RunFactsConsumerMetrics(meter);
     }
+
+    private Func<bool>? _payoutsPaused;
+
+    /// <summary>Wires <c>rpg_economy_payouts_paused</c> (read from the options at startup: settlement is a deployment setting).</summary>
+    public void WatchPayoutsPaused(Func<bool> paused) => _payoutsPaused = paused;
 
     private readonly ConcurrentDictionary<string, long> _consumerLag = new();
 
@@ -256,7 +264,8 @@ public sealed class EconomyMetrics : IAuthMetrics
     /// <param name="result">ok | session_replaced.</param>
     public void Fence(string result) => _fences.Add(1, new KeyValuePair<string, object?>("result", result));
 
-    /// <param name="outcome">kept | dropped | runs_unavailable.</param>
+    /// <param name="outcome">kept | dropped | ended | runs_unavailable (orphans); released_ended | ended_check_kept |
+    /// ended_check_unavailable (a lock that would refuse a dust, its run possibly just ended, review 4b).</param>
     public void OrphanCheck(string outcome) => _orphanChecks.Add(1, new KeyValuePair<string, object?>("outcome", outcome));
 
     /// <param name="type">RunStarted | RunEnded.</param>

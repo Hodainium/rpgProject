@@ -135,6 +135,16 @@ public sealed record RunEnded(RunStatus Status, int Epoch, int LastSeq, int Veri
     DateTimeOffset EndedAt);
 
 /// <summary>
+/// The statuses a <see cref="RunEnded"/> carries: a run in one of them has had (or will have, in the same transaction) its
+/// <c>RunEnded</c>. One list: Runs writes the fact from it, and Economy releases a run lock early from it (spec economy-split E8).
+/// </summary>
+public static class RunEndedStatuses
+{
+    public static IReadOnlySet<RunStatus> All { get; } =
+        new HashSet<RunStatus> { RunStatus.Won, RunStatus.Lost, RunStatus.Abandoned, RunStatus.Rejected };
+}
+
+/// <summary>
 /// v1 (G22). An action inside the verified prefix: final, never taken back. The same action fields as
 /// <see cref="RunActionAccepted"/>, plus when the prefix reached it.
 /// </summary>

@@ -1,0 +1,3 @@
+rpg_run_starts_total\{[^}]*result="economy_unavailable"[^}]*\} [1-9]
+rpg_economy_call_seconds_count\{[^}]*call="run_start"[^}]*outcome="(unavailable|breaker_open)"[^}]*\} [1-9]
+rpg_run_starts_total\{[^}]*result="created"[^}]*\} 2

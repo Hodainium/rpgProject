@@ -69,18 +69,6 @@ public static class StepVerificationServices
         services.AddHostedService(sp => sp.GetRequiredService<VerdictRedisConnection>());
         services.AddSingleton<VerdictCache>();
         services.AddOptions<RunVerifyOptions>().BindConfiguration(RunVerifyOptions.Section);
-        services.AddOptions<SettlementOptions>().BindConfiguration(SettlementOptions.Section);
-        // Spec economy-challenges 1.2: the clock offset is a Development tool, ignored (loudly) anywhere else.
-        services.AddOptions<SettlementOptions>().PostConfigure<IHostEnvironment, ILoggerFactory>((options, environment, logs) =>
-        {
-            if (options.CycleClockOffset != TimeSpan.Zero && !environment.IsDevelopment())
-            {
-                logs.CreateLogger("Settlement").LogWarning(
-                    "Settlement:CycleClockOffset ({Offset}) is ignored outside Development (environment: {Environment})",
-                    options.CycleClockOffset, environment.EnvironmentName);
-                options.CycleClockOffset = TimeSpan.Zero;
-            }
-        });
         services.AddSingleton<VerdictApplier>();
         services.AddSingleton<VerdictConsumer>();
         services.AddOptions<VerdictConsumerOptions>().BindConfiguration(VerdictConsumerOptions.Section);

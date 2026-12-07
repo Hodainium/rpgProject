@@ -250,8 +250,6 @@ public static class EconomyEndpoints
                 {
                     ["errorCode"] = ApiErrors.AccountSessionReplaced, ["currentSession"] = result.CurrentSession,
                 }),
-            RunStartOutcome.Superseded => Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Run start superseded",
-                detail: result.Detail, extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.RunStartSuperseded }),
             RunStartOutcome.RunIdReused => Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Run id reused",
                 detail: result.Detail, extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.RequestKeyReused }),
             _ => Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Character not unlocked", detail: result.Detail,

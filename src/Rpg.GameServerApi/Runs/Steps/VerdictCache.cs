@@ -8,9 +8,9 @@ namespace Rpg.GameServerApi.Runs.Steps;
 
 /// <summary>
 /// What an applied verdict changes in Redis (spec battle-verify 3.4, run-verify 3.5; the worker's until spec economy-split E5,
-/// now Runs' verdict consumer's): the run's summary, current-run pointer, wallet and floor digests, the voided battles' copies,
+/// now Runs' verdict consumer's): the run's summary, current-run pointer and floor digests, the voided battles' copies,
 /// and the verdict cache. Every operation fails open: Redis is an optimisation; correctness is the guarded Postgres
-/// transaction, and every key has a TTL (checked 2026-12-06: summary, current run and floors 30 min, wallet 60 s, the Submitted
+/// transaction, and every key has a TTL (checked 2026-12-06: summary, current run and floors 30 min, the Submitted
 /// session copy 10 s, the verdict copy 30 min, tombstones 2 min), so a skipped delete is stale for at most that long.
 /// Its own connection (<see cref="VerdictRedisConnection"/>, 1 s timeouts) and a per-batch breaker: after the first Redis
 /// error of a batch the rest of the batch skips the cache work, so a hung Redis costs a batch one timeout, not one per call.
@@ -57,8 +57,8 @@ public sealed class VerdictCache(VerdictRedisConnection redis, ILogger<VerdictCa
         redis.Multiplexer is { IsConnected: true } multiplexer ? multiplexer.GetDatabase() : throw new NotConnectedException();
 
     /// <summary>
-    /// After a step verdict changed a run (spec run-verify 3.5): its cached summary, current-run pointer, wallet and floor
-    /// digests are stale. Floors 0 to 40 are deleted explicitly (no key scan). Returns false on a Redis error.
+    /// After a step verdict changed a run (spec run-verify 3.5): its cached summary, current-run pointer and floor digests
+    /// are stale (the wallet is Economy's since spec economy-split PR 4). Floors 0 to 40 are deleted explicitly (no key scan). Returns false on a Redis error.
     /// </summary>
     public async Task<bool> InvalidateRunAsync(Guid runId, Guid playerId, bool floors)
     {
@@ -69,7 +69,7 @@ public sealed class VerdictCache(VerdictRedisConnection redis, ILogger<VerdictCa
 
         try
         {
-            var keys = new List<RedisKey> { RunSummaryCache.SummaryKey(runId), RunSummaryCache.CurrentKey(playerId), VerifyPolicy.WalletKey(playerId) };
+            var keys = new List<RedisKey> { RunSummaryCache.SummaryKey(runId), RunSummaryCache.CurrentKey(playerId) };
             if (floors)
             {
                 keys.AddRange(Enumerable.Range(0, 40).Select(floor => (RedisKey)RunSummaryCache.FloorKey(runId, floor)));

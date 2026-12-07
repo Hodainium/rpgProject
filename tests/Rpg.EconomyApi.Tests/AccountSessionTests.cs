@@ -1,69 +1,63 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
-using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Rpg.Client;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Cards;
 using Rpg.Contracts.Runs;
+using Rpg.EconomyApi.Tests.Infrastructure;
+using Rpg.GameServerApi.Tests;
 using Rpg.GameServerApi.Tests.Infrastructure;
-using static Rpg.GameServerApi.Tests.CardFixtures;
-using static Rpg.GameServerApi.Tests.RunTests;
+using static Rpg.EconomyApi.Tests.Infrastructure.CardFixtures;
 
-namespace Rpg.GameServerApi.Tests;
+namespace Rpg.EconomyApi.Tests;
 
 /// <summary>
 /// Spec account-session (slice 5b1) section 4: the login session fences every account-changing call (an older session is refused
 /// with 409 1412 and nothing is written), the expected version refuses a decision made on a stale view (409 1413), the replay of
 /// a committed request comes before both checks, the login waits for an action mid-commit, and every writer of the account
-/// raises its version. Real Postgres, Redis and Kafka (Redpanda); the card fixtures, never the demo content. The two reward writers
-/// (a granted challenge reward, a released pending reward) are covered by the worker's
-/// <c>SettlementTests.ABossVictory_GrantsOneMarkPerCharacter_AndWritesTheLedgerWalletAndEventsTogether</c> (version 2 after two
-/// grants that went through pending and release).
+/// raises its version. Ported from the API suite (spec economy-split 4b) onto the Economy service: the run start and the abandon's
+/// fence are Economy's internal calls Runs makes (<see cref="RunCalls"/>); the run's state is its lock in <c>run_locks</c>.
 /// </summary>
 [Collection(StackCollection.Name)]
 public class AccountSessionTests(StackFixture stack)
 {
-    private static readonly Dictionary<string, string?> Cards = new()
-    {
-        ["Cards:Enabled"] = "true",
-        ["Outbox:Enabled"] = "false",
-        ["Monitors:Interval"] = "01:00:00",
-        ["Test:Admins:0"] = "designer",
-    };
-
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private static string Name([System.Runtime.CompilerServices.CallerMemberName] string test = "") =>
-        "s" + Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(Encoding.UTF8.GetBytes(test)))[..16];
+    private readonly string _run = Guid.NewGuid().ToString("N")[..10];
 
-    private async Task<ApiFactory> FactoryAsync()
+    /// <summary>The same within the test (two devices of one player), new on every run (the shared Redis's wallet keys).</summary>
+    private string Name([System.Runtime.CompilerServices.CallerMemberName] string test = "") =>
+        "s" + Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(Encoding.UTF8.GetBytes(test)))[..16] + _run;
+
+    private async Task<EconomyFactory> FactoryAsync()
     {
-        var factory = await ApiFactory.RunsAsync(stack, null, settings: Cards);
+        var factory = await EconomyFactory.CreateAsync(stack);
         await SeedAsync(factory);
-        await ReadyProbe.WaitUntilAsync(factory.CreateClient(), r => r.StatusOf("redis") == "Healthy");
-        await factory.Services.GetRequiredService<Rpg.GameServerApi.Cards.CatalogCache>()
-            .InvalidateAsync(Rpg.GameServerApi.Cards.CatalogCache.CardsKey, Rpg.GameServerApi.Cards.CatalogCache.PacksKey);
+        await factory.RedisConnectedAsync();
         return factory;
     }
 
-    /// <summary>A device of the player: a client of its own with its own token (the same player id for the same name).</summary>
-    private static Task<(GameServerClient Client, string PlayerId)> DeviceAsync(ApiFactory factory, string name)
-    {
-        var token = factory.TokenFor(name);
-        return Task.FromResult((new GameServerClient(factory.CreateClient(), token.AccessToken), token.PlayerId));
-    }
+    /// <summary>
+    /// A device of the player: a client of its own with its own token (the same player id for the same name). "designer" holds
+    /// the economy-admin role (the API suite's <c>Test:Admins:0</c>).
+    /// </summary>
+    private static Task<(GameServerClient Client, Guid PlayerId)> DeviceAsync(EconomyFactory factory, string name) =>
+        Task.FromResult(name == "designer" ? factory.Player(name, PlayerAuth.EconomyAdminRole) : factory.Player(name));
 
     private static async Task<GameServerApiException> RefusedAsync(Func<Task> call) =>
         await Assert.ThrowsAsync<GameServerApiException>(call);
 
-    private static Task<long> CountAsync(ApiFactory factory, string sql) => ScalarAsync(factory, sql);
+    private static Task<long> CountAsync(EconomyFactory factory, string sql) => factory.ScalarAsync<long>(sql);
 
     private static async Task<long> VersionAsync(GameServerClient client) => (await client.GetCollectionAsync(Ct)).AccountVersion;
 
-    /// <summary>Everything an account action writes: a refusal must leave every one of these unchanged.</summary>
-    private static async Task<string> FootprintAsync(ApiFactory factory, string player) =>
+    /// <summary>
+    /// Everything an account action writes: a refusal must leave every one of these unchanged. The API's run rows are Economy's
+    /// run lock here (ended, held, and its lock time, which a replacing start would move).
+    /// </summary>
+    private static async Task<string> FootprintAsync(EconomyFactory factory, Guid player) =>
         string.Join("|", await CountAsync(factory, $"SELECT count(*) FROM wallet_ledger WHERE player_id = '{player}'"),
             await CountAsync(factory, $"SELECT count(*) FROM card_ledger WHERE player_id = '{player}'"),
             await CountAsync(factory, $"SELECT count(*) FROM pack_ledger WHERE player_id = '{player}'"),
@@ -71,10 +65,15 @@ public class AccountSessionTests(StackFixture stack)
             await CountAsync(factory, $"SELECT COALESCE(sum(gems + dust + account_version), 0)::bigint FROM wallets WHERE player_id = '{player}'"),
             await CountAsync(factory, $"SELECT COALESCE(sum(count), 0)::bigint FROM pack_inventory WHERE player_id = '{player}'"),
             await CountAsync(factory, $"SELECT count(*) FROM card_holdings WHERE player_id = '{player}'"),
-            await CountAsync(factory, $"SELECT count(*) FROM runs WHERE player_id = '{player}' AND status = 'Abandoned'"),
-            await CountAsync(factory, $"SELECT count(*) FROM runs WHERE player_id = '{player}'"),
+            await CountAsync(factory, $"SELECT count(*) FROM run_locks WHERE player_id = '{player}' AND ended_at IS NOT NULL"),
+            await CountAsync(factory, $"SELECT count(*) FROM run_locks WHERE player_id = '{player}'"),
+            await CountAsync(factory, $"SELECT COALESCE(sum((extract(epoch FROM locked_at) * 1000000)::bigint), 0)::bigint FROM run_locks WHERE player_id = '{player}'"),
             await CountAsync(factory, $"SELECT count(*) FROM wallets WHERE player_id = '{player}'"),
-            await CountAsync(factory, $"SELECT COALESCE(max(account_session), 0) FROM players WHERE player_id = '{player}'"));
+            await CountAsync(factory, $"SELECT COALESCE(max(account_session), 0) FROM accounts WHERE player_id = '{player}'"));
+
+    /// <summary>Whether the run's lock is still open (Runs' Active run, as Economy holds it).</summary>
+    private static Task<bool> LockOpenAsync(EconomyFactory factory, Guid runId) =>
+        factory.ScalarAsync<bool>("SELECT EXISTS (SELECT 1 FROM run_locks WHERE run_id = $1 AND ended_at IS NULL)", runId);
 
     // ---- the session (2.1) -------------------------------------------------------------------------------------------
 
@@ -94,7 +93,7 @@ public class AccountSessionTests(StackFixture stack)
         Assert.Equal(read with { Owned = [], Pity = [], OwnedPacks = [] }, second.Collection with { Owned = [], Pity = [], OwnedPacks = [] });
         Assert.Equal(read.Owned, second.Collection.Owned);
         Assert.Equal(read.OwnedPacks, second.Collection.OwnedPacks);
-        Assert.Equal(1L, await CountAsync(factory, $"SELECT count(*) FROM players WHERE player_id = '{player}' AND account_session = 2"));
+        Assert.Equal(1L, await CountAsync(factory, $"SELECT count(*) FROM accounts WHERE player_id = '{player}' AND account_session = 2"));
     }
 
     /// <summary>
@@ -110,8 +109,7 @@ public class AccountSessionTests(StackFixture stack)
         await client.StartAccountSessionAsync(Ct);
         var before = await client.GetCollectionAsync(Ct);
 
-        var data = factory.Services.GetRequiredService<NpgsqlDataSource>();
-        await using var connection = await data.OpenConnectionAsync(Ct);
+        await using var connection = await factory.Data.OpenConnectionAsync(Ct);
         await using var action = await connection.BeginTransactionAsync(Ct);
         await using (var lockIt = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", connection, action))
         {
@@ -122,7 +120,7 @@ public class AccountSessionTests(StackFixture stack)
         await using (var spend = new NpgsqlCommand(
                          "UPDATE wallets SET gems = gems - 40, account_version = account_version + 1 WHERE player_id = $1", connection, action))
         {
-            spend.Parameters.Add(new NpgsqlParameter { Value = Guid.Parse(player) });
+            spend.Parameters.Add(new NpgsqlParameter { Value = player });
             await spend.ExecuteNonQueryAsync(Ct);
         }
 
@@ -141,7 +139,8 @@ public class AccountSessionTests(StackFixture stack)
 
     /// <summary>
     /// Rows 3 and 4: a request from an older session (a crashed client's late request, a second device) is refused with 1412 by
-    /// each of the seven fenced calls (the run start too: it abandons the active run), and writes nothing; the newest login's calls go through.
+    /// each of the seven fenced calls (the run start too: it abandons the active run; here the run start and the abandon are
+    /// Economy's run-start and fence calls), and writes nothing; the newest login's calls go through.
     /// </summary>
     [Fact]
     public async Task OldSession_IsRefusedByEveryFencedCall_AndWritesNothing_TheNewestLoginWins()
@@ -153,7 +152,7 @@ public class AccountSessionTests(StackFixture stack)
         await OwnAsync(factory, player, "item.k1");
         var old = await phone.StartAccountSessionAsync(Ct);
         await phone.BuyPackAsync(StarterPack, new PackBuyRequest(Guid.NewGuid(), 1, old.Session, old.Collection.AccountVersion), Ct);
-        var run = await phone.StartRunAsync(new RunStartRequest(ApiFactory.TestRuleset, "run.test", ["hero.a"], old.Session), Ct);
+        var run = await factory.StartRunAsync(player, RunIds.Next(), old.Session, "hero.a");
         var version = await VersionAsync(phone);
         var current = await laptop.StartAccountSessionAsync(Ct);   // the newest login
         var footprint = await FootprintAsync(factory, player);
@@ -165,41 +164,22 @@ public class AccountSessionTests(StackFixture stack)
             await RefusedAsync(() => phone.DustCardAsync("item.r1", new AccountActionRequest(Guid.NewGuid(), old.Session, version), Ct)),
             await RefusedAsync(() => phone.CraftCardAsync("item.e1", new AccountActionRequest(Guid.NewGuid(), old.Session, version), Ct)),
             await RefusedAsync(() => phone.RefundPacksAsync(new PackRefundsRequest(old.Session), Ct)),
-            await RefusedAsync(() => phone.AbandonRunAsync(run.RunId, new RunAbandonRequest(old.Session), Ct)),
-            await RefusedAsync(() => phone.StartRunAsync(new RunStartRequest(ApiFactory.TestRuleset, "run.test", ["hero.a"], old.Session), Ct)),
+            await RefusedAsync(() => factory.FenceAsync(player, old.Session)),
+            await RefusedAsync(() => factory.StartRunAsync(player, RunIds.Next(), old.Session, "hero.a")),
         ];
 
         Assert.All(refused, error => Assert.Equal((HttpStatusCode.Conflict, ApiErrors.AccountSessionReplaced),
             (error.StatusCode, error.ErrorCode)));
         Assert.All(refused, error => Assert.Equal(current.Session, error.Problem?.CurrentSession));
         Assert.Equal(footprint, await FootprintAsync(factory, player));
-        Assert.Equal(RunStatus.Active, (await phone.GetRunAsync(run.RunId, Ct)).Status);
+        Assert.True(await LockOpenAsync(factory, run.RunId));   // the run is still held (Active)
 
         // The newest login's calls go through.
         var bought = await laptop.BuyPackAsync(StarterPack, new PackBuyRequest(Guid.NewGuid(), 1, current.Session, version), Ct);
         Assert.Equal(2, bought.Owned);
-        await laptop.AbandonRunAsync(run.RunId, new RunAbandonRequest(current.Session), Ct);
-        Assert.Equal(RunStatus.Abandoned, (await laptop.GetRunAsync(run.RunId, Ct)).Status);
-    }
-
-    /// <summary>
-    /// Review fix: a cancel whose 204 was lost stays a success when retried after a newer login (it changes nothing, like the
-    /// replay of a committed account action); a cancel that has not happened is still fenced.
-    /// </summary>
-    [Fact]
-    public async Task RetriedAbandon_AfterANewerLogin_IsStillASuccess()
-    {
-        await using var factory = await FactoryAsync();
-        var (phone, _) = await DeviceAsync(factory, Name());
-        var (laptop, _) = await DeviceAsync(factory, Name());
-        var old = await phone.StartAccountSessionAsync(Ct);
-        var run = await phone.StartRunAsync(new RunStartRequest(ApiFactory.TestRuleset, "run.test", ["hero.a"], old.Session), Ct);
-
-        await phone.AbandonRunAsync(run.RunId, new RunAbandonRequest(old.Session), Ct);   // its 204 is lost
-        await laptop.StartAccountSessionAsync(Ct);
-        await phone.AbandonRunAsync(run.RunId, new RunAbandonRequest(old.Session), Ct);   // the retry
-
-        Assert.Equal(RunStatus.Abandoned, (await phone.GetRunAsync(run.RunId, Ct)).Status);
+        await factory.FenceAsync(player, current.Session);
+        await factory.EndRunAsync(player, run.RunId, RunStatus.Abandoned);
+        Assert.False(await LockOpenAsync(factory, run.RunId));   // abandoned: the lock released
     }
 
     /// <summary>Row 5: a decision made on a stale view (the account moved since it was read) is refused with 1413 and writes nothing.</summary>
@@ -272,7 +252,10 @@ public class AccountSessionTests(StackFixture stack)
         Assert.Equal(1L, await CountAsync(factory, $"SELECT count(*) FROM wallet_ledger WHERE player_id = '{player}' AND reason = 'pack_buy'"));
     }
 
-    /// <summary>Row 7: the numbers are required; a body without them (an old client) is malformed and writes nothing.</summary>
+    /// <summary>
+    /// Row 7: the numbers are required; a body without them (an old client) is malformed and writes nothing. The run start and
+    /// the abandon reach Economy as its internal calls (Runs' token): their bodies without a session are malformed too.
+    /// </summary>
     [Fact]
     public async Task MissingNumbers_AreMalformed()
     {
@@ -283,26 +266,27 @@ public class AccountSessionTests(StackFixture stack)
         var session = (await client.StartAccountSessionAsync(Ct)).Session;
         var http = factory.CreateClient();
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", client.AccessToken);
+        using var service = factory.Service();
         var key = Guid.NewGuid().ToString("D");
         var footprint = await FootprintAsync(factory, player);
 
-        (string Path, string Body)[] calls =
+        (HttpClient Caller, string Path, string Body)[] calls =
         [
-            ($"/api/v1/packs/{StarterPack}/buy", $$"""{"requestKey":"{{key}}","count":1}"""),
-            ($"/api/v1/packs/{StarterPack}/buy", $$"""{"requestKey":"{{key}}","count":1,"session":{{session}}}"""),
-            ($"/api/v1/packs/{StarterPack}/buy", $$"""{"requestKey":"{{key}}","count":1,"expectedAccountVersion":0}"""),
-            ($"/api/v1/packs/{StarterPack}/open", $$"""{"requestKey":"{{key}}","expectedAccountVersion":0}"""),
-            ("/api/v1/cards/item.k1/dust", $$"""{"requestKey":"{{key}}","session":{{session}}}"""),
-            ("/api/v1/cards/item.e1/craft", $$"""{"requestKey":"{{key}}","session":0,"expectedAccountVersion":0}"""),
-            ("/api/v1/cards/item.e1/craft", $$"""{"requestKey":"{{key}}","session":{{session}},"expectedAccountVersion":-1}"""),
-            ("/api/v1/packs/refunds", "{}"),
-            ($"/api/v1/runs/{Guid.NewGuid():D}/abandon", "{}"),
-            ("/api/v1/runs", $$"""{"rulesetVersion":"{{ApiFactory.TestRuleset}}","runStructureId":"run.test","characterIds":["hero.a"]}"""),
+            (http, $"/api/v1/packs/{StarterPack}/buy", $$"""{"requestKey":"{{key}}","count":1}"""),
+            (http, $"/api/v1/packs/{StarterPack}/buy", $$"""{"requestKey":"{{key}}","count":1,"session":{{session}}}"""),
+            (http, $"/api/v1/packs/{StarterPack}/buy", $$"""{"requestKey":"{{key}}","count":1,"expectedAccountVersion":0}"""),
+            (http, $"/api/v1/packs/{StarterPack}/open", $$"""{"requestKey":"{{key}}","expectedAccountVersion":0}"""),
+            (http, "/api/v1/cards/item.k1/dust", $$"""{"requestKey":"{{key}}","session":{{session}}}"""),
+            (http, "/api/v1/cards/item.e1/craft", $$"""{"requestKey":"{{key}}","session":0,"expectedAccountVersion":0}"""),
+            (http, "/api/v1/cards/item.e1/craft", $$"""{"requestKey":"{{key}}","session":{{session}},"expectedAccountVersion":-1}"""),
+            (http, "/api/v1/packs/refunds", "{}"),
+            (service, $"/internal/v1/accounts/{player:D}/fence", "{}"),
+            (service, $"/internal/v1/accounts/{player:D}/run-start", $$"""{"runId":"{{RunIds.Next():D}}","characterIds":["hero.a"]}"""),
         ];
         var statuses = new List<HttpStatusCode>();
-        foreach (var (path, body) in calls)
+        foreach (var (caller, path, body) in calls)
         {
-            using var response = await http.PostAsync(path, new StringContent(body, Encoding.UTF8, "application/json"), Ct);
+            using var response = await caller.PostAsync(path, new StringContent(body, Encoding.UTF8, "application/json"), Ct);
             statuses.Add(response.StatusCode);
         }
 
@@ -352,11 +336,7 @@ public class AccountSessionTests(StackFixture stack)
 
         // A hold: the buy row no longer names a version with a price (a damaged ledger), so nothing is paid and the packs are held.
         await client.BuyPackAsync("held", new PackBuyRequest(Guid.NewGuid(), 1, session, await VersionAsync(client)), Ct);
-        await using (var damage = factory.Services.GetRequiredService<NpgsqlDataSource>().CreateCommand(
-                         $"UPDATE pack_ledger SET pack_version = 99 WHERE player_id = '{player}' AND pack_id = 'held'"))
-        {
-            await damage.ExecuteNonQueryAsync(Ct);
-        }
+        await factory.ExecuteAsync($"UPDATE pack_ledger SET pack_version = 99 WHERE player_id = '{player}' AND pack_id = 'held'");
 
         await admin.PutPackTypeAsync(Pack("held", 10, 5, commons, retired: true) with { RefundUnopened = true }, Ct);
         await StepAsync("refund hold", _ => client.RefundPacksAsync(new PackRefundsRequest(session), Ct));
@@ -379,7 +359,7 @@ public class AccountSessionTests(StackFixture stack)
         await RefusedAsync(() => client.BuyPackAsync(StarterPack, new PackBuyRequest(Guid.NewGuid(), 1, first, 0), Ct));
         await RefusedAsync(() => client.BuyPackAsync(StarterPack, new PackBuyRequest(Guid.NewGuid(), 1, second, 99), Ct));
 
-        var metrics = await PollMetricsAsync(factory, text => text.Contains("rpg_account_sessions_started_total")
+        var metrics = await factory.PollMetricsAsync(text => text.Contains("rpg_account_sessions_started_total")
             && text.Contains("reason=\"AccountVersionStale\""));
 
         Assert.Matches(@"(?m)^rpg_account_sessions_started_total(\{[^}]*\})? [2-9]", metrics);

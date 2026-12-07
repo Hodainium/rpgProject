@@ -29,7 +29,6 @@ public class FinalFactTests(StackFixture stack)
         ["Outbox:Enabled"] = "false",
         ["Monitors:Interval"] = "01:00:00",
         ["Verdicts:Enabled"] = "false",
-        ["EconomyRuns:Enabled"] = "false",
         ["Test:Admins:0"] = "operator",
     };
 
@@ -40,20 +39,6 @@ public class FinalFactTests(StackFixture stack)
         var http = factory.CreateClient();
         http.DefaultRequestHeaders.Authorization = new("Bearer", Token(factory, player));
         return http;
-    }
-
-    /// <summary>
-    /// Review round 4 (PR 3): settlement switched off pauses every payout (user 2026-12-07), the redrive of parked payout facts
-    /// too: 409, nothing redriven.
-    /// </summary>
-    [Fact]
-    public async Task TheEconomyRedrive_IsRefused_WhilePayoutsArePaused()
-    {
-        var settings = new Dictionary<string, string?>(Ops) { ["Settlement:Enabled"] = "false" };
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: settings);
-        using var response = await Http(factory, "operator").PostAsJsonAsync("/api/v1/admin/economy-runs/redrive",
-            new ParkedRedriveRequest(), Ct);
-        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
     }
 
     /// <summary>

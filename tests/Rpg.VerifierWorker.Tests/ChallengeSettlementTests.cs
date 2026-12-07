@@ -60,13 +60,13 @@ public class ChallengeSettlementTests(Stack stack)
 
     /// <summary>The paid grants in the order they were paid; the balance after each follows from the ledger's order.</summary>
     private static async Task<List<Granted>> GrantsAsync(WorkerHarness worker) =>
-        [.. (await worker.StringsAsync(
+        [.. (await worker.Economy.StringsAsync(
                 "SELECT challenge_id || '|' || sum(delta) OVER (PARTITION BY player_id ORDER BY id) || '|' || cycle_key" +
                 " FROM wallet_ledger WHERE status = 'released' AND reason = 'completion_mark' ORDER BY id"))
             .Select(row => row.Split('|')).Select(f => new Granted(f[0], int.Parse(f[1]), f[2]))];
 
     private static Task<int> GemsAsync(WorkerHarness worker, Guid player) =>
-        worker.ScalarAsync<int?>("SELECT gems::int FROM wallets WHERE player_id = $1", player).ContinueWith(t => t.Result ?? 0, Ct);
+        worker.Economy.ScalarAsync<int?>("SELECT gems::int FROM wallets WHERE player_id = $1", player).ContinueWith(t => t.Result ?? 0, Ct);
 
     [Fact]
     public async Task RedeliveredBattle_PaysEachChallengeOnce()  // C1
@@ -84,8 +84,8 @@ public class ChallengeSettlementTests(Stack stack)
 
         Assert.Equal(("duplicate", "duplicate"), (redelivered.Result, again.Result));
         Assert.Equal(20, await GemsAsync(worker, battle.PlayerId));
-        Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
+        Assert.Equal(3L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal(3L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
     }
 
     [Fact]
@@ -96,16 +96,16 @@ public class ChallengeSettlementTests(Stack stack)
         Completes(worker, ["warrior"], Win, Fast);
         var battle = await worker.SeedAsync(submittedAt: Wednesday);
         // The fast star of this very battle is in the ledger already (and the wallet holds it), but no mark exists.
-        await worker.ExecuteAsync("INSERT INTO wallets (player_id, gems, account_version) VALUES ($1, 5, 1)", battle.PlayerId);
-        await worker.ExecuteAsync(
+        await worker.Economy.ExecuteAsync("INSERT INTO wallets (player_id, gems, account_version) VALUES ($1, 5, 1)", battle.PlayerId);
+        await worker.Economy.ExecuteAsync(
             "INSERT INTO wallet_ledger (player_id, currency, delta, reason, ref_battle_id, idempotency_key) VALUES ($1, 'gems', 5, 'completion_mark', 'x', $2)",
             battle.PlayerId, $"mark:{battle.BattleId}:warrior:{Fast}");
 
         await worker.Processor.ProcessAsync(JobOf(battle), Ct);
 
         Assert.Equal(5 + 5, await GemsAsync(worker, battle.PlayerId));  // win paid now, fast was already there
-        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));   // only the win was paid now
+        Assert.Equal(2L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal(1L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));   // only the win was paid now
     }
 
     [Fact]
@@ -130,8 +130,8 @@ public class ChallengeSettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(third), Ct);
 
         Assert.Equal(20, await GemsAsync(worker, first.PlayerId));  // each star once: 5 + 5 + 10
-        Assert.Equal([Fast, Flawless, Win], await worker.StringsAsync("SELECT challenge_id FROM completion_marks ORDER BY challenge_id"));
-        Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal([Fast, Flawless, Win], await worker.Economy.StringsAsync("SELECT challenge_id FROM completion_marks ORDER BY challenge_id"));
+        Assert.Equal(3L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
         var grants = await GrantsAsync(worker);
         Assert.Equal([Flawless, Win, Fast], grants.Select(g => g.ChallengeId));
         Assert.Equal([10, 15, 20], grants.Select(g => g.BalanceAfter));
@@ -151,8 +151,8 @@ public class ChallengeSettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(battle), Ct);
 
         Assert.Equal(40, await GemsAsync(worker, battle.PlayerId));  // 20 each for two characters
-        Assert.Equal(6L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal([5, 5, 5, 5, 10, 10], await worker.IntsAsync("SELECT delta FROM wallet_ledger ORDER BY id"));  // challenge by challenge, each for both characters
+        Assert.Equal(6L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal([5, 5, 5, 5, 10, 10], await worker.Economy.IntsAsync("SELECT delta FROM wallet_ledger ORDER BY id"));  // challenge by challenge, each for both characters
     }
 
     [Fact]
@@ -167,8 +167,8 @@ public class ChallengeSettlementTests(Stack stack)
 
         Assert.Equal("verified", decision.Result);
         Assert.Equal("Verified", await worker.ScalarAsync<string>("SELECT status FROM battle_sessions WHERE battle_id = $1", battle.BattleId));
-        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
+        Assert.Equal(0L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal(0L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
         Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=bad_id"));
     }
 
@@ -195,8 +195,8 @@ public class ChallengeSettlementTests(Stack stack)
 
         await worker.Processor.ProcessAsync(JobOf(battle), Ct);
 
-        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
+        Assert.Equal(0L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal(0L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
         Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=bad_id"));
     }
 
@@ -218,8 +218,8 @@ public class ChallengeSettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(c), Ct);
 
         Assert.Equal(20, await GemsAsync(worker, a.PlayerId));  // a new week: it pays again
-        Assert.Equal(["2026-W45", "2026-W46"], await worker.StringsAsync("SELECT cycle_key FROM completion_marks ORDER BY cycle_key"));
-        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));  // last week's rows are untouched
+        Assert.Equal(["2026-W45", "2026-W46"], await worker.Economy.StringsAsync("SELECT cycle_key FROM completion_marks ORDER BY cycle_key"));
+        Assert.Equal(2L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));  // last week's rows are untouched
     }
 
     [Fact]
@@ -235,7 +235,7 @@ public class ChallengeSettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(b), Ct);
 
         Assert.Equal(10, await GemsAsync(worker, a.PlayerId));
-        Assert.Equal(["once"], await worker.StringsAsync("SELECT cycle_key FROM completion_marks"));
+        Assert.Equal(["once"], await worker.Economy.StringsAsync("SELECT cycle_key FROM completion_marks"));
         Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=already_marked"));
     }
 
@@ -254,7 +254,7 @@ public class ChallengeSettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(b), Ct);
         await worker.Processor.ProcessAsync(JobOf(a), Ct);
 
-        Assert.Equal(["2026-W45", "2026-W46"], await worker.StringsAsync("SELECT cycle_key FROM completion_marks ORDER BY cycle_key"));
+        Assert.Equal(["2026-W45", "2026-W46"], await worker.Economy.StringsAsync("SELECT cycle_key FROM completion_marks ORDER BY cycle_key"));
         Assert.Equal(20, await GemsAsync(worker, a.PlayerId));
     }
 
@@ -291,8 +291,8 @@ public class ChallengeSettlementTests(Stack stack)
         var decision = await worker.Processor.ProcessAsync(JobOf(late), Ct);
 
         Assert.Equal("verified", decision.Result);
-        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
+        Assert.Equal(0L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal(0L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
         Assert.Equal(1, worker.Metrics.Count("rpg.reward_rule_lookups", "result=expired"));
         Assert.Equal(0, worker.Metrics.Count("rpg.economy_payouts", "result=no_rule"));  // not a missing rule: nothing to fix
     }
@@ -332,7 +332,7 @@ public class ChallengeSettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(after), Ct);
 
         Assert.Equal(10, await GemsAsync(worker, battle.PlayerId));   // the weekly 10 in force when it was fought; not the late rule
-        Assert.Equal(1, await worker.ScalarAsync<int>(
+        Assert.Equal(1, await worker.Economy.ScalarAsync<int>(
             "SELECT rule_version FROM wallet_ledger WHERE player_id = $1", battle.PlayerId));
         Assert.Equal(7, await GemsAsync(worker, after.PlayerId));     // a later fight: the retirement and the late rule apply
     }
@@ -354,7 +354,7 @@ public class ChallengeSettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(third), Ct);                   // a new week pays under the new version
 
         Assert.Equal(109, await GemsAsync(worker, first.PlayerId));
-        Assert.Equal(["10:1", "99:2"], await worker.StringsAsync("SELECT delta || ':' || rule_version FROM wallet_ledger ORDER BY id"));
+        Assert.Equal(["10:1", "99:2"], await worker.Economy.StringsAsync("SELECT delta || ':' || rule_version FROM wallet_ledger ORDER BY id"));
     }
 
     [Fact]
@@ -376,7 +376,7 @@ public class ChallengeSettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(c), Ct);
 
         Assert.Equal(20, await GemsAsync(worker, a.PlayerId));
-        Assert.Equal(["2026-W45", "once"], await worker.StringsAsync("SELECT cycle_key FROM completion_marks ORDER BY cycle_key"));
+        Assert.Equal(["2026-W45", "once"], await worker.Economy.StringsAsync("SELECT cycle_key FROM completion_marks ORDER BY cycle_key"));
     }
 
     [Fact]
@@ -403,9 +403,9 @@ public class ChallengeSettlementTests(Stack stack)
         await Task.WhenAll(worker.Processor.ProcessAsync(JobOf(a), Ct), worker.Processor.ProcessAsync(JobOf(b), Ct));
 
         Assert.Equal(15, await GemsAsync(worker, a.PlayerId));  // each challenge once, not twice
-        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE status = 'released'"));
-        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));   // spec economy-split E3: the loser writes no row at all
-        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
+        Assert.Equal(2L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE status = 'released'"));
+        Assert.Equal(2L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));   // spec economy-split E3: the loser writes no row at all
+        Assert.Equal(2L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
     }
 
     [Fact]
@@ -421,8 +421,8 @@ public class ChallengeSettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(battle), Ct);
 
         Assert.Equal(5 + 5 + 10, await GemsAsync(worker, battle.PlayerId));  // win and fast once each, plus the boss's own 10
-        Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));  // one per challenge, one character
+        Assert.Equal(3L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal(3L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));  // one per challenge, one character
     }
 
     [Fact]
@@ -436,7 +436,7 @@ public class ChallengeSettlementTests(Stack stack)
 
         await worker.Processor.ProcessAsync(JobOf(first), Ct);
 
-        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
+        Assert.Equal(0L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
         Assert.Equal(1, worker.Metrics.Count("rpg.reward_rule_lookups", "result=missing"));
         Assert.Equal(1, worker.Metrics.Count("rpg.reward_rule_lookups", "result=retired"));
         Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=no_rule"));
@@ -466,13 +466,13 @@ public class ChallengeSettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(b), Ct);
 
         Assert.Equal(20, await GemsAsync(worker, a.PlayerId));  // the warrior once, the cleric on the second battle
-        Assert.Equal(["cleric", "warrior"], await worker.StringsAsync("SELECT character_id FROM completion_marks ORDER BY 1"));
+        Assert.Equal(["cleric", "warrior"], await worker.Economy.StringsAsync("SELECT character_id FROM completion_marks ORDER BY 1"));
     }
 
     // ---- Resets (C18, C21, C24) ----
 
     /// <summary>A reset made at <paramref name="at"/>: settlement counts only the resets made by a battle's time (C21).</summary>
-    private static Task ResetAsync(WorkerHarness worker, string challenge, DateTimeOffset at, Guid? player = null) => worker.ExecuteAsync(
+    private static Task ResetAsync(WorkerHarness worker, string challenge, DateTimeOffset at, Guid? player = null) => worker.Economy.ExecuteAsync(
         """
         INSERT INTO reward_cycle_resets (challenge_id, player_id, generation, reset_by, reset_at)
         VALUES ($1, $2::uuid, (SELECT COALESCE(max(generation), 0) + 1 FROM reward_cycle_resets
@@ -496,8 +496,8 @@ public class ChallengeSettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(c), Ct);
 
         Assert.Equal(20, await GemsAsync(worker, a.PlayerId));
-        Assert.Equal(["once", "once.r1"], await worker.StringsAsync("SELECT cycle_key FROM completion_marks ORDER BY cycle_key"));  // the old mark stays
-        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal(["once", "once.r1"], await worker.Economy.StringsAsync("SELECT cycle_key FROM completion_marks ORDER BY cycle_key"));  // the old mark stays
+        Assert.Equal(2L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
     }
 
     [Fact]
@@ -514,8 +514,8 @@ public class ChallengeSettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(later), Ct);
 
         // Battle time (the user, 2026-11-09): the reset is not in the first fight's past, so it pays in the old cycle.
-        Assert.Equal(["2026-W45"], await worker.StringsAsync("SELECT cycle_key FROM completion_marks WHERE player_id = $1", played.PlayerId));
-        Assert.Equal(["2026-W45.r1"], await worker.StringsAsync("SELECT cycle_key FROM completion_marks WHERE player_id = $1", later.PlayerId));
+        Assert.Equal(["2026-W45"], await worker.Economy.StringsAsync("SELECT cycle_key FROM completion_marks WHERE player_id = $1", played.PlayerId));
+        Assert.Equal(["2026-W45.r1"], await worker.Economy.StringsAsync("SELECT cycle_key FROM completion_marks WHERE player_id = $1", later.PlayerId));
     }
 
     [Fact]
@@ -539,9 +539,9 @@ public class ChallengeSettlementTests(Stack stack)
 
         Assert.Equal(20, await GemsAsync(worker, alice1.PlayerId));  // paid again
         Assert.Equal(10, await GemsAsync(worker, bob1.PlayerId));    // keeps their mark
-        Assert.Equal(["once", "once.p1"], await worker.StringsAsync(
+        Assert.Equal(["once", "once.p1"], await worker.Economy.StringsAsync(
             "SELECT cycle_key FROM completion_marks WHERE player_id = $1 ORDER BY cycle_key", alice1.PlayerId));
-        Assert.Equal(["once"], await worker.StringsAsync("SELECT cycle_key FROM completion_marks WHERE player_id = $1", bob1.PlayerId));
+        Assert.Equal(["once"], await worker.Economy.StringsAsync("SELECT cycle_key FROM completion_marks WHERE player_id = $1", bob1.PlayerId));
     }
 
     [Fact]
@@ -562,7 +562,7 @@ public class ChallengeSettlementTests(Stack stack)
 
         Assert.Equal(30, await GemsAsync(worker, first.PlayerId));
         Assert.Equal(["2026-W45", "2026-W45.p1", "2026-W45.r1.p1"],
-            await worker.StringsAsync("SELECT cycle_key FROM completion_marks ORDER BY cycle_key"));
+            await worker.Economy.StringsAsync("SELECT cycle_key FROM completion_marks ORDER BY cycle_key"));
     }
 
     // ---- The clock offset (C22) ----
@@ -578,7 +578,7 @@ public class ChallengeSettlementTests(Stack stack)
 
         await worker.Processor.ProcessAsync(JobOf(battle), Ct);
 
-        Assert.Equal(["2026-W46"], await worker.StringsAsync("SELECT cycle_key FROM completion_marks"));  // a week later
+        Assert.Equal(["2026-W46"], await worker.Economy.StringsAsync("SELECT cycle_key FROM completion_marks"));  // a week later
         Assert.Equal(10, await GemsAsync(worker, battle.PlayerId));                                         // and the short event is over
         Assert.Equal(1, worker.Metrics.Count("rpg.reward_rule_lookups", "result=expired"));
     }
@@ -595,8 +595,8 @@ public class ChallengeSettlementTests(Stack stack)
 
         await worker.Processor.ProcessAsync(JobOf(battle), Ct);
 
-        Assert.Equal(["2026-W45"], await worker.StringsAsync("SELECT cycle_key FROM completion_marks"));
-        var options = worker.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Rpg.GameServerApi.Runs.Steps.SettlementOptions>>().Value;
+        Assert.Equal(["2026-W45"], await worker.Economy.StringsAsync("SELECT cycle_key FROM completion_marks"));
+        var options = worker.EconomyServices.GetRequiredService<Microsoft.Extensions.Options.IOptions<Rpg.EconomyApi.SettlementOptions>>().Value;
         Assert.Equal(TimeSpan.Zero, options.CycleClockOffset);
     }
 
@@ -641,7 +641,7 @@ public class ChallengeSettlementTests(Stack stack)
         var decision = await worker.Processor.ProcessAsync(JobOf(battle), Ct);
 
         Assert.Equal("verified", decision.Result);
-        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal(0L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
         Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=bad_id"));
     }
 
@@ -655,7 +655,7 @@ public class ChallengeSettlementTests(Stack stack)
 
         await worker.Processor.ProcessAsync(JobOf(battle), Ct);
 
-        Assert.Equal(["boss/boss.lich:once"], await worker.StringsAsync("SELECT challenge_id || ':' || cycle_key FROM completion_marks"));
+        Assert.Equal(["boss/boss.lich:once"], await worker.Economy.StringsAsync("SELECT challenge_id || ':' || cycle_key FROM completion_marks"));
         var grant = Assert.Single(await GrantsAsync(worker));
         Assert.Equal(("boss.lich", "boss/boss.lich", "once"), (grant.BossId, grant.ChallengeId, grant.CycleKey));
     }

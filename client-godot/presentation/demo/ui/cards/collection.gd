@@ -172,7 +172,8 @@ func refresh() -> void:
 	_rates = CollectionModel.rates_of(catalog_data)
 	collection = read["data"]
 	actions_enabled = true
-	_show(CollectionModel.entries(_faces, collection, seen.ids, _rates), _note)
+	# Spec economy-split E18: the active run's own pool locks its cards too (the collection may predate the run's start).
+	_show(CollectionModel.entries(_faces, collection, seen.ids, _rates, null, ctx.main.active_run_card_pool()), _note)
 	_finish()
 
 
