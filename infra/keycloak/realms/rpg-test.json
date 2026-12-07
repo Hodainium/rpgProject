@@ -119,6 +119,10 @@
       {
         "name": "analytics-reader",
         "description": "Reading the analytics aggregates and live tiles (spec game-analytics G13)"
+      },
+      {
+        "name": "runs-internal",
+        "description": "Service role: Runs' internal endpoints (the verifier's step input; spec economy-split E4, E11)"
       }
     ]
   },
@@ -217,6 +221,48 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "rpg-verifier",
+      "name": "Verifier workers (service to service, spec economy-split E4, E11)",
+      "publicClient": false,
+      "secret": "rpg-verifier-secret-not-for-production",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "redirectUris": [],
+      "webOrigins": [],
+      "defaultClientScopes": [
+        "basic",
+        "acr"
+      ],
+      "optionalClientScopes": [],
+      "protocolMappers": [
+        {
+          "name": "audience rpg-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "rpg-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "realm roles as roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "roles",
+            "multivalued": "true",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
     }
   ],
   "users": [
@@ -231,6 +277,14 @@
           "view-realm"
         ]
       }
+    },
+    {
+      "username": "service-account-rpg-verifier",
+      "enabled": true,
+      "serviceAccountClientId": "rpg-verifier",
+      "realmRoles": [
+        "runs-internal"
+      ]
     }
   ],
   "components": {

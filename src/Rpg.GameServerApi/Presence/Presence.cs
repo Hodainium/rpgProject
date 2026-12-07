@@ -116,7 +116,8 @@ public static class PresenceEndpoints
     public static void UsePresence(this WebApplication app) =>
         app.Use((context, next) =>
         {
-            if (context.User.PlayerIdOrNull() is { } playerId)
+            // A service account on /internal/** (spec economy-split E11) is no player online.
+            if (context.User.PlayerIdOrNull() is { } playerId && !context.Request.Path.StartsWithSegments("/internal"))
             {
                 context.RequestServices.GetRequiredService<PresenceTracker>().Touch(playerId);
             }

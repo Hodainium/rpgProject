@@ -173,10 +173,12 @@ start_worker() {
 	stop_one "$worker_name"
 	[[ -x $godot ]] || die "godot not found at $godot (set GODOT to its console exe)"
 	: > "$state/$worker_name.log"
-	# Same Postgres database, Redis and Kafka as the server; the real headless Godot on the real content (ContentRoot empty).
+	# The server's Kafka (and topic prefix); each step's input from the server (spec economy-split E4: the worker has no
+	# database and no Redis) with a client-credentials token of rpg-verifier from the test realm the Development API trusts;
+	# the real headless Godot on the real content (ContentRoot empty).
 	# A fixed static member id (spec kafka-jobs K7): a restarted worker takes its partitions back at once.
 	(
-		export "ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=${DEV_STACK_DB:-$POSTGRES_DB};Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD" 			"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false" 			"Kafka__BootstrapServers=127.0.0.1:19092" "Verifier__InstanceId=${WORKER_INSTANCE:-dev-$worker_name}" ${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} 			"Urls=$worker_url" "Verifier__GodotPath=$(win "$godot")" "Verifier__ProjectPath=$(win "$root/client-godot")" 			Verifier__ContentRoot= Verifier__Segment__Concurrency=2 Settlement__Enabled=true
+		export "Runs__BaseUrl=$api_url" "Runs__TokenEndpoint=http://127.0.0.1:8080/realms/rpg-test/protocol/openid-connect/token" 			Runs__ClientSecret=rpg-verifier-secret-not-for-production 			"Kafka__BootstrapServers=127.0.0.1:19092" "Verifier__InstanceId=${WORKER_INSTANCE:-dev-$worker_name}" ${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} 			"Urls=$worker_url" "Verifier__GodotPath=$(win "$godot")" "Verifier__ProjectPath=$(win "$root/client-godot")" 			Verifier__ContentRoot= Verifier__Segment__Concurrency=2
 		spawn "$worker_name" "$worker_dir" dotnet Rpg.VerifierWorker.dll
 	)
 	echo "$db" > "$state/$worker_name.db"

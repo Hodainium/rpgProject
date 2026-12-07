@@ -30,6 +30,18 @@ public sealed class AuthOptions
 
     public bool RequireHttpsMetadata { get; set; } = true;
 
+    /// <summary>The test realm's confidential client the test accounts sign in through (password grant, <c>Rpg.Client.Testing</c>).</summary>
+    public const string TestToolsClientId = "rpg-dev-tools";
+
+    /// <summary>The test realm, never trusted outside Development and Testing (A3).</summary>
+    public bool IsTestRealm => Issuer.EndsWith("/realms/rpg-test", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The clients whose tokens are players' (<see cref="ServiceTokenGuard"/>): the game's <see cref="ClientId"/>, and in the
+    /// test realm also <see cref="TestToolsClientId"/>. Every other client of the realm (a service's) is no player.
+    /// </summary>
+    public IReadOnlyList<string> PlayerClients => IsTestRealm ? [ClientId, TestToolsClientId] : [ClientId];
+
 
     public static readonly IReadOnlyList<string> Scopes = ["openid", "offline_access"];
 
@@ -57,7 +69,7 @@ public sealed class AuthOptions
             return "Auth:Authority must use https, with Auth:RequireHttpsMetadata on, outside Development.";
         }
 
-        return Issuer.EndsWith("/realms/rpg-test", StringComparison.Ordinal)
+        return IsTestRealm
             ? "Auth:Authority names the test realm rpg-test, which is never trusted outside Development (spec player-auth A3)."
             : null;
     }
@@ -84,6 +96,11 @@ public static class PlayerAuth
     public const string OpsAdminRole = "ops-admin";
     /// <summary>Spec game-analytics G13: reads the analytics aggregates and live tiles (ops-admin may too).</summary>
     public const string AnalyticsReaderRole = "analytics-reader";
+    /// <summary>
+    /// Spec economy-split E11: Runs' internal endpoints (<c>/internal/**</c>), held by the service accounts of other services
+    /// (the verifier's <c>rpg-verifier</c>), never by a player.
+    /// </summary>
+    public const string RunsInternalRole = "runs-internal";
 
     /// <summary>
     /// JWT bearer validation against the realm (spec player-auth A9), with the 401 reasons counted (5) through the
@@ -183,6 +200,9 @@ public static class PlayerAuth
     /// <summary>Spec game-analytics G13: the analytics-reader realm role, or ops-admin (which may read too).</summary>
     public static bool IsAnalyticsReader(this ClaimsPrincipal user) =>
         user.HasRealmRole(AnalyticsReaderRole) || user.HasRealmRole(OpsAdminRole);
+
+    /// <summary>Spec economy-split E11: the runs-internal realm role (a service account's).</summary>
+    public static bool IsRunsInternal(this ClaimsPrincipal user) => user.HasRealmRole(RunsInternalRole);
 
     private static bool HasRealmRole(this ClaimsPrincipal user, string role) =>
         user.FindAll(RoleClaim).Any(c => c.Value == role);

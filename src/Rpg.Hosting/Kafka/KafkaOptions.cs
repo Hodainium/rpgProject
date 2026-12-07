@@ -21,6 +21,9 @@ public sealed class KafkaOptions
     /// <summary>The partition count of each retry topic and the dead-letter topic.</summary>
     public int RetryPartitions { get; set; } = 8;
 
+    /// <summary>The partition count of <c>verify.verdicts</c> (spec economy-split 3.7): keyed by run id.</summary>
+    public int VerdictPartitions { get; set; } = 16;
+
     /// <summary>1 locally (one broker); a production setting would be 3 with min.insync.replicas=2.</summary>
     public short ReplicationFactor { get; set; } = 1;
 
@@ -81,7 +84,23 @@ public static class KafkaClients
         HeartbeatIntervalMs = Math.Max(1000, options.SessionTimeoutMs / 3),
         FetchMinBytes = 1,          // the broker answers as soon as one job exists (5.3: fair against RabbitMQ's push)
         FetchWaitMaxMs = 100,
+        // Spec economy-split E6: the workers produce in transactions; an aborted or open one is never read. librdkafka's
+        // default too, pinned here so no consumer of these topics can drift to read_uncommitted.
+        IsolationLevel = IsolationLevel.ReadCommitted,
     };
+
+    /// <summary>
+    /// Spec economy-split E6: a transactional producer (consume → produce with the input offset in the transaction).
+    /// <paramref name="transactionalId"/> is unprefixed: one per worker process, so a restart with the same id fences the old
+    /// one (zombie fencing) and aborts what it left open. Idempotent, <c>acks=all</c>, as <see cref="Producer"/>.
+    /// </summary>
+    public static ProducerConfig TransactionalProducer(KafkaOptions options, string transactionalId, string clientId)
+    {
+        var config = Producer(options, clientId);
+        config.TransactionalId = options.Group(transactionalId);
+        config.TransactionTimeoutMs = 60000;   // librdkafka's default, stated: an open transaction older than this is aborted
+        return config;
+    }
 
     public static AdminClientConfig Admin(KafkaOptions options) => new() { BootstrapServers = options.BootstrapServers };
 }

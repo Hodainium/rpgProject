@@ -31,7 +31,7 @@
         },
         {
           "expr": "rpg_verify_dlq_messages",
-          "legendFormat": "dlq"
+          "legendFormat": "dead-lettered steps"
         }
       ]
     },

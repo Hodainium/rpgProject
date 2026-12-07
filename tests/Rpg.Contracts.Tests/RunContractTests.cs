@@ -64,7 +64,7 @@ public class RunContractTests
             .Select(field => (int)field.GetRawConstantValue()!)
             .ToList();
 
-        Assert.Equal(25, codes.Count);   // spec card-collection 3.1 adds 1401–1410, spec pack-shop 3.1 adds 1411, spec account-session 1412–1413
+        Assert.Equal(27, codes.Count);   // spec card-collection 3.1 adds 1401–1410, spec pack-shop 3.1 adds 1411, spec account-session 1412–1413, spec economy-split E11 1304-1305
         Assert.Equal(codes.Count, codes.Distinct().Count());
         Assert.DoesNotContain(ReplayErrors.ReplayMismatchCode, codes);
     }

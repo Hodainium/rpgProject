@@ -63,16 +63,28 @@ public sealed class SegmentOptions
     public TimeSpan WatchdogMargin { get; set; } = TimeSpan.FromSeconds(30);
 }
 
-/// <summary>Configuration section <c>Settlement</c> (spec settlement-outbox 3.7). What a boss pays is a server-owned rule (spec economy-rewards), not configuration.</summary>
-public sealed class SettlementOptions
+/// <summary>
+/// Configuration section <c>Runs</c> (spec economy-split E4, E11): where the worker asks for a step's input, and the Keycloak
+/// client it asks as (client credentials; the token carries the <c>runs-internal</c> role). The worker has no database and
+/// no Redis.
+/// </summary>
+public sealed class RunsOptions
 {
-    public const string Section = "Settlement";
+    public const string Section = "Runs";
 
-    public bool Enabled { get; set; } = true;
+    /// <summary>Runs' base URL (the API), e.g. <c>http://127.0.0.1:5000</c>.</summary>
+    public string BaseUrl { get; set; } = "http://127.0.0.1:5000";
 
-    /// <summary>
-    /// Added to a battle's <c>submitted_at</c> for the cycle key and <c>ends_at</c> (spec economy-challenges 1.2), so a test can
-    /// land in next week or after an event's end. Honoured in Development only; anywhere else it is ignored with a warning.
-    /// </summary>
-    public TimeSpan CycleClockOffset { get; set; } = TimeSpan.Zero;
+    /// <summary>How long one input request may take before it counts as Runs being unreachable (F17: the next retry tier).</summary>
+    public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>The realm's token endpoint (<c>…/realms/{realm}/protocol/openid-connect/token</c>). Empty = no token is sent
+    /// (tests with a stand-in Runs; Runs itself refuses an anonymous request).</summary>
+    public string TokenEndpoint { get; set; } = "";
+
+    public string ClientId { get; set; } = "rpg-verifier";
+
+    /// <summary>The confidential client's secret (user-secrets, an environment variable or <c>infra/.env</c>; never committed
+    /// for the player realm).</summary>
+    public string ClientSecret { get; set; } = "";
 }

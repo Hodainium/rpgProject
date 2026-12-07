@@ -13,16 +13,16 @@ builder.Services.AddOpenTelemetry()
     .WithMetrics(metrics => metrics
         .AddAspNetCoreInstrumentation()
         .AddMeter("System.Runtime")
+        .AddHttpClientInstrumentation()
         .AddMeter(WorkerMetrics.MeterName)
-        .AddMeter(Rpg.Hosting.Facts.FactMetrics.MeterName)   // spec game-analytics 5.1: the aggregator writes facts here too
         .AddPrometheusExporter())
     .WithTracing(tracing =>
     {
         tracing
             .AddAspNetCoreInstrumentation(o => o.Filter = ctx =>
                 !ctx.Request.Path.StartsWithSegments("/health") && !ctx.Request.Path.StartsWithSegments("/metrics"))
-            .AddSource(WorkerTrace.Source.Name)
-            .AddSource("Npgsql");
+            .AddHttpClientInstrumentation()   // the input request continues the job's trace (spec economy-split 5)
+            .AddSource(WorkerTrace.Source.Name);
         if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
         {
             tracing.AddOtlpExporter();
@@ -36,7 +36,8 @@ app.Services.GetRequiredService<WorkerMetrics>();
 
 app.MapPrometheusScrapingEndpoint().DisableHttpMetrics();
 app.MapGet("/health/live", () => Results.Ok(new { status = "Healthy" }));
-// Ready = the ruleset version is known, the schema is there and the consumers are attached (spec battle-verify 5).
+// Ready = the ruleset version is known and the consumers are attached (spec battle-verify 5). Runs being down does not make the
+// worker unready: its jobs wait on the retry tiers (spec economy-split F17).
 app.MapGet("/health/ready", (WorkerState state) => state.Ready
     ? Results.Ok(new { status = "Healthy", ruleset = state.RulesetVersion })
     : Results.Json(new { status = "Unhealthy" }, statusCode: StatusCodes.Status503ServiceUnavailable));

@@ -50,7 +50,7 @@ public class StepProcessorTests(Stack stack)
 
         var decision = await worker.Steps.ProcessAsync(StepJobOf(run, 0), Ct);
 
-        Assert.Equal(new JobDecision(JobAction.Ack, "verified"), decision);
+        Assert.Equal((JobAction.Ack, "verified"), (decision.Action, decision.Result));
         Assert.Equal(FakeStepRunner.GenesisHash, await worker.ScalarAsync<string>("SELECT genesis_hash FROM runs WHERE run_id = $1", run.RunId));
         Assert.Equal(1L, await worker.ScalarAsync<long>(
             "SELECT count(*) FROM runs WHERE run_id = $1 AND genesis_snapshot @> '{\"genesis\": true}'", run.RunId));
@@ -576,9 +576,12 @@ public class StepProcessorTests(Stack stack)
         worker.StepRunner.Handler = (_, _) => Task.FromResult(FakeStepRunner.Error());
 
         var decisions = new List<JobDecision>();
+        var attempt = 0;   // spec economy-split: the attempt travels on the job's x-attempt header, as a redelivery carries it
         for (var i = 0; i < 5; i++)
         {
-            decisions.Add(await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct));
+            var decision = await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct, attempt);
+            decisions.Add(decision);
+            attempt = decision.Attempt;
         }
 
         Assert.Equal([5, 30, 120, 120], decisions.Take(4).Select(d => (int)d.Tier!.Delay.TotalSeconds));   // F8
@@ -625,7 +628,7 @@ public class StepProcessorTests(Stack stack)
 
         var decision = await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);   // F7
 
-        Assert.Equal(new JobDecision(JobAction.Ack, "malformed"), decision);
+        Assert.Equal((JobAction.Ack, "malformed"), (decision.Action, decision.Result));
         Assert.Equal(2, worker.StepRunner.Calls);
         Assert.Equal(1, await worker.ScalarAsync<int>("SELECT epoch FROM runs WHERE run_id = $1", run.RunId));   // rolled back like any rejection
         Assert.Equal(1, worker.Metrics.Count("rpg.step_jobs", "result=malformed"));
@@ -636,9 +639,9 @@ public class StepProcessorTests(Stack stack)
     {
         await using var worker = await CreateAsync(stack);
         var run = await worker.SeedRunAsync();
-        await worker.ExecuteAsync("UPDATE runs SET ruleset_version = 'another-build' WHERE run_id = $1", run.RunId);
 
-        var decision = await worker.Steps.ProcessAsync(StepJobOf(run, 0), Ct);   // F9
+        // F9: the job carries the run's ruleset version (Runs writes it from the run); the worker never reads the run row.
+        var decision = await worker.Steps.ProcessAsync(StepJobOf(run, 0) with { RulesetVersion = "another-build" }, Ct);
 
         Assert.Equal((JobAction.DeadLetter, "ruleset"), (decision.Action, decision.Reason));
         Assert.Equal(0, worker.StepRunner.Calls);
@@ -660,15 +663,17 @@ public class StepProcessorTests(Stack stack)
         Assert.Equal(1, worker.Metrics.Count("rpg.step_jobs", "result=superseded"));
     }
 
+    /// <summary>Spec economy-split 2.1: Runs answers 404 for a step it does not have, and the job is dropped (no Godot run).</summary>
     [Fact]
-    public async Task APoisonJob_ForAnUnknownStep_GoesToTheDeadLetterQueue()
+    public async Task AJobForAnUnknownStep_IsDropped()
     {
         await using var worker = await CreateAsync(stack);
 
         var decision = await worker.Steps.ProcessAsync(new VerifyStepJob(Guid.NewGuid(), 0, 7, FakeGodotProcess.Version, DateTimeOffset.UtcNow), Ct);
 
-        Assert.Equal(JobAction.DeadLetter, decision.Action);
-        Assert.StartsWith("poison", decision.Reason);
+        Assert.Equal((JobAction.Ack, "not_found"), (decision.Action, decision.Result));
+        Assert.Null(decision.Publish);
+        Assert.Equal(0, worker.StepRunner.Calls);
     }
 
     /// <summary>Spec kafka-jobs 5.1: a job the sweeper or a redrive wrote again is timed from that write, not the step's creation.</summary>
@@ -940,12 +945,12 @@ public class StepProcessorTests(Stack stack)
     // ---- helpers ----------------------------------------------------------------------------------------------------
 
     /// <summary>What the API does inside the upload transaction that stores seq 1: the aggregator alone.</summary>
-    private static async Task<Rpg.Economy.AggregateResult> AggregateAsync(WorkerHarness worker, SeededRun run)
+    private static async Task<Rpg.GameServerApi.Runs.AggregateResult> AggregateAsync(WorkerHarness worker, SeededRun run)
     {
         await using var connection = await worker.Data.OpenConnectionAsync(Ct);
         await using var transaction = await connection.BeginTransactionAsync(Ct);
-        var result = await Rpg.Economy.RunAggregator.RunAsync(connection, transaction, run.RunId,
-            new Rpg.Economy.RunVerifyOptions(), DateTimeOffset.UtcNow, Ct);
+        var result = await Rpg.GameServerApi.Runs.RunAggregator.RunAsync(connection, transaction, run.RunId,
+            new Rpg.GameServerApi.Runs.RunVerifyOptions(), DateTimeOffset.UtcNow, Ct);
         await transaction.CommitAsync(Ct);
         return result;
     }

@@ -47,7 +47,7 @@ public class RunFactTests(Stack stack)
     {
         await using var connection = await worker.Data.OpenConnectionAsync(Ct);
         await using var transaction = await connection.BeginTransactionAsync(Ct);
-        await Rpg.Economy.RunAggregator.RunAsync(connection, transaction, run.RunId, new Rpg.Economy.RunVerifyOptions(),
+        await Rpg.GameServerApi.Runs.RunAggregator.RunAsync(connection, transaction, run.RunId, new Rpg.GameServerApi.Runs.RunVerifyOptions(),
             DateTimeOffset.UtcNow, Ct);
         await transaction.CommitAsync(Ct);
     }

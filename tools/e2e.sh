@@ -172,14 +172,14 @@ run_scenario() {  # <name> <index 1-15>
 	local control="$dir/control" result="$dir/result" pid_file="$dir/server.pid" loop_pid="" code=0
 	local wport=$((5200 + $2)) worker_pid_file="$dir/worker.pid" prefix="e2e_${stamp}_$1." want_worker=0 stub_worker=0
 	local -a worker_extra=()
-	local manual_worker=0
+	local manual_worker=0 kill_first=0 killed_first=0
 	local content_root="res://tests/fixtures/" cards=0
 	local analytics=0 aport=$((5300 + $2)) analytics_pid_file="$dir/analytics.pid"
 	mkdir -p "$control"
 	local -a env=(ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=http://127.0.0.1:$port"
 		"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$db;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"
 		"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false,defaultDatabase=$index"
-		Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2
+		Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2 Kafka__VerdictPartitions=4
 		"Seeds__Secret=$seed_secret" "Auth__Authority=$authority" Auth__RequireHttpsMetadata=false Ruleset__AcceptAny=false
 		"Ruleset__Accepted__0=$ruleset"
 		"Cards__Enabled=${CARDS_ENABLED:-false}")   # spec card-collection: existing scenarios run on fixture content with no catalog
@@ -197,6 +197,7 @@ run_scenario() {  # <name> <index 1-15>
 		[[ $line == "#! env "* ]] && env+=("${line#\#! env }")
 		[[ $line == "#! worker" ]] && want_worker=1
 		[[ $line != "#"* && $line == *"e2e worker-start"* ]] && manual_worker=1   # a script line, not a comment that mentions it
+		[[ $line != "#"* && $line == *"e2e worker-stop"* ]] && kill_first=1
 		[[ $line == "#! worker-stub" ]] && { want_worker=1; stub_worker=1; }
 		[[ $line == "#! worker-env "* ]] && worker_extra+=("${line#\#! worker-env }")
 		[[ $line == "#! content real" ]] && content_root=""
@@ -227,17 +228,17 @@ run_scenario() {  # <name> <index 1-15>
 	# Spec run-verify 2.6: the stairs wait for the floor just played to be verified, so a run past floor 0 needs the verifier.
 	# Every scenario starts the worker with the server, unless its script controls the worker itself (`e2e worker-start`).
 	(( manual_worker )) || want_worker=1
-	# The verifier worker (spec battle-verify): the same databases and broker, the fixtures content like the game, the
-	# ruleset version the server accepts, and the real headless Godot for every job.
-	local -a worker_env=("ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$db;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"
-		"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false,defaultDatabase=$index"
-		Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2
+	# The verifier worker (spec battle-verify; stateless since spec economy-split E4: no database, no Redis): the scenario's
+	# broker, its server for each step's input (a client-credentials token of rpg-verifier from the test realm), the fixtures
+	# content like the game, the ruleset version the server accepts, and the real headless Godot for every job.
+	local -a worker_env=(Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2 Kafka__VerdictPartitions=4
+		"Runs__BaseUrl=http://127.0.0.1:$port" "Runs__TokenEndpoint=$authority/protocol/openid-connect/token"
+		Runs__ClientSecret=rpg-verifier-secret-not-for-production
 		"Verifier__InstanceId=e2e-$name" "Urls=http://127.0.0.1:$wport" "Verifier__GodotPath=$(win "$godot")" "Verifier__ProjectPath=$(win "$root/client-godot")"
-		"Verifier__ContentRoot=$content_root" "Verifier__RulesetVersion=$ruleset" Verifier__Segment__Concurrency=2
-		Settlement__Enabled=true)
+		"Verifier__ContentRoot=$content_root" "Verifier__RulesetVersion=$ruleset" Verifier__Segment__Concurrency=2)
 	# Spec economy-challenges: "#! worker-stub" runs the worker over the test stub of Godot (tests/Rpg.VerifierWorker.Tests/stubs),
 	# which reports the facts in STUB_FACTS (set with "#! worker-env"): completions no content emits yet. "#! worker-env K=V"
-	# adds any variable to the worker's environment (e.g. Settlement__CycleClockOffset, ASPNETCORE_ENVIRONMENT).
+	# adds any variable to the worker's environment (settlement settings are the server's: "#! env Settlement__...").
 	if (( stub_worker )); then
 		worker_env+=("Verifier__GodotPath=$(win "$root/tests/Rpg.VerifierWorker.Tests/stubs/godot-stub.cmd")" STUB_MODE=verified-facts "STUB_REAL_GODOT=$(win "$godot")")
 	fi
@@ -253,6 +254,21 @@ run_scenario() {  # <name> <index 1-15>
 		return 1
 	}
 	stop_worker() { [[ -s $worker_pid_file ]] && kill_tree "$(cat "$worker_pid_file")"; : > "$worker_pid_file"; }
+	busy_slots() { curl -s -m 2 "http://127.0.0.1:$wport/metrics" 2> /dev/null | tr -d '\r' | awk '$1 ~ /^rpg_verifier_busy_slots/ {n += $2} END {print int(n)}'; }
+	# A scenario with `e2e worker-stop` (acceptance scenario 2) needs a job in flight at the kill. The stateless worker can
+	# verify a small floor's waiting steps before a later control step would see one, so its first `worker-start` starts the
+	# worker and kills it as soon as a slot is busy (polled from the launch on); `worker-stop` then reports that kill.
+	start_worker_kill_first() {
+		(cd "$worker_dir" && exec env "${worker_env[@]}" dotnet Rpg.VerifierWorker.dll >> "$dir/worker.log" 2>&1) &
+		echo $! > "$worker_pid_file"
+		local until=$((SECONDS + 120)) busy
+		while (( SECONDS < until )); do
+			busy=$(busy_slots)
+			if (( ${busy:-0} >= 1 )); then stop_worker; killed_first=1; return 0; fi
+			sleep 0.1
+		done
+		return 1
+	}
 
 	# The seeder is a background service that is not part of /health/ready: wait until the rules exist, so a scenario's first
 	# `server reward` is always version 2 (and never races the seeder).
@@ -299,18 +315,13 @@ run_scenario() {  # <name> <index 1-15>
 					server-stop) stop_server ;;
 					server-start) start_server || answer="server not ready" ;;
 					redis-flush) redis -n "$index" FLUSHDB > /dev/null || answer="flush failed" ;;
-					worker-start) start_worker || answer="worker not ready" ;;
+					worker-start)
+						if (( kill_first && ! killed_first )); then start_worker_kill_first || answer="no job came to the worker to interrupt"
+						else start_worker || answer="worker not ready"; fi ;;
 					analytics-stop) stop_analytics ;;   # spec game-analytics F6: runs go on, their facts wait on the topics
 					analytics-start) start_analytics || answer="analytics not live" ;;
-					worker-stop)  # a kill, but only once a job is running in a slot (uncommitted), so the scenario proves a redelivery
-						local tries=0 busy=0
-						while (( tries < 120 )); do
-							busy=$(curl -s -m 2 "http://127.0.0.1:$wport/metrics" 2> /dev/null | tr -d '
-' | awk '$1 ~ /^rpg_verifier_busy_slots/ {n += $2} END {print int(n)}')
-							(( ${busy:-0} >= 1 )) && break
-							tries=$((tries + 1)); sleep 0.25
-						done
-						if (( ${busy:-0} >= 1 )); then stop_worker; else answer="no job was in flight to interrupt"; fi ;;
+					worker-stop)  # the kill came at the first busy slot, in worker-start (start_worker_kill_first)
+						(( killed_first )) || answer="no job was in flight to interrupt" ;;
 					kafka-stop)  # the container itself: compose stop would also stop its dependents (the workers profile's verifier)
 						date +%s > "$dir/kafka-stopped"; docker stop "$("${compose[@]}" ps -q redpanda)" > /dev/null 2>&1 || answer="redpanda did not stop" ;;
 					kafka-start)  # up again, then wait until this scenario's outbox (its step jobs) has drained into it
@@ -396,8 +407,15 @@ run_scenario() {  # <name> <index 1-15>
 			if [[ -f $scenarios_dir/$name.sql ]]; then
 				while IFS= read -r line || [[ -n $line ]]; do
 					line=${line%$'\r'}; [[ -z $line ]] && continue
-					local value
-					value=$(psql -d "$db" -c "$line" 2>&1 | tr -d '\r')
+					# Verification is asynchronous (since spec economy-split: the worker, Kafka, then Runs' verdict consumer), and a
+					# script's `wait verdict all` waits for the battles, not every step: a line is retried until it returns t or
+					# 30 s pass, like the .analytics-sql lines. A line that stays false still fails.
+					local value sql_until=$((SECONDS + 30))
+					while true; do
+						value=$(psql -d "$db" -c "$line" 2>&1 | tr -d '\r')
+						[[ $value == t ]] || (( SECONDS >= sql_until )) && break
+						sleep 1
+					done
 					echo "$value | $line" >> "$dir/sql.txt"
 					[[ $value == t ]] || failures+=("sql: $line → $value")
 				done < "$scenarios_dir/$name.sql"
@@ -468,7 +486,7 @@ run_scenario() {  # <name> <index 1-15>
 		# A killed static member stays in its group until the session timeout (10 s): retry the delete past it.
 		local gone=0 group_tries
 		for group_tries in $(seq 1 30); do
-			local out; out=$(rpk group delete "${prefix}rpg-verifier" "${prefix}rpg-verifier-retry" 2>&1) \
+			local out; out=$(rpk group delete "${prefix}rpg-verifier" "${prefix}rpg-verifier-retry" "${prefix}rpg-runs-verdicts" 2>&1) \
 				&& ! grep -qiE "NON_EMPTY|not empty|error" <<< "$out" && { gone=1; break; }
 			sleep 1
 		done

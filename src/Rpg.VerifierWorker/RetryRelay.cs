@@ -11,9 +11,9 @@ namespace Rpg.VerifierWorker;
 /// graceful stop hands over at once). Kafka has no delayed delivery: each topic holds one delay, so due times are ordered
 /// within a partition and only the head is ever waited on. A head not yet due (<c>x-not-before</c>) pauses its partition
 /// until then (the other partitions, of any tier, keep moving); a due one is produced unchanged to <c>verify.steps</c>
-/// (same key, so the same partition as the first attempt), the delivery report awaited, then its offset committed. It never
-/// runs Godot. A failed produce or commit seeks back and reads the message again after 1 s (a duplicate on
-/// <c>verify.steps</c> is harmless: F13).
+/// (same key, so the same partition as the first attempt) and its offset committed <b>in one Kafka transaction</b> (spec
+/// economy-split E6: the worker's one transactional producer, so the move happens once or not at all). It never runs Godot.
+/// A failed transaction seeks back and reads the message again after 1 s.
 /// </summary>
 public sealed class RetryRelay(WorkerKafka kafka, WorkerMetrics metrics, ILogger<RetryRelay> logger) : BackgroundService
 {
@@ -85,16 +85,14 @@ public sealed class RetryRelay(WorkerKafka kafka, WorkerMetrics metrics, ILogger
                     continue;
                 }
 
-                try
+                var outcome = kafka.Commit(
+                    [new OutgoingMessage(VerifyTopics.Steps, WorkerKafka.Message(result.Message.Key, result.Message.Value, result.Message.Headers))],
+                    [new TopicPartitionOffset(tp, result.Offset + 1)], consumer.ConsumerGroupMetadata);
+                if (outcome != TransactionOutcome.Committed)
                 {
-                    kafka.Producer.ProduceAsync(kafka.Topic(VerifyTopics.Steps),
-                            WorkerKafka.Message(result.Message.Key, result.Message.Value, result.Message.Headers))
-                        .GetAwaiter().GetResult();
-                }
-                catch (Exception ex) when (ex is KafkaException)
-                {
-                    logger.LogWarning("Retry {Partition}@{Offset} not moved back ({Message}); trying again", tp.Partition.Value,
-                        result.Offset.Value, ex.Message);
+                    metrics.CommitFailure();
+                    logger.LogWarning("Retry {Partition}@{Offset} not moved back ({Outcome}); trying again", tp.Partition.Value,
+                        result.Offset.Value, outcome);
                     Hold(consumer, tp, result.Offset, DateTimeOffset.UtcNow + RereadPause);
                     continue;
                 }
@@ -102,18 +100,6 @@ public sealed class RetryRelay(WorkerKafka kafka, WorkerMetrics metrics, ILogger
                 if (tierOf.TryGetValue(tp.Topic, out var tier))
                 {
                     metrics.RetryHold(tier, DateTimeOffset.UtcNow - result.Message.Timestamp.UtcDateTime);
-                }
-
-                try
-                {
-                    consumer.Commit([new TopicPartitionOffset(tp, result.Offset + 1)]);
-                }
-                catch (KafkaException ex)
-                {
-                    // F13: produced but not committed; read again, produced again, found decided or counted once more.
-                    metrics.CommitFailure();
-                    logger.LogWarning("Retry offset commit failed ({Message}); the message will be read again", ex.Message);
-                    Hold(consumer, tp, result.Offset, DateTimeOffset.UtcNow + RereadPause);
                 }
             }
 

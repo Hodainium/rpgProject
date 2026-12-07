@@ -104,6 +104,7 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
                 ["Kafka:RetryPartitions"] = "2",
                 ["Kafka:FactPartitions"] = "2",   // spec game-analytics G3 (12 in a deployment): keeps the test broker small
                 ["Kafka:FactDeadLetterPartitions"] = "1",
+                ["Kafka:VerdictPartitions"] = "2",   // spec economy-split E5 (16 in a deployment)
                 ["Verify:StaleStepSweeperEnabled"] = "false",   // StaleStepTests drive the sweeper themselves
                 ["Seeds:Secret"] = TestSeedSecret,
                 ["Ruleset:AcceptAny"] = "false",

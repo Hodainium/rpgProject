@@ -108,12 +108,54 @@ public class StaleStepTests(StackFixture stack)
         Assert.Equal(0L, await UnpublishedAsync(factory));
     }
 
+    /// <summary>
+    /// Spec economy-split E6: the workers write the job topics in transactions, and a commit marker takes the offset after the
+    /// job, so the group's committed offset stays one behind the end. Nothing readable is left: the partition is quiet, and a
+    /// step whose job is gone is still written again.
+    /// </summary>
+    [Fact]
+    public async Task APartitionEndingInACommitMarker_IsQuiet()
+    {
+        var (factory, runId, sweeper) = await LostJobAsync(stack);
+        await using var _ = factory;
+        using var probe = KafkaProbe.For(factory);
+        using var producer = new ProducerBuilder<string, byte[]>(
+            Rpg.Hosting.Kafka.KafkaClients.TransactionalProducer(probe.Options(), "sweeper-test", "sweeper-test")).Build();
+        producer.InitTransactions(TimeSpan.FromSeconds(15));
+        producer.BeginTransaction();
+        var finished = await producer.ProduceAsync(probe.Topic(VerifyTopics.RetryTiers[0].Topic),
+            new Message<string, byte[]> { Key = VerifyTopics.Key(runId, 0), Value = JobBody(runId) }, Ct);
+        producer.CommitTransaction(TimeSpan.FromSeconds(15));
+        Commit(factory, VerifyTopics.RetryGroup, finished);   // the relay moved it: committed up to the marker
+
+        Assert.Equal(0, await sweeper.SweepOnceAsync(Ct));
+        Assert.Equal(1, await sweeper.SweepOnceAsync(Ct));
+    }
+
+    /// <summary>Spec economy-split E5: the step's result waits on verify.verdicts for Runs: its job is not lost.</summary>
+    [Fact]
+    public async Task AResultWaitingForRuns_IsLeftAlone()
+    {
+        var (factory, runId, sweeper) = await LostJobAsync(stack);
+        await using var _ = factory;
+        using var probe = KafkaProbe.For(factory);
+        await probe.ProduceAsync(VerifyTopics.Verdicts, runId.ToString("D"), [1]);   // Runs' consumer has not read it
+
+        Assert.Equal(0, await sweeper.SweepOnceAsync(Ct));
+        Assert.Equal(0, await sweeper.SweepOnceAsync(Ct));
+        Assert.Equal(0L, await UnpublishedAsync(factory));
+    }
+
     [Theory]
     [InlineData("UPDATE outbox SET published_at = NULL", "an unpublished outbox row")]
     [InlineData("UPDATE run_steps SET dead_lettered_at = now(), dead_letter_reason = 'attempts'", "a dead-lettered step")]
     [InlineData("UPDATE runs SET epoch = 1", "a step of a voided epoch")]
     [InlineData("UPDATE runs SET status = 'Abandoned'", "a step of an ended run")]
     [InlineData("UPDATE run_steps SET created_at = now()", "a young step")]
+    [InlineData("""
+                INSERT INTO parked_verdicts (event_id, topic, partition, "offset", type, key, value, headers, reason, attempts)
+                SELECT gen_random_uuid(), 'verify.verdicts', 0, 0, 'Verdict', run_id::text, '\x00', '[]', 'test', 3 FROM runs
+                """, "a run with a parked result")]
     public async Task IsLeftAlone(string change, string what)
     {
         var (factory, _, sweeper) = await LostJobAsync(stack);

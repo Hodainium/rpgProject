@@ -65,6 +65,75 @@ public class RunVerifyContractTests
 
         Assert.Equal($$"""{"runId":"{{RunId}}","epoch":2,"stepNo":7,"rulesetVersion":"{{Ruleset}}","createdAt":"2026-11-08T12:00:00+00:00"}""", json);
         Assert.Equal(job, Read<VerifyStepJob>(json));
+        // Spec economy-split 2.1: a redriven job carries its requeue generation (left out at 0, so the line above is unchanged).
+        var redriven = job with { RequeueGen = 3 };
+        Assert.EndsWith(""","requeueGen":3}""", Json(redriven));
+        Assert.Equal(redriven, Read<VerifyStepJob>(Json(redriven)));
+    }
+
+    /// <summary>Spec economy-split E5: what a worker publishes on verify.verdicts (a dead letter carries no verdict).</summary>
+    [Fact]
+    public void VerifyStepResult_Json_IsPinned()
+    {
+        var dead = new VerifyStepResult(Guid.Parse(RunId), 2, 7, 5, StepResultKind.DeadLettered, null, "attempts", "worker-1", At);
+
+        var json = Json(dead);
+
+        Assert.Equal($$"""{"runId":"{{RunId}}","epoch":2,"stepNo":7,"attempt":5,"kind":"DeadLettered","verdict":null,"deadLetterReason":"attempts","workerId":"worker-1","at":"2026-11-08T12:00:00+00:00"}""", json);
+        Assert.Equal(dead, Read<VerifyStepResult>(json));
+        var verdict = new StepVerdict(ReplayVerdict.Verified, null, null, null, "", "h", null, [], null, Ruleset, "4.7.2", At);
+        var verified = Read<VerifyStepResult>(Json(dead with { Kind = StepResultKind.Verdict, Verdict = verdict, DeadLetterReason = null }));
+        Assert.Equal((StepResultKind.Verdict, "h"), (verified.Kind, verified.Verdict!.EndHash));
+        Assert.Equal(2, Read<VerifyStepResult>(Json(dead with { RequeueGen = 2 })).RequeueGen);
+    }
+
+    /// <summary>
+    /// Review (user 2026-12-06): a verdict Kafka refuses (larger than the producer's <c>message.max.bytes</c>, 1,000,000 by
+    /// default; the broker's batch limit is 1 MiB) is dead-lettered as <c>verdict_too_large</c>, so a legitimate one must stay
+    /// far below it. The fixture is the largest measured on 2026-12-06 over 14,838 stored verdicts (the dev and load-test
+    /// databases): the segment step with the largest verified snapshot (29.7 KB), as its verdict with that snapshot as
+    /// <c>endSnapshot</c>, which the worker's result carries. Re-measure when content grows (spec economy-split, build record).
+    /// </summary>
+    [Fact]
+    public void TheLargestMeasuredResult_IsFarUnderTheMessageLimit()
+    {
+        const int producerMessageMaxBytes = 1_000_000;
+        var verdict = Read<StepVerdict>(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "golden", "step_verdict_largest_measured.json")));
+        var result = new VerifyStepResult(Guid.Parse(RunId), 0, 218, 1, StepResultKind.Verdict, verdict, null, "worker-1", At);
+
+        var bytes = Rpg.Verification.VerifyKafka.ResultBody(result).Length;
+
+        Assert.NotNull(verdict.EndSnapshot);
+        Assert.InRange(bytes, 30_000, producerMessageMaxBytes / 8);   // the real size, and at least 8x headroom
+    }
+
+    /// <summary>
+    /// Spec economy-split 3.2: a result's message-id is the UUIDv5 of <c>runId:epoch:stepNo:kind:gen</c>: two copies of one
+    /// result share it (whatever their attempt or time), a redriven job's result gets a new one.
+    /// </summary>
+    [Fact]
+    public void ResultId_NamesTheStepKindAndGeneration()
+    {
+        var dead = new VerifyStepResult(Guid.Parse(RunId), 2, 7, 5, StepResultKind.DeadLettered, null, "attempts", "worker-1", At);
+
+        Assert.Equal(Rpg.Hosting.Facts.DeterministicIds.Of($"{RunId}:2:7:DeadLettered:0"), Rpg.Verification.VerifyKafka.ResultId(dead));
+        Assert.Equal(Rpg.Verification.VerifyKafka.ResultId(dead),
+            Rpg.Verification.VerifyKafka.ResultId(dead with { Attempt = 1, WorkerId = "worker-2", At = At.AddMinutes(1) }));
+        Assert.NotEqual(Rpg.Verification.VerifyKafka.ResultId(dead), Rpg.Verification.VerifyKafka.ResultId(dead with { RequeueGen = 1 }));
+        // The shared host's delay histogram reads occurred-at: the result's time in unix ms.
+        Assert.Equal(At.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture),
+            Rpg.Verification.VerifyKafka.Header(Rpg.Verification.VerifyKafka.ResultHeaders(dead, null), Rpg.Contracts.Facts.FactTopics.OccurredAtHeader));
+    }
+
+    /// <summary>Spec economy-split 2.1: the 409 body of the input endpoint.</summary>
+    [Fact]
+    public void StepInputConflict_Json_IsPinned()
+    {
+        Assert.Equal("""{"status":"Voided","reason":"superseded"}""",
+            Json(new Rpg.Contracts.Internal.StepInputConflict("Voided", Rpg.Contracts.Internal.StepInputReasons.Superseded)));
+        Assert.Equal(["duplicate", "superseded", "run_gone", "genesis_missing"],
+            new[] { Rpg.Contracts.Internal.StepInputReasons.Duplicate, Rpg.Contracts.Internal.StepInputReasons.Superseded,
+                Rpg.Contracts.Internal.StepInputReasons.RunGone, Rpg.Contracts.Internal.StepInputReasons.GenesisMissing });
     }
 
     [Fact]

@@ -55,6 +55,61 @@ public sealed class KafkaConnection(IOptions<KafkaOptions> options, ILogger<Kafk
     public IAdminClient Admin => _admin.Value;
 
     /// <summary>
+    /// The partitions among <paramref name="ranges"/> where a <c>read_committed</c> reader starting at <c>From</c> finds no record
+    /// before <c>End</c>: what lies between is only transaction markers or aborted records (spec economy-split E6: each
+    /// transaction's commit marker takes an offset, so a finished partition's end is one past the group's committed offset).
+    /// A partition not settled within <paramref name="timeout"/> counts as not drained. Blocking; never joins a group.
+    /// </summary>
+    public HashSet<TopicPartition> Drained(IReadOnlyCollection<(TopicPartition Partition, long From, long End)> ranges, TimeSpan timeout)
+    {
+        var drained = new HashSet<TopicPartition>();
+        if (ranges.Count == 0)
+        {
+            return drained;
+        }
+
+        if (Volatile.Read(ref _stopped) == 1)
+        {
+            throw new ObjectDisposedException(nameof(KafkaConnection));
+        }
+
+        using var reader = new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig
+            {
+                BootstrapServers = options.Value.BootstrapServers, GroupId = "rpg-game-server-api-peek", EnableAutoCommit = false,
+                IsolationLevel = IsolationLevel.ReadCommitted, EnablePartitionEof = true, ClientId = "rpg-game-server-api-peek",
+            })
+            .SetLogHandler((_, message) => logger.LogDebug("librdkafka {Facility}: {Message}", message.Facility, message.Message))
+            .SetErrorHandler((_, error) => logger.LogDebug("Kafka peek reader: {Reason}", error.Reason))
+            .Build();
+        var open = ranges.ToDictionary(r => r.Partition, r => r.End);
+        reader.Assign(ranges.Select(r => new TopicPartitionOffset(r.Partition, r.From)));
+        var deadline = DateTime.UtcNow + timeout;
+        while (open.Count > 0 && DateTime.UtcNow < deadline)
+        {
+            var result = reader.Consume(TimeSpan.FromMilliseconds(100));
+            if (result is null || !open.TryGetValue(result.TopicPartition, out var end))
+            {
+                continue;
+            }
+
+            if (result.IsPartitionEOF && result.Offset.Value >= end)
+            {
+                drained.Add(result.TopicPartition);
+            }
+
+            if (result.IsPartitionEOF && result.Offset.Value < end)
+            {
+                continue;   // the end moved on while we read: wait for the record or the new end
+            }
+
+            open.Remove(result.TopicPartition);   // a record (not drained), or the end reached (drained)
+        }
+
+        reader.Unassign();
+        return drained;
+    }
+
+    /// <summary>
     /// The committed offset of each partition for <paramref name="group"/> (prefixed), blocking up to
     /// <paramref name="timeout"/>. A consumer is not thread-safe: one call at a time per group.
     /// </summary>

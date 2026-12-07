@@ -1,10 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <!-- Spec battle-verify 3.7: consumes verify jobs from Kafka (spec kafka-jobs) and runs headless Godot per job. No game logic here:
-       Godot is the only combat implementation. Web SDK only for /metrics and the health endpoints. -->
+       Godot is the only combat implementation. Web SDK only for /metrics and the health endpoints. Stateless since spec
+       economy-split E4: no Postgres, no Redis; it asks Runs for each step's input and publishes the result on Kafka. -->
   <ItemGroup>
     <InternalsVisibleTo Include="Rpg.VerifierWorker.Tests" />
     <ProjectReference Include="..\Rpg.Contracts\Rpg.Contracts.csproj" />
-    <ProjectReference Include="..\Rpg.Economy\Rpg.Economy.csproj" />
     <ProjectReference Include="..\Rpg.Verification\Rpg.Verification.csproj" />
   </ItemGroup>
 
@@ -14,11 +14,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Npgsql" />
-    <PackageReference Include="StackExchange.Redis" />
     <PackageReference Include="Confluent.Kafka" />
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
     <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.Http" />
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
     <PackageReference Include="OpenTelemetry.Exporter.Prometheus.AspNetCore" />
   </ItemGroup>

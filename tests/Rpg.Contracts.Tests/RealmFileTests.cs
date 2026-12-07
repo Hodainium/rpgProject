@@ -80,13 +80,16 @@ public class RealmFileTests
         Assert.Equal("Create new account", (string?)realm["localizationTexts"]!["en"]!["doRegister"]);
     }
 
-    /// <summary>A6: the player realm has no confidential client and no test users; no committed secret.</summary>
+    /// <summary>
+    /// A6: the player realm has no test client and no test users; no committed secret. Since spec economy-split E11 it holds the
+    /// service clients (confidential, client credentials only; Keycloak generates their secrets) and their service accounts.
+    /// </summary>
     [Fact]
     public void PlayerRealm_HasNothingFromTheTestRealm()
     {
         var player = Realm("rpg");
-        Assert.Equal(["rpg-game"], player["clients"]!.AsArray().Select(c => (string)c!["clientId"]!));
-        Assert.False(player.ContainsKey("users"));
+        Assert.Equal(["rpg-game", "rpg-verifier"], player["clients"]!.AsArray().Select(c => (string)c!["clientId"]!));
+        Assert.All(player["users"]!.AsArray(), u => Assert.NotNull((string?)u!["serviceAccountClientId"]));
         var text = player.ToJsonString();
         Assert.DoesNotContain("not-for-production", text);
         Assert.DoesNotContain("\"secret\"", text);
@@ -99,6 +102,61 @@ public class RealmFileTests
         var tools = Client(test, "rpg-dev-tools");
         Assert.False((bool)tools["publicClient"]!);
         Assert.True((bool)tools["serviceAccountsEnabled"]!);
+    }
+
+    /// <summary>
+    /// Spec economy-split E4, E11: the verifier's client in both realms, the same but for the test realm's fixed secret: client
+    /// credentials only, the rpg-api audience, and a service account with the runs-internal role in the roles claim.
+    /// </summary>
+    [Theory]
+    [InlineData("rpg")]
+    [InlineData("rpg-test")]
+    public void Realm_HasTheVerifierServiceClient(string name)
+    {
+        var realm = Realm(name);
+        var verifier = Client(realm, "rpg-verifier");
+        Assert.False((bool)verifier["publicClient"]!);
+        Assert.True((bool)verifier["serviceAccountsEnabled"]!);
+        Assert.False((bool)verifier["standardFlowEnabled"]!);
+        Assert.False((bool)verifier["directAccessGrantsEnabled"]!);
+        var mappers = verifier["protocolMappers"]!.AsArray();
+        Assert.Contains(mappers, m => (string?)m!["config"]!["included.custom.audience"] == "rpg-api");
+        Assert.Contains(mappers, m => (string?)m!["protocolMapper"] == "oidc-usermodel-realm-role-mapper"
+                                      && (string?)m["config"]!["claim.name"] == "roles");
+        var account = realm["users"]!.AsArray().Single(u => (string?)u!["serviceAccountClientId"] == "rpg-verifier")!;
+        Assert.Equal(["runs-internal"], account["realmRoles"]!.AsArray().Select(r => (string)r!));
+        Assert.Equal(name == "rpg-test", verifier.ContainsKey("secret"));
+        var withoutSecret = verifier.DeepClone().AsObject();
+        withoutSecret.Remove("secret");
+        var other = Client(Realm(name == "rpg" ? "rpg-test" : "rpg"), "rpg-verifier").DeepClone().AsObject();
+        other.Remove("secret");
+        Assert.True(JsonNode.DeepEquals(withoutSecret, other), "rpg-verifier differs between the realms beyond its secret");
+    }
+
+    /// <summary>
+    /// Spec economy-split E11 (the condition on player-auth A6, user 2026-12-06): runs-internal reaches no player. The realm
+    /// sets no default role of its own (Keycloak's default-roles-{realm} then holds only its built-in roles), no role or group
+    /// is a composite that includes it, and the verifier's service account is the only user that holds it.
+    /// </summary>
+    [Theory]
+    [InlineData("rpg")]
+    [InlineData("rpg-test")]
+    public void RunsInternal_IsHeldByTheVerifierAlone(string name)
+    {
+        var realm = Realm(name);
+        Assert.False(realm.ContainsKey("defaultRole"), "a defaultRole in the realm file could carry runs-internal to every player");
+        Assert.False(realm.ContainsKey("defaultRoles"));
+        Assert.DoesNotContain("\"composites\"", realm.ToJsonString());   // no realm or client role bundles another
+        foreach (var role in realm["roles"]!["realm"]!.AsArray())
+        {
+            Assert.False((bool?)role!["composite"] ?? false, $"realm role {role["name"]} is a composite");
+        }
+
+        Assert.Empty(realm["groups"]?.AsArray() ?? []);
+        var holders = (realm["users"]?.AsArray() ?? [])
+            .Where(u => u!["realmRoles"]?.AsArray().Any(r => (string?)r == "runs-internal") == true)
+            .Select(u => (string?)u!["serviceAccountClientId"]);
+        Assert.Equal(["rpg-verifier"], holders);
     }
 
     private static JsonObject Client(JsonObject realm, string clientId) =>

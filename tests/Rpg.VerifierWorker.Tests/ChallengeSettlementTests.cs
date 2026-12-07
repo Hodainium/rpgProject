@@ -597,7 +597,7 @@ public class ChallengeSettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(battle), Ct);
 
         Assert.Equal(["2026-W45"], await worker.StringsAsync("SELECT cycle_key FROM completion_marks"));
-        var options = worker.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Rpg.VerifierWorker.SettlementOptions>>().Value;
+        var options = worker.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Rpg.GameServerApi.Runs.Steps.SettlementOptions>>().Value;
         Assert.Equal(TimeSpan.Zero, options.CycleClockOffset);
     }
 

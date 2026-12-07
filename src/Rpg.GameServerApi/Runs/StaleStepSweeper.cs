@@ -93,6 +93,7 @@ public sealed class StaleStepSweeper(NpgsqlDataSource dataSource, MigrationRunne
         var settings = options.Value;
         var partitions = kafka.Partitions;
         if (!kafka.IsHealthy || !partitions.TryGetValue(VerifyTopics.Steps, out var stepPartitions)
+            || !partitions.TryGetValue(VerifyTopics.Verdicts, out var verdictPartitions)
             || VerifyTopics.RetryTiers.Any(t => !partitions.ContainsKey(t.Topic)))
         {
             return 0;   // rule 3 cannot be checked without Kafka: never guess
@@ -101,18 +102,10 @@ public sealed class StaleStepSweeper(NpgsqlDataSource dataSource, MigrationRunne
         await migrations.EnsureMigratedAsync(ct);
         var sweep = ++_sweep;
         var now = clock.GetUtcNow();
-        await using var connection = await dataSource.OpenConnectionAsync(ct);
-        await using var transaction = await connection.BeginTransactionAsync(ct);
-        await using (var lease = new NpgsqlCommand("SELECT pg_try_advisory_xact_lock(hashtextextended('stale-step-sweeper', 0))",
-                         connection, transaction))
-        {
-            if (await lease.ExecuteScalarAsync(ct) is not true)
-            {
-                return 0;   // another API instance sweeps
-            }
-        }
-
+        // Review (user 2026-12-06): read the candidates and Kafka first, with no transaction open (the Kafka reads can take
+        // seconds), then rewrite in a short transaction through the guarded update below.
         var candidates = new List<(Guid RunId, int Epoch, int StepNo, string Ruleset)>();
+        await using (var reading = await dataSource.OpenConnectionAsync(ct))
         await using (var select = new NpgsqlCommand(
                          """
                          SELECT s.run_id, s.epoch, s.step_no, r.ruleset_version
@@ -125,9 +118,11 @@ public sealed class StaleStepSweeper(NpgsqlDataSource dataSource, MigrationRunne
                            AND NOT EXISTS (
                              SELECT 1 FROM outbox o
                              WHERE o.key = s.run_id::text || '/' || s.epoch || '/' || s.step_no AND o.published_at IS NULL)
+                           -- spec economy-split E5: a result of the run Runs parked waits for the operator's redrive, not a new job
+                           AND NOT EXISTS (SELECT 1 FROM parked_verdicts p WHERE p.key = s.run_id::text)
                          ORDER BY s.created_at
                          LIMIT 1000
-                         """, connection, transaction))
+                         """, reading))
         {
             select.Parameters.Add(new NpgsqlParameter { Value = (now - settings.StaleStepMinAge).ToUniversalTime() });
             select.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
@@ -157,14 +152,49 @@ public sealed class StaleStepSweeper(NpgsqlDataSource dataSource, MigrationRunne
                 kafkaOptions.Group(VerifyTopics.RetryGroup))));
         }
 
+        // Spec economy-split E5: a finished job's result may still wait on verify.verdicts for Runs' consumer; its step is
+        // Pending until it is applied, so that partition must be quiet too.
+        var verdicts = await KafkaOffsets.ReadAsync(kafka, kafkaOptions.Topic(VerifyTopics.Verdicts), verdictPartitions,
+            kafkaOptions.Group(VerifyTopics.VerdictsGroup));
+
+        // E6: the workers write these topics in transactions, and each commit marker takes an offset, so a finished partition
+        // reads one (or more) behind. A partition with work left counts as quiet when nothing readable is left in it.
+        var ranges = new List<(Confluent.Kafka.TopicPartition, long, long)>();
+        void Check(string topic, IReadOnlyDictionary<int, PartitionOffsets> offsets, int partition)
+        {
+            var o = offsets[partition];
+            if (o.Work > 0)
+            {
+                ranges.Add((new Confluent.Kafka.TopicPartition(kafkaOptions.Topic(topic), partition), Math.Max(o.Committed, o.Earliest), o.End));
+            }
+        }
+
+        foreach (var step in candidates)
+        {
+            var key = VerifyTopics.Key(step.RunId, step.StepNo);
+            Check(VerifyTopics.Steps, steps, VerifyKafka.Partition(key, stepPartitions));
+            foreach (var (tier, (count, offsets)) in VerifyTopics.RetryTiers.Zip(tiers))
+            {
+                Check(tier.Topic, offsets, VerifyKafka.Partition(key, count));
+            }
+
+            Check(VerifyTopics.Verdicts, verdicts, VerifyKafka.Partition(step.RunId.ToString("D"), verdictPartitions));
+        }
+
+        var distinct = ranges.DistinctBy(r => r.Item1).ToList();
+        var drained = await Task.Run(() => kafka.Drained(distinct, TimeSpan.FromSeconds(5)), ct);
+        bool Quiet(string topic, IReadOnlyDictionary<int, PartitionOffsets> offsets, int partition) =>
+            offsets[partition].Work == 0 || drained.Contains(new Confluent.Kafka.TopicPartition(kafkaOptions.Topic(topic), partition));
+
         var due = new List<(Guid RunId, int Epoch, int StepNo, string Ruleset)>();
         var seen = new HashSet<(Guid, int, int)>();
         foreach (var step in candidates)
         {
             var id = (step.RunId, step.Epoch, step.StepNo);
             var key = VerifyTopics.Key(step.RunId, step.StepNo);
-            var quiet = steps[VerifyKafka.Partition(key, stepPartitions)].Work == 0
-                        && tiers.All(t => t.Offsets[VerifyKafka.Partition(key, t.Count)].Work == 0);
+            var quiet = Quiet(VerifyTopics.Steps, steps, VerifyKafka.Partition(key, stepPartitions))
+                        && VerifyTopics.RetryTiers.Zip(tiers).All(t => Quiet(t.First.Topic, t.Second.Offsets, VerifyKafka.Partition(key, t.Second.Count)))
+                        && Quiet(VerifyTopics.Verdicts, verdicts, VerifyKafka.Partition(step.RunId.ToString("D"), verdictPartitions));
             if (!quiet)
             {
                 continue;
@@ -186,6 +216,22 @@ public sealed class StaleStepSweeper(NpgsqlDataSource dataSource, MigrationRunne
             _quietSince.Remove(stale);
         }
 
+        if (due.Count == 0)
+        {
+            return 0;
+        }
+
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await using (var lease = new NpgsqlCommand("SELECT pg_try_advisory_xact_lock(hashtextextended('stale-step-sweeper', 0))",
+                         connection, transaction))
+        {
+            if (await lease.ExecuteScalarAsync(ct) is not true)
+            {
+                return 0;   // another API instance sweeps
+            }
+        }
+
         var rewritten = 0;
         foreach (var step in due.Take(Math.Max(1, settings.StaleStepBatch)))
         {
@@ -202,19 +248,28 @@ public sealed class StaleStepSweeper(NpgsqlDataSource dataSource, MigrationRunne
                              WHERE s.run_id = $1 AND s.epoch = $2 AND s.step_no = $3 AND r.run_id = s.run_id
                                AND s.status = 'Pending' AND s.dead_lettered_at IS NULL AND s.epoch = r.epoch
                                AND r.status IN ('Active', 'Verifying')
+                               -- the select's other rules again: it ran before this transaction (and the Kafka reads)
+                               AND NOT EXISTS (
+                                 SELECT 1 FROM outbox o
+                                 WHERE o.key = s.run_id::text || '/' || s.epoch || '/' || s.step_no AND o.published_at IS NULL)
+                               AND NOT EXISTS (SELECT 1 FROM parked_verdicts p WHERE p.key = s.run_id::text)
+                             RETURNING s.requeue_gen
                              """, connection, transaction))
             {
                 update.Parameters.Add(new NpgsqlParameter { Value = step.RunId });
                 update.Parameters.Add(new NpgsqlParameter { Value = step.Epoch });
                 update.Parameters.Add(new NpgsqlParameter { Value = step.StepNo });
                 update.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
-                if (await update.ExecuteNonQueryAsync(ct) != 1)
+                if (await update.ExecuteScalarAsync(ct) is not int gen)
                 {
                     continue;   // decided, voided or ended since the select
                 }
+
+                // A lost job is written again with the step's own generation: it is the same job, not a redrive.
+                await RunStore.InsertStepJobAsync(connection, transaction, step.RunId, step.Epoch, step.StepNo, step.Ruleset, now, ct,
+                    gen);
             }
 
-            await RunStore.InsertStepJobAsync(connection, transaction, step.RunId, step.Epoch, step.StepNo, step.Ruleset, now, ct);
             _quietSince.Remove((step.RunId, step.Epoch, step.StepNo));
             rewritten++;
             logger.LogWarning("Step {Run}/{Epoch}/{Step} had no job left in Kafka: wrote it again", step.RunId, step.Epoch,

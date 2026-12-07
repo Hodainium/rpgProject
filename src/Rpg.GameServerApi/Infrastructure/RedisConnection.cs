@@ -6,7 +6,10 @@ namespace Rpg.GameServerApi.Infrastructure;
 /// Owns the Redis multiplexer. Connecting starts in the background at startup and never blocks it;
 /// the multiplexer reconnects on its own after the initial connect (abortConnect=false).
 /// </summary>
-public sealed class RedisConnection(IConfiguration configuration) : IHostedService, IAsyncDisposable
+/// <param name="clientName">The name Redis shows for the connection (CLIENT LIST).</param>
+/// <param name="commandTimeoutMs">Above 0: the connect, sync and async timeouts (the client's own default is 5 s).</param>
+public class RedisConnection(IConfiguration configuration, string clientName = "rpg-game-server-api", int commandTimeoutMs = 0)
+    : IHostedService, IAsyncDisposable
 {
     private readonly TaskCompletionSource<ConnectionMultiplexer> _connected =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -38,7 +41,12 @@ public sealed class RedisConnection(IConfiguration configuration) : IHostedServi
             ?? throw new InvalidOperationException("ConnectionStrings:Redis is not configured."));
         options.AbortOnConnectFail = false;
         options.ConnectTimeout = 2000;
-        options.ClientName = "rpg-game-server-api";
+        options.ClientName = clientName;
+        if (commandTimeoutMs > 0)
+        {
+            options.ConnectTimeout = options.SyncTimeout = options.AsyncTimeout = commandTimeoutMs;
+        }
+
         _connecting = ConnectionMultiplexer.ConnectAsync(options);
         _connecting.ContinueWith(task =>
         {
@@ -60,6 +68,15 @@ public sealed class RedisConnection(IConfiguration configuration) : IHostedServi
         }
     }
 }
+
+/// <summary>
+/// Spec economy-split (review, user 2026-12-06): the verdict consumer's own multiplexer, with 1 s timeouts (as the worker had
+/// before the move). The consumer applies verdicts one after another; on the API's shared client a Redis that is connected but
+/// hung would cost 5 s a call and stall the consumer past its poll interval, and its slow calls would queue behind the
+/// requests' (and theirs behind its).
+/// </summary>
+public sealed class VerdictRedisConnection(IConfiguration configuration)
+    : RedisConnection(configuration, "rpg-game-server-api-verdicts", 1000);
 
 /// <summary>The multiplexer's first connect hasn't returned yet.</summary>
 public sealed class NotConnectedException() : Exception("Redis has not connected yet.");

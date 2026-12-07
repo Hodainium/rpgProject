@@ -19,7 +19,9 @@ using Rpg.GameServerApi.Outbox;
 using Rpg.GameServerApi.Presence;
 using Rpg.GameServerApi.RateLimiting;
 using Rpg.GameServerApi.Runs;
+using Rpg.GameServerApi.Runs.Steps;
 using Rpg.GameServerApi.Uploads;
+using Rpg.Hosting.Auth;
 
 var builder = WebApplication.CreateBuilder(args);
 // Spec economy-rewards 8.1: Economy:SeedFile names a JSON file shaped like configuration (Economy:SeedRules), loaded last.
@@ -69,7 +71,7 @@ builder.Services.AddHostedService<RunsInProgressMonitor>();
 builder.Services.AddSingleton<IAuthMetrics>(sp => sp.GetRequiredService<RpgMetrics>());
 builder.Services.AddPlayerAuth();
 builder.Services.AddOptions<RunOptions>().BindConfiguration(RunOptions.Section);
-builder.Services.AddOptions<Rpg.Economy.RunVerifyOptions>().BindConfiguration(Rpg.Economy.RunVerifyOptions.Section);
+builder.Services.AddOptions<RunVerifyOptions>().BindConfiguration(RunVerifyOptions.Section);
 builder.Services.AddSingleton<BattleSessionCache>();
 // Slice 3 (spec battle-verify): the queue and backlog gauges. Slice 4 (spec settlement-outbox): the outbox relay carries
 // verify jobs to Kafka (spec kafka-jobs; its only job since spec drop-kafka); the wallet read model.
@@ -91,6 +93,9 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<OutboxMonitor>());
 builder.Services.AddOptions<StaleStepOptions>().BindConfiguration(StaleStepOptions.Section);
 builder.Services.AddSingleton<StaleStepSweeper>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<StaleStepSweeper>());
+// Spec economy-split E4, E5: the verifier pool is stateless. Runs serves each step's input (the internal endpoint) and applies
+// the workers' results from verify.verdicts (the shared consumer host, its own parked table and dead-letter topic).
+builder.Services.AddStepVerification();
 // Spec game-analytics G12: the one-time, throttled backfill of the run facts before the cutover (started by an operator).
 builder.Services.AddOptions<BackfillOptions>().BindConfiguration(BackfillOptions.Section)
     .Validate(o => o.BatchRuns >= 1 && o.MaxUnpublished >= 0 && o.Interval > TimeSpan.Zero && o.IdlePoll > TimeSpan.Zero
@@ -150,6 +155,7 @@ builder.Services.AddOpenTelemetry()
                 !ctx.Request.Path.StartsWithSegments("/health") && !ctx.Request.Path.StartsWithSegments("/metrics"))
             .AddHttpClientInstrumentation()
             .AddSource(OutboxRelay.Source.Name)
+            .AddSource(VerdictConsumerOptions.Source.Name)
             .AddSource("Npgsql")  // Npgsql's built-in ActivitySource
             // Spec server-authority 5: Redis spans. The multiplexer connects in the background, so attach it then.
             .AddRedisInstrumentation()
@@ -175,6 +181,11 @@ app.UseStatusCodePages();
 app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
+// Spec economy-split E11 (player-auth A6): the verifier's service account lives in the player realm and its token passes the
+// realm's checks (issuer, audience, a uuid sub), so every player endpoint would take it for a player and a run start would
+// create a players row for it. Only a token issued to a player client (azp) is a player's; any other is refused 403
+// everywhere but /internal/** (Rpg.Hosting's ServiceTokenGuard, shared with Analytics).
+app.UseServiceTokenGuard();
 app.UsePresence();   // before the upload gate: a refused upload still counts as presence
 app.UseUploads();
 
@@ -190,6 +201,7 @@ app.MapRewardRuleEndpoints();
 app.MapCardEndpoints();
 app.MapPresenceEndpoints();
 app.MapRedriveEndpoints();
+app.MapInternalStepEndpoints();
 app.MapBackfillEndpoints();
 
 app.Run();

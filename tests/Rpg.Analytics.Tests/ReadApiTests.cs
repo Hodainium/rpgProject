@@ -127,6 +127,28 @@ public sealed class ReadApiTests(StackFixture stack)
         }
     }
 
+    /// <summary>
+    /// Spec player-auth A6 (economy-split PR 2, user 2026-12-06): the verifier's client-credentials token passes the realm's
+    /// checks, but it was issued to a service client (azp rpg-verifier), so Analytics refuses it 403 1304 on every endpoint,
+    /// the leaderboards any player may read included, and whatever roles it carries. The real Keycloak token is tested in the
+    /// API suite (KeycloakAuthTests); this suite has no Keycloak.
+    /// </summary>
+    [Fact]
+    public async Task AServiceClientsToken_IsRefusedEverywhere()
+    {
+        await using var factory = await AnalyticsFactory.CreateAsync(stack,
+            settings: new Dictionary<string, string?> { ["Analytics:ConsumerEnabled"] = "false" });
+        using var service = factory.CreateClient();
+        service.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer",
+            TestTokens.Issue("rpg-verifier", [PlayerAuth.RunsInternalRole, PlayerAuth.OpsAdminRole], client: "rpg-verifier").AccessToken);
+        foreach (var path in new[] { "characters", "live", "flags", "leaderboards/streak" })
+        {
+            using var response = await service.GetAsync("/api/v1/analytics/" + path, Ct);
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+            Assert.Contains("1304", await response.Content.ReadAsStringAsync(Ct));
+        }
+    }
+
     [Fact]
     public async Task TheFlags_ListAFlaggedPlayer_ForOpsAdmin()
     {

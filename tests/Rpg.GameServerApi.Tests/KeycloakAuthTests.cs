@@ -72,6 +72,35 @@ public sealed class KeycloakAuthTests(StackFixture stack, KeycloakFixture keyclo
         Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
     }
 
+    /// <summary>
+    /// Spec economy-split E4, E11: the verifier's client credentials (client rpg-verifier, the committed test-realm secret) give
+    /// a token with the runs-internal role that the API accepts on the internal step-input endpoint (404: authorised, no such
+    /// run); a player's token is refused 403.
+    /// </summary>
+    [Fact]
+    public async Task VerifierServiceToken_OpensTheInternalEndpoint_APlayersDoesNot()
+    {
+        await using var factory = await ApiAsync();
+        using var tokenResponse = await _http.PostAsync(keycloak.TestRealm + "/protocol/openid-connect/token",
+            new FormUrlEncodedContent([
+                new("grant_type", "client_credentials"), new("client_id", "rpg-verifier"),
+                new("client_secret", "rpg-verifier-secret-not-for-production"),
+            ]), Ct);
+        Assert.Equal(HttpStatusCode.OK, tokenResponse.StatusCode);
+        var service = (string)(await tokenResponse.Content.ReadFromJsonAsync<JsonObject>(Ct))!["access_token"]!;
+        var player = await Accounts().SignInAsync("kc-player", ct: Ct);
+        var url = $"/internal/v1/runs/{Guid.NewGuid():D}/steps/0/0/input";
+
+        using var client = factory.CreateClient();
+        using var asService = new HttpRequestMessage(HttpMethod.Get, url) { Headers = { Authorization = new("Bearer", service) } };
+        Assert.Equal(HttpStatusCode.NotFound, (await client.SendAsync(asService, Ct)).StatusCode);
+        using var asPlayer = new HttpRequestMessage(HttpMethod.Get, url) { Headers = { Authorization = new("Bearer", player.AccessToken) } };
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(asPlayer, Ct)).StatusCode);   // no player holds runs-internal
+        // The condition on player-auth A6: the real service token is no player on a player endpoint either.
+        var refused = await Assert.ThrowsAsync<GameServerApiException>(() => new GameServerClient(client, service).GetCurrentRunAsync(Ct));
+        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+    }
+
     /// <summary>A3: a token from another realm of the same Keycloak (here master's admin token) is not a player token.</summary>
     [Fact]
     public async Task OtherRealmsToken_IsRefused()

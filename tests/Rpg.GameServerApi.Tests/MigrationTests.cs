@@ -23,7 +23,7 @@ public class MigrationTests(StackFixture stack)
         Assert.Equal(MigrationRunner.Scripts.Select(s => s.Name), await AppliedAsync(dataSource));
         Assert.Equal(["account_requests", "battle_sessions", "battle_sessions_voided", "card_holdings", "card_ledger", "card_rates",
                 "cards", "catalog_versions", "completion_marks", "fact_backfill", "fact_cutover", "outbox", "pack_inventory", "pack_ledger", "pack_openings", "pack_pity",
-                "pack_types", "players",
+                "pack_types", "parked_verdicts", "players",
                 "reward_cycle_resets", "reward_rules", "run_actions", "run_actions_voided", "run_floors", "run_rollbacks", "run_steps", "runs",
                 "schema_migrations", "wallet_ledger", "wallets"],
             await TablesAsync(dataSource));
@@ -431,7 +431,7 @@ public class MigrationTests(StackFixture stack)
         // A legacy battle job never reaches verify.steps (it would read as step 0): parked with its reason (K8).
         Assert.Equal(["kafka-jobs: a legacy battle job has no topic (K8)"],
             await ListAsync(dataSource, "SELECT dead_letter_reason FROM outbox WHERE key = 'r/f0/c2'"));
-        Assert.Equal(["requeued_at", "requeues"], await ListAsync(dataSource,
+        Assert.Equal(["requeue_gen", "requeued_at", "requeues"], await ListAsync(dataSource,   // requeue_gen: spec economy-split 2.1 (0020)
             "SELECT column_name FROM information_schema.columns WHERE table_name = 'run_steps' AND column_name LIKE 'requeue%' ORDER BY 1"));
         await using (var connection = await dataSource.OpenConnectionAsync(Ct))
         {

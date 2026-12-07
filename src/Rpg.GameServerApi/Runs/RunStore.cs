@@ -354,11 +354,12 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
             reader.GetInt32(8), reader.GetInt32(9)));
     }
 
-    /// <summary>The step job as an outbox row (spec run-verify 2.1): written in the transaction that created the step.</summary>
+    /// <summary>The step job as an outbox row (spec run-verify 2.1): written in the transaction that created the step (or
+    /// that wrote it again: the stale-step sweeper with the step's generation, a redrive with its new one).</summary>
     internal static Task InsertStepJobAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId, int epoch,
-        int stepNo, string ruleset, DateTimeOffset now, CancellationToken ct)
+        int stepNo, string ruleset, DateTimeOffset now, CancellationToken ct, int requeueGen = 0)
     {
-        var job = new VerifyStepJob(runId, epoch, stepNo, ruleset, now);
+        var job = new VerifyStepJob(runId, epoch, stepNo, ruleset, now, requeueGen);
         return OutboxWriter.InsertAsync(connection, transaction,
             new OutboxMessage(Guid.NewGuid(), OutboxDestination.Kafka, VerifyTopics.Steps,
                 $"{runId:D}/{epoch}/{stepNo}", nameof(VerifyStepJob), JsonSerializer.Serialize(job, RpgJson.Options)), ct);

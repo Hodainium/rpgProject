@@ -59,7 +59,6 @@ public class SettlementTests(Stack stack)
             "SELECT character_id || '|' || sum(delta) OVER (ORDER BY id) || '|' || challenge_id || '|' || status FROM wallet_ledger WHERE player_id = $1 ORDER BY id",
             battle.PlayerId));
         Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=granted"));
-        Assert.Equal(20, worker.Metrics.Count("rpg.gems_granted", "reason=completion_mark"));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM outbox"));   // spec drop-kafka: no events
     }
 
@@ -360,7 +359,7 @@ public class SettlementTests(Stack stack)
         Assert.Equal(2L, await worker.ScalarAsync<long>(
             "SELECT count(*) FROM wallet_ledger WHERE delta = 25 AND rule_version = 2 AND challenge_id = 'boss/boss.lich'"));
         Assert.Equal(1, worker.Metrics.Count("rpg.reward_rule_lookups", "result=found"));
-        Assert.Equal(50, worker.Metrics.Count("rpg.gems_granted", "reason=completion_mark"));
+        Assert.Equal(50, await worker.ScalarAsync<int>("SELECT sum(delta)::int FROM wallet_ledger WHERE player_id = $1", battle.PlayerId));
     }
 
     [Fact]

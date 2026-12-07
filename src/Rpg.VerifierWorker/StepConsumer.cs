@@ -3,6 +3,7 @@ using System.Diagnostics;
 using Confluent.Kafka;
 using Microsoft.Extensions.Options;
 using Rpg.Contracts.Battle;
+using Rpg.Contracts.Runs;
 using Rpg.Verification;
 
 namespace Rpg.VerifierWorker;
@@ -11,20 +12,21 @@ namespace Rpg.VerifierWorker;
 /// The Kafka side of the step pool (spec kafka-jobs K3, 2 steps 4-6): one consumer of <c>verify.steps</c> in the group
 /// <c>rpg-verifier</c> (static membership, cooperative-sticky), <c>Verifier:Segment:Concurrency</c> slots, one job at a time
 /// per partition. A message's partition is paused while its job runs, and the consumer keeps polling, so a 90 s replay
-/// never trips <c>max.poll.interval.ms</c>. <b>One poll loop owns the consumer:</b> the slots never call it; they carry out
-/// the decision (a retry or dead-letter produce) and hand the result back, and the loop commits <c>offset + 1</c>, seeks
-/// there and resumes, in that order. The offset is committed only after the Postgres commit (K6: at-least-once; the
-/// guarded step update makes a repeat a <c>duplicate</c>).
+/// never trips <c>max.poll.interval.ms</c>. <b>One poll loop owns the consumer:</b> the slots never call it; they decide (the
+/// input from Runs, the replay) and hand back what to publish, and the loop runs <b>one Kafka transaction per finished job</b>
+/// (spec economy-split E6): the verdict on <c>verify.verdicts</c>, or the retry, or the dead letter and its result, plus the
+/// job's offset (<c>offset + 1</c>, with the consumer's group metadata), committed together; then it seeks there and resumes.
+/// A crash or a failure before the commit publishes nothing a <c>read_committed</c> reader sees and the job is read again
+/// (F1); Runs' step guard still drops a second copy of a result (E5).
 /// <para>Poll-loop rules (spec 2): a message from a partition that already has a job running is dropped (the seek on resume
 /// fetches it again); a message that finds every slot busy is sought back and its partition stays paused until a slot
-/// frees; a failed retry or dead-letter produce, or a failed commit, is not committed: the partition is sought back to the
-/// message and resumed after 1 s; partitions assigned while every slot is busy are paused as they arrive; a job that ends
-/// on a partition this worker no longer owns skips its commit.</para>
+/// frees; a transaction that fails is not committed: the partition is sought back to the message and resumed after 1 s;
+/// partitions assigned while every slot is busy are paused as they arrive; a job that ends on a partition this worker no
+/// longer owns skips its transaction (and one that is sent anyway with an older generation is refused, F1b).</para>
 /// <para>The slot watchdog (F19): a slot still busy at <c>ProcessTimeout + WatchdogMargin</c> marks the worker unready, lets
 /// the other slots finish, commits their offsets and exits non-zero, so the restart takes the partitions back.</para>
 /// </summary>
-public sealed class StepConsumer(StepProcessor processor, StepStore store, VerdictStore schema, IGodotProcess runner,
-    WorkerState state, WorkerKafka kafka, IOptions<VerifierOptions> options, WorkerMetrics metrics,
+public sealed class StepConsumer(StepProcessor processor, IGodotProcess runner, WorkerState state, WorkerKafka kafka, IOptions<VerifierOptions> options, WorkerMetrics metrics,
     ILogger<StepConsumer> logger, IHostApplicationLifetime? lifetime = null) : BackgroundService
 {
     private static readonly TimeSpan StartupRetry = TimeSpan.FromSeconds(2);
@@ -53,7 +55,7 @@ public sealed class StepConsumer(StepProcessor processor, StepStore store, Verdi
     private bool _tripped;
     private volatile bool _stopping;
 
-    /// <summary>Tests (F4): runs right before an offset commit; throwing makes the commit fail.</summary>
+    /// <summary>Tests (F4): runs right before a job's transaction; throwing makes it fail (the job is read again).</summary>
     internal Action<TopicPartitionOffset>? BeforeCommit { get; set; }
 
     /// <summary>What a watchdog trip does once the other slots are done: exit non-zero (tests replace it).</summary>
@@ -85,7 +87,6 @@ public sealed class StepConsumer(StepProcessor processor, StepStore store, Verdi
                 }
             }
 
-            await schema.WaitForSchemaAsync(StartupRetry, stoppingToken);
             await kafka.EnsureTopicsAsync(stoppingToken);
             // Consume blocks: the loop gets a thread of its own.
             await Task.Factory.StartNew(() => Loop(stoppingToken), CancellationToken.None, TaskCreationOptions.LongRunning,
@@ -266,14 +267,19 @@ public sealed class StepConsumer(StepProcessor processor, StepStore store, Verdi
         }
     }
 
-    /// <summary>One job in a slot: the processor's decision, carried out on Kafka. Never touches the consumer.</summary>
+    /// <summary>
+    /// One job in a slot: the processor's decision, turned into the messages of its transaction. Never touches the consumer or
+    /// the producer: the loop commits.
+    /// </summary>
     private async Task SlotAsync(ConsumeResult<string, byte[]> result)
     {
-        var settled = false;
+        IReadOnlyList<OutgoingMessage>? messages = null;
+        IReadOnlyList<OutgoingMessage>? fallback = null;
         try
         {
             var headers = result.Message.Headers;
-            ActivityContext.TryParse(VerifyKafka.Header(headers, VerifyTopics.TraceParentHeader), null, out var parent);
+            var traceParent = VerifyKafka.Header(headers, VerifyTopics.TraceParentHeader);
+            ActivityContext.TryParse(traceParent, null, out var parent);
             using var activity = WorkerTrace.Source.StartActivity("verify.step", ActivityKind.Consumer, parent);
             var messageId = VerifyKafka.Header(headers, VerifyTopics.MessageIdHeader);
             var job = VerifyKafka.ParseStepJob(result.Message.Value);
@@ -281,66 +287,75 @@ public sealed class StepConsumer(StepProcessor processor, StepStore store, Verdi
             {
                 logger.LogWarning("Poison step message at {Partition}@{Offset} parked in the dead-letter topic", result.Partition.Value,
                     result.Offset.Value);
-                await ProduceAsync(VerifyTopics.DeadLetter, result.Message.Key ?? "", result.Message.Value ?? [],
-                    VerifyKafka.With(headers, VerifyTopics.ReasonHeader, "poison: unreadable step job"));
                 metrics.StepJob("dead_letter");
-                settled = true;
+                messages = [new OutgoingMessage(VerifyTopics.DeadLetter, WorkerKafka.Message(result.Message.Key ?? "",
+                    result.Message.Value ?? [], VerifyKafka.With(headers, VerifyTopics.ReasonHeader, "poison: unreadable step job")))];
                 return;
             }
 
             activity?.SetTag("rpg.step_no", job.StepNo);
+            var attempt = VerifyKafka.Attempt(headers);
             JobDecision decision;
             try
             {
-                decision = await processor.ProcessAsync(job, CancellationToken.None,
-                    retried: VerifyKafka.NotBefore(headers) is not null, attempt: VerifyKafka.Attempt(headers));
+                decision = await processor.ProcessAsync(job, CancellationToken.None, attempt);
             }
             catch (Exception ex)
             {
-                // Unexpected: never loop on it. The step is marked and the job parked.
+                // Unexpected: never loop on it. The job is parked and Runs told to mark the step.
                 logger.LogError(ex, "Step {Run}/{Step} failed unexpectedly", job.RunId, job.StepNo);
                 metrics.StepJob("dead_letter");
-                try
-                {
-                    await store.DeadLetterAsync(job.RunId, job.Epoch, job.StepNo, "error", DateTimeOffset.UtcNow, CancellationToken.None);
-                }
-                catch (Exception markFailure) when (markFailure is not OperationCanceledException)
-                {
-                    logger.LogWarning("Could not mark the step dead-lettered: {Message}", markFailure.Message);
-                }
-
-                decision = new JobDecision(JobAction.DeadLetter, "dead_letter", Reason: "error");
+                decision = processor.DeadLetter(job, "dead_letter", "error", attempt);
             }
 
-            var key = VerifyKafka.Key(job);
-            switch (decision.Action)
+            var built = Outgoing(job, decision, result.Message.Value!, messageId, traceParent);
+            if (decision.Publish is { Kind: StepResultKind.Verdict })
             {
-                case JobAction.Retry:
-                    await ProduceAsync(decision.Tier!.Topic, key, result.Message.Value!,
-                        VerifyKafka.Headers(messageId, decision.Attempt, notBefore: DateTimeOffset.UtcNow + decision.Tier.Delay));
-                    break;
-                case JobAction.DeadLetter:
-                    await ProduceAsync(VerifyTopics.DeadLetter, key, result.Message.Value!,
-                        VerifyKafka.Headers(messageId, VerifyKafka.Attempt(headers), decision.Reason ?? "unknown"));
-                    break;
+                // A verdict Kafka refuses for good (larger than the broker takes): the job is parked instead of run forever.
+                fallback = Outgoing(job, processor.DeadLetter(job, "dead_letter", "verdict_too_large", attempt), result.Message.Value!,
+                    messageId, traceParent);
             }
 
-            settled = true;
+            messages = built;   // only once both are built: a failure above leaves nothing to commit, and the job is read again
         }
         catch (Exception ex)
         {
-            // The retry or dead-letter produce failed (broker trouble): not committed, read again (F4).
+            // Building the messages failed: not committed, read again (F4).
             logger.LogWarning("Step message {Partition}@{Offset} not settled ({Message}); it will be read again",
                 result.Partition.Value, result.Offset.Value, ex.Message);
         }
         finally
         {
-            _done.Enqueue(new Completion(result.TopicPartition, result.Offset.Value, settled, Stopwatch.GetTimestamp()));
+            _done.Enqueue(new Completion(result.TopicPartition, result.Offset.Value, messages, fallback, Stopwatch.GetTimestamp()));
         }
     }
 
-    private Task ProduceAsync(string topic, string key, byte[] value, Headers headers) =>
-        kafka.Producer.ProduceAsync(kafka.Topic(topic), WorkerKafka.Message(key, value, headers));
+    /// <summary>A decision's messages: its retry or dead letter on the job topics, and its result on <c>verify.verdicts</c>.</summary>
+    private static List<OutgoingMessage> Outgoing(VerifyStepJob job, JobDecision decision, byte[] value, string? messageId,
+        string? traceParent)
+    {
+        var key = VerifyKafka.Key(job);
+        var outgoing = new List<OutgoingMessage>();
+        switch (decision.Action)
+        {
+            case JobAction.Retry:
+                outgoing.Add(new OutgoingMessage(decision.Tier!.Topic, WorkerKafka.Message(key, value,
+                    VerifyKafka.Headers(messageId, decision.Attempt, notBefore: DateTimeOffset.UtcNow + decision.Tier.Delay))));
+                break;
+            case JobAction.DeadLetter:
+                outgoing.Add(new OutgoingMessage(VerifyTopics.DeadLetter, WorkerKafka.Message(key, value,
+                    VerifyKafka.Headers(messageId, decision.Attempt, decision.Reason ?? "unknown"))));
+                break;
+        }
+
+        if (decision.Publish is { } publish)
+        {
+            outgoing.Add(new OutgoingMessage(VerifyTopics.Verdicts, WorkerKafka.Message(VerifyKafka.ResultKey(publish),
+                VerifyKafka.ResultBody(publish), VerifyKafka.ResultHeaders(publish, traceParent))));
+        }
+
+        return outgoing;
+    }
 
     private void DrainCompletions(IConsumer<string, byte[]> consumer, bool stopping)
     {
@@ -397,23 +412,44 @@ public sealed class StepConsumer(StepProcessor processor, StepStore store, Verdi
         }
 
         var next = new TopicPartitionOffset(done.Partition, done.Offset + 1);
-        if (!done.Settled)
+        if (done.Messages is not { } messages)
         {
             Reread(consumer, done.Partition, done.Offset);
             return freed;
         }
 
+        TransactionOutcome outcome;
         try
         {
             BeforeCommit?.Invoke(next);
-            consumer.Commit([next]);
+            outcome = kafka.Commit(messages, [next], consumer.ConsumerGroupMetadata);
+            if (outcome == TransactionOutcome.Refused && done.Fallback is { } fallback)
+            {
+                logger.LogError("Kafka refused the verdict of {Partition}@{Offset} for good; the job is dead-lettered instead",
+                    done.Partition.Partition.Value, done.Offset);
+                metrics.StepJob("dead_letter");
+                outcome = kafka.Commit(fallback, [next], consumer.ConsumerGroupMetadata);
+            }
         }
         catch (Exception ex) when (ex is KafkaException or InvalidOperationException)
         {
-            // F4: the verdict stands in Postgres; the job is read again and found decided.
+            logger.LogWarning("The transaction of {Partition}@{Offset} was not run ({Message})", done.Partition.Partition.Value,
+                done.Offset, ex.Message);
+            outcome = TransactionOutcome.Aborted;
+        }
+
+        if (outcome == TransactionOutcome.Abandoned)
+        {
+            _crash = true;   // tests (F1): the process died inside the transaction
+            return freed;
+        }
+
+        if (outcome != TransactionOutcome.Committed)
+        {
+            // F4: nothing was published and the offset did not move: the job is read again (and run again).
             metrics.CommitFailure();
-            logger.LogWarning("Offset commit at {Partition}@{Offset} failed ({Message}); the job will be read again",
-                done.Partition.Partition.Value, done.Offset, ex.Message);
+            logger.LogWarning("The transaction of {Partition}@{Offset} did not commit ({Outcome}); the job will be read again",
+                done.Partition.Partition.Value, done.Offset, outcome);
             Reread(consumer, done.Partition, done.Offset);
             return freed;
         }
@@ -606,5 +642,7 @@ public sealed class StepConsumer(StepProcessor processor, StepStore store, Verdi
 
     private sealed record Running(long Offset, Stopwatch Clock, int Generation);
 
-    private sealed record Completion(TopicPartition Partition, long Offset, bool Settled, long EndedAt);
+    /// <param name="Messages">What the job's transaction publishes (empty: only the offset); null = not settled, read again.</param>
+    private sealed record Completion(TopicPartition Partition, long Offset, IReadOnlyList<OutgoingMessage>? Messages,
+        IReadOnlyList<OutgoingMessage>? Fallback, long EndedAt);
 }
