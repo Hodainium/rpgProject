@@ -58,7 +58,7 @@ public class SettlementTests(Stack stack)
         Assert.Equal(["warrior|10|boss/boss.lich|released", "cleric|20|boss/boss.lich|released"], await worker.StringsAsync(
             "SELECT character_id || '|' || sum(delta) OVER (ORDER BY id) || '|' || challenge_id || '|' || status FROM wallet_ledger WHERE player_id = $1 ORDER BY id",
             battle.PlayerId));
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=granted"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=granted"));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM outbox"));   // spec drop-kafka: no events
     }
 
@@ -163,7 +163,7 @@ public class SettlementTests(Stack stack)
         Assert.Equal(10, await worker.ScalarAsync<int>("SELECT gems::int FROM wallets WHERE player_id = $1", battle.PlayerId));  // F5: no money moved
         Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE ref_battle_id = $1", battle.BattleId));
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=already_marked"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=already_marked"));
     }
 
     [Fact]
@@ -182,7 +182,7 @@ public class SettlementTests(Stack stack)
         Assert.Equal(MismatchReason.FinalHashMismatch, rejected.Mismatch?.Reason);
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallets"));
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=rejected"));
+        Assert.Equal(0, worker.Metrics.Count("rpg.economy_payouts"));   // spec economy-split E3: a rejected battle never reaches run.verified
     }
 
     [Theory]
@@ -204,7 +204,7 @@ public class SettlementTests(Stack stack)
 
         Assert.Equal("Verified", await worker.ScalarAsync<string>("SELECT status FROM battle_sessions WHERE battle_id = $1", battle.BattleId));  // F7
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=no_reward"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", kind == "no facts" ? "result=no_facts" : "result=no_reward"));
     }
 
     [Fact]
@@ -222,7 +222,7 @@ public class SettlementTests(Stack stack)
         Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
         Assert.Equal(["released"], await worker.StringsAsync("SELECT status FROM wallet_ledger"));
         Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM battle_sessions WHERE status = 'Verified'"));
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=already_marked"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=already_marked"));
     }
 
     [Fact]
@@ -245,8 +245,12 @@ public class SettlementTests(Stack stack)
         Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
     }
 
+    /// <summary>
+    /// Settlement switched off pauses the payouts (user 2026-12-07), it does not skip them: the verdict is written, the payout
+    /// consumer does not run, and the battle's fact waits; back on, it is paid once, as it would have been at once.
+    /// </summary>
     [Fact]
-    public async Task SettlementDisabled_StillWritesTheVerdict()
+    public async Task SettlementSwitchedOff_PausesThePayouts_AndTheBattleIsPaidOnceItIsBackOn()
     {
         await using var worker = await CreateAsync(stack, new() { ["Settlement:Enabled"] = "false" });
         WinsAgainstABoss(worker, "warrior");
@@ -255,7 +259,16 @@ public class SettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(battle), Ct);
 
         Assert.Equal("Verified", await worker.ScalarAsync<string>("SELECT status FROM battle_sessions WHERE battle_id = $1", battle.BattleId));
+        Assert.False(Rpg.GameServerApi.Economy.EconomyRunsOptions.Settings(worker.Services).Enabled);   // the consumer is off
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
+        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM economy_processed_events"));
+
+        // Back on: the consumer reads the fact that waited on run.verified; delivered twice, it pays once.
+        Assert.Equal("granted", Assert.Single(await worker.Processor.PayWaitingAsync(Ct)).Payout);
+        Assert.Equal(FactResults.Duplicate, Assert.Single(await worker.Processor.PayWaitingAsync(Ct)).ConsumerResult);
+
+        Assert.Equal(10, await worker.ScalarAsync<int>("SELECT gems::int FROM wallets WHERE player_id = $1", battle.PlayerId));
+        Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
     }
 
     [Fact]
@@ -394,7 +407,7 @@ public class SettlementTests(Stack stack)
         Assert.Equal("Verified", await worker.ScalarAsync<string>("SELECT status FROM battle_sessions WHERE battle_id = $1", first.BattleId));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=no_rule"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=no_rule"));
         Assert.Equal(1, worker.Metrics.Count("rpg.reward_rule_lookups", "result=missing"));
 
         await worker.PutRuleAsync("boss.new", 40, version: 1);
@@ -417,8 +430,8 @@ public class SettlementTests(Stack stack)
 
         await worker.Processor.ProcessAsync(JobOf(second), Ct);
 
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=no_rule"));
-        Assert.Equal(0, worker.Metrics.Count("rpg.settlements", "result=already_marked"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=no_rule"));
+        Assert.Equal(0, worker.Metrics.Count("rpg.economy_payouts", "result=already_marked"));
     }
 
     [Fact]
@@ -434,7 +447,7 @@ public class SettlementTests(Stack stack)
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
         Assert.Equal(1, worker.Metrics.Count("rpg.reward_rule_lookups", "result=retired"));
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=no_rule"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=retired"));   // spec economy-split 5: its own label
     }
 
     [Fact]
@@ -489,7 +502,7 @@ public class SettlementTests(Stack stack)
         Assert.Equal("Verified", await worker.ScalarAsync<string>("SELECT status FROM battle_sessions WHERE battle_id = $1", battle.BattleId));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=bad_id"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=bad_id"));
     }
 
     [Fact]

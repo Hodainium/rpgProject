@@ -49,6 +49,7 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
     private readonly ConcurrentDictionary<string, long> _consumerLag = new();
     private readonly ConcurrentDictionary<string, long> _kafkaPartitions = new();
     private long _dlqMessages = -1;
+    private long _awaitingFinalFact = -1;
     private readonly Counter<long> _staleStepsRequeued;
     // Spec run-verify 5.
     private readonly Counter<long> _stepsCreated;
@@ -58,7 +59,6 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
     private readonly Counter<long> _antiCheat;
     private long _stepsPending = -1;
     private double _oldestPendingStepAge;
-    private long _gemsPending = -1;
     // Spec card-collection 5.
     private readonly Counter<long> _packsOpened;
     private readonly Counter<long> _packsBought;   // spec pack-shop 5
@@ -224,12 +224,17 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
         meter.CreateObservableGauge("rpg.verify_consumer_lag",
             () => _consumerLag.Select(kv => new Measurement<long>(kv.Value,
                 new KeyValuePair<string, object?>("topic", kv.Key))),
-            description: "Sum over partitions of end offset minus the group's committed offset: steps (rpg-verifier), retry (the three tiers, rpg-verifier-retry) and verdicts (rpg-runs-verdicts). A partition at 2 or less counts 0 when a read_committed reader finds nothing left (its end is commit markers).");
+            description: "Sum over partitions of end offset minus the group's committed offset: steps (rpg-verifier), retry (the three tiers, rpg-verifier-retry), verdicts (rpg-runs-verdicts) and economy-runs (rpg-economy-runs on run.verified, spec economy-split E3). A partition at 2 or less counts 0 when a read_committed reader finds nothing left (its end is commit markers).");
         meter.CreateObservableGauge("rpg.verify_dlq_messages",
             () => Interlocked.Read(ref _dlqMessages) is var count and >= 0
                 ? [new Measurement<long>(count)]
                 : Array.Empty<Measurement<long>>(),
             description: "Steps dead-lettered and not redriven yet (Pending with run_steps.dead_lettered_at set; since the economy-split review, no longer verify.steps.dlq's offsets).");
+        meter.CreateObservableGauge("rpg.runs_awaiting_final_fact",
+            () => Interlocked.Read(ref _awaitingFinalFact) is var count and >= 0
+                ? [new Measurement<long>(count)]
+                : Array.Empty<Measurement<long>>(),
+            description: "Ended runs (Lost or Abandoned) with no final fact and a step dead-lettered for good: only the operator reject (POST /api/v1/admin/runs/{id}/reject) closes them (spec economy-split F26).");
         meter.CreateObservableGauge("rpg.kafka_partitions",
             () => _kafkaPartitions.Select(kv => new Measurement<long>(kv.Value,
                 new KeyValuePair<string, object?>("topic", kv.Key))),
@@ -254,13 +259,9 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
                     ? [new Measurement<double>(Volatile.Read(ref _oldestPendingStepAge))]
                     : Array.Empty<Measurement<double>>(),
             unit: "s", description: "Age of the oldest pending verification step (0 when none).");
-        meter.CreateObservableGauge("rpg.gems_pending",
-            () => Interlocked.Read(ref _gemsPending) is var gems and >= 0
-                ? [new Measurement<long>(gems)]
-                : Array.Empty<Measurement<long>>(),
-            description: "Gems in pending ledger rows: settled, waiting for their battle to be verified.");
 
         CreateVerdictInstruments(meter);   // spec economy-split 5 (RpgMetrics.Verdicts.cs)
+        CreatePayoutInstruments(meter);    // spec economy-split 5, PR 3 (RpgMetrics.Payouts.cs)
     }
 
     /// <summary>kind: genesis | segment | battle | end.</summary>
@@ -287,8 +288,6 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
         Volatile.Write(ref _oldestPendingStepAge, Math.Max(0, oldestAgeSeconds));
         Interlocked.Exchange(ref _stepsPending, count);
     }
-
-    public void SetGemsPending(long gems) => Interlocked.Exchange(ref _gemsPending, gems);
 
     /// <summary>result: created | abandoned_previous | rejected.</summary>
     public void RunStart(string result) => _runStarts.Add(1, new KeyValuePair<string, object?>("result", result));
@@ -445,6 +444,8 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
     public void SetConsumerLag(string topic, long lag) => _consumerLag[topic] = lag;
 
     public void SetDlqMessages(long count) => Interlocked.Exchange(ref _dlqMessages, count);
+
+    public void SetRunsAwaitingFinalFact(long count) => Interlocked.Exchange(ref _awaitingFinalFact, count);
 
     /// <summary>topic: the job topic's unprefixed name.</summary>
     public void SetKafkaPartitions(string topic, long partitions) => _kafkaPartitions[topic] = partitions;

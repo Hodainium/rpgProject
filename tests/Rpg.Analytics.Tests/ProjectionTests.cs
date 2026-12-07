@@ -295,21 +295,25 @@ public sealed class ProjectionTests(StackFixture stack)
         return rows;   // the function's own order
     }
 
-    /// <summary>F13: an unknown type is ignored, never parked; ActionVerified is acknowledged unused (G8).</summary>
+    /// <summary>F13: an unknown type is ignored, never parked; ActionVerified and RunRejected (spec economy-split E19) are acknowledged unused (G8).</summary>
     [Fact]
     public async Task UnknownTypes_AreIgnored_AndActionVerified_IsUnused()
     {
         await using var factory = await FactoryAsync();
         var stream = new FactStream();
-        stream.Start(Guid.NewGuid(), ["warrior"]).Act(RunActionTypes.StartRun, 0).Verify(1);
+        var run = stream.Start(Guid.NewGuid(), ["warrior"]).Act(RunActionTypes.StartRun, 0).Verify(1);
+        stream.Add(run, FactTypes.RunRejected, Rpg.Verification.FactIds.RunRejected(run.RunId),
+            new RunRejected(RunRejectedReasons.Operator, 1, run.StartedAt, DateTimeOffset.UtcNow));
         var verified = stream.Facts.Single(f => f.Type == FactTypes.ActionVerified).Message();
+        var rejected = stream.Facts.Single(f => f.Type == FactTypes.RunRejected).Message(1);
         var unknown = verified with
         {
             Headers = [.. verified.Headers.Where(h => h.Key != FactTopics.TypeHeader),
                 new(FactTopics.TypeHeader, "SomethingNew"u8.ToArray())],
         };
 
-        Assert.Equal([FactResults.Unused, FactResults.Ignored], await factory.Projector.ProjectBatchAsync([verified, unknown], Ct));
+        Assert.Equal([FactResults.Unused, FactResults.Ignored, FactResults.Unused],
+            await factory.Projector.ProjectBatchAsync([verified, unknown, rejected], Ct));
         Assert.Equal(0, await ViewSnapshot.CountAsync(factory.Data, "SELECT count(*) FROM processed_events"));
     }
 

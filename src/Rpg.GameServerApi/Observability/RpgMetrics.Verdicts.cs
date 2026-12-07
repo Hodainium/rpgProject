@@ -4,9 +4,10 @@ using Rpg.Hosting.Facts;
 namespace Rpg.GameServerApi.Observability;
 
 /// <summary>
-/// Spec economy-split 5: what Runs measures now that it serves step inputs and applies the workers' verdicts. The settlement,
-/// fan-in and run-verdict instruments moved here from the worker with the code that feeds them, under the same names (each
-/// service exports its own job label, so a dashboard that summed them over jobs still reads the same).
+/// Spec economy-split 5: what Runs measures now that it serves step inputs and applies the workers' verdicts. The fan-in and
+/// run-verdict instruments moved here from the worker with the code that feeds them, under the same names (each service
+/// exports its own job label, so a dashboard that summed them over jobs still reads the same). The settlement counters left
+/// with PR 3 (E3): the payouts are counted by the payout consumer (RpgMetrics.Payouts.cs).
 /// </summary>
 public sealed partial class RpgMetrics : IFactConsumerMetrics
 {
@@ -19,8 +20,6 @@ public sealed partial class RpgMetrics : IFactConsumerMetrics
     private Counter<long> _fanin = null!;
     private Counter<long> _floorsVerified = null!;
     private Counter<long> _runVerdicts = null!;
-    private Counter<long> _ledgerTransitions = null!;
-    private Counter<long> _settlements = null!;
     private Counter<long> _marks = null!;
     private Counter<long> _ruleLookups = null!;
     // The verdict consumer (the shared host's instruments, spec economy-split E14).
@@ -53,9 +52,7 @@ public sealed partial class RpgMetrics : IFactConsumerMetrics
         _fanin = meter.CreateCounter<long>("rpg.fanin", description: "Aggregator runs by result.");
         _floorsVerified = meter.CreateCounter<long>("rpg.floor_verified", description: "Floors whose log became verified.");
         _runVerdicts = meter.CreateCounter<long>("rpg.run_verdicts", description: "Runs the verifier decided, by result (won | rejected).");
-        _ledgerTransitions = meter.CreateCounter<long>("rpg.ledger_transitions", description: "Ledger rows moved to released or voided.");
-        _settlements = meter.CreateCounter<long>("rpg.settlements", description: "Settlements by result (spec settlement-outbox 5).");
-        _marks = meter.CreateCounter<long>("rpg.completion_marks", description: "Completion marks a settlement touched, by result (spec economy-challenges 5).");
+        _marks = meter.CreateCounter<long>("rpg.completion_marks", description: "Completion marks a payout touched, by result (spec economy-challenges 5).");
         _ruleLookups = meter.CreateCounter<long>("rpg.reward_rule_lookups", description: "Reward-rule lookups per beaten boss, by result (spec economy-rewards 5).");
 
         _verdictEvents = meter.CreateCounter<long>("rpg.verdict_consumer_events",
@@ -105,17 +102,6 @@ public sealed partial class RpgMetrics : IFactConsumerMetrics
 
     /// <summary>result: won | rejected.</summary>
     public void RunVerdict(string result) => _runVerdicts.Add(1, new KeyValuePair<string, object?>("result", result));
-
-    /// <summary>to: pending | released | voided; the gems moved.</summary>
-    public void LedgerTransition(string to, long gems)
-    {
-        if (gems > 0)
-        {
-            _ledgerTransitions.Add(gems, new KeyValuePair<string, object?>("to", to));
-        }
-    }
-
-    public void Settlement(string result) => _settlements.Add(1, new KeyValuePair<string, object?>("result", result));
 
     /// <summary>result: new | existing.</summary>
     public void CompletionMarks(string result, int count)

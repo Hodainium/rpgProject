@@ -79,6 +79,19 @@ public class FactContractTests
                     Verified))
         },
         {
+            // Spec economy-split E3: a battle's ActionVerified carries the stored verdict's facts and outcome (additive, v1).
+            "fact-action-verified-battle-facts.v1.json",
+            Envelope(FactTypes.ActionVerified, FactIds.Verified(RunId, 9),
+                new ActionVerified(1, 9, 0, new RunAction(RunActionTypes.Battle, 0, Cell: 12, Battle: Battle()), Played, Received,
+                    Verified, new BattleFacts("encounter.lich", ["boss.lich"], ["warrior", "cleric"],
+                        [new CompletionFact("event.flawless")]), BattleOutcome.Victory))
+        },
+        {
+            "fact-run-rejected.v1.json",
+            Envelope(FactTypes.RunRejected, FactIds.RunRejected(RunId),
+                new RunRejected(RunRejectedReasons.Replay, 40, Played, Verified))
+        },
+        {
             "fact-run-verified.v1.json",
             Envelope(FactTypes.RunVerified, FactIds.RunVerified(RunId),
                 new RunVerified(RunStatus.Won, Ruleset, ["warrior", "cleric", "rogue", "mage"], 412, 9, 1873, Played, Verified))
@@ -116,7 +129,18 @@ public class FactContractTests
             (FactTopics.MessageIdHeader, FactTopics.TypeHeader, FactTopics.SchemaVersionHeader, FactTopics.OccurredAtHeader,
              FactTopics.ReasonHeader, FactTopics.TraceParentHeader));
         Assert.Equal(["RunActionAccepted", "RunStarted", "PrefixAdvanced", "FloorVerified", "RunRolledBack", "RunEnded",
-            "ActionVerified", "RunVerified"], FactTypes.All);
+            "ActionVerified", "RunVerified", "RunRejected"], FactTypes.All);
+        Assert.Equal(("Replay", "Operator"), (RunRejectedReasons.Replay, RunRejectedReasons.Operator));
+        Assert.Equal(("rpg-economy-runs", "economy-runs.dlq"), (EconomyRunFacts.Group, EconomyRunFacts.DeadLetter));
+    }
+
+    /// <summary>Spec economy-split 3.1: the new fields are left out when null, so an ActionVerified without them is byte-identical to before.</summary>
+    [Fact]
+    public void ActionVerified_WithoutFacts_LeavesTheNewFieldsOut()
+    {
+        var json = JsonSerializer.Serialize(new ActionVerified(0, 12, 2, Buy, Played, Received, Verified), RpgJson.Options);
+        Assert.DoesNotContain("\"facts\"", json);
+        Assert.DoesNotContain("\"outcome\"", json);
     }
 
     [Fact]
@@ -125,6 +149,7 @@ public class FactContractTests
         Assert.Equal(FactTopics.RunActions, FactTypes.TopicOf(FactTypes.RunActionAccepted));
         Assert.Equal(FactTopics.RunVerified, FactTypes.TopicOf(FactTypes.ActionVerified));
         Assert.Equal(FactTopics.RunVerified, FactTypes.TopicOf(FactTypes.RunVerified));
+        Assert.Equal(FactTopics.RunVerified, FactTypes.TopicOf(FactTypes.RunRejected));
         Assert.All([FactTypes.RunStarted, FactTypes.PrefixAdvanced, FactTypes.FloorVerified, FactTypes.RunRolledBack,
             FactTypes.RunEnded], t => Assert.Equal(FactTopics.RunFacts, FactTypes.TopicOf(t)));
     }
@@ -147,6 +172,7 @@ public class FactContractTests
         Assert.Equal(Guid.Parse("1821bba2-8028-5d96-9115-a281a74e06e4"), FactIds.Verified(RunId, 41));
         Assert.Equal(Guid.Parse("81640dee-aed5-52b1-891a-d4525f459126"), FactIds.VerifiedRow(RunId, 41, 60));
         Assert.Equal(Guid.Parse("1c0c829a-29ed-5a8e-890b-393e3f434b9d"), FactIds.RunVerified(RunId));
+        Assert.Equal(Guid.Parse("0f977a03-fe48-503c-a583-076f16f22448"), FactIds.RunRejected(RunId));
         Assert.Equal(Guid.Parse("48bd5dd8-585d-5848-b1a7-3335185e9bc9"), FactIds.Of("café"));   // UTF-8, not UTF-16
     }
 
@@ -170,6 +196,7 @@ public class FactContractTests
         { FactTypes.RunEnded, typeof(FactEnvelope<RunEnded>) },
         { FactTypes.ActionVerified, typeof(FactEnvelope<ActionVerified>) },
         { FactTypes.RunVerified, typeof(FactEnvelope<RunVerified>) },
+        { FactTypes.RunRejected, typeof(FactEnvelope<RunRejected>) },
     };
 
     /// <summary>The schema of a fact type as the record defines it now (the CI check's "current" version).</summary>

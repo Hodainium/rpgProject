@@ -34,10 +34,12 @@ public sealed class LocalStepInputSource(StepInputs inputs) : IStepInputSource
 /// <summary>
 /// A job from start to applied verdict in one call, as the deployed pieces do it in turn (spec economy-split 2.1): the worker's
 /// <see cref="StepProcessor"/> decides (input from Runs, replay), then what it would publish on <c>verify.verdicts</c> is applied
-/// by Runs' <see cref="VerdictApplier"/>. The returned decision is the worker's, except that a result Runs found decided
-/// already reads <c>duplicate</c> (the label the worker gave such a job when it wrote Postgres itself).
+/// by Runs' <see cref="VerdictApplier"/>, and what that verified is paid (<paramref name="payouts"/>: the outbox's
+/// <c>ActionVerified</c> rows through the payout consumer, spec economy-split E3, as if the relay and the broker were instant).
+/// The returned decision is the worker's, except that a result Runs found decided already reads <c>duplicate</c> (the label the
+/// worker gave such a job when it wrote Postgres itself).
 /// </summary>
-public sealed class StepPipeline(IServiceProvider services)
+public sealed class StepPipeline(IServiceProvider services, Func<CancellationToken, Task> payouts)
 {
     private StepProcessor Processor => services.GetRequiredService<StepProcessor>();
 
@@ -58,7 +60,16 @@ public sealed class StepPipeline(IServiceProvider services)
             return decision;
         }
 
-        var applied = await Applier.ApplyAsync(result, ct);
+        string applied;
+        try
+        {
+            applied = await Applier.ApplyAsync(result, ct);
+        }
+        finally
+        {
+            await payouts(ct);   // what Runs committed is in the outbox even if its consumer died before the offset commit
+        }
+
         return applied == "duplicate" && result.Kind == StepResultKind.Verdict
             ? decision with { Result = "duplicate" }
             : decision;

@@ -3,13 +3,13 @@ using Npgsql;
 using Rpg.Contracts.Facts;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
-using Rpg.Economy;
 using Rpg.Verification;
 
 namespace Rpg.GameServerApi.Runs;
 
 // Spec economy-split E16: moved from Rpg.Economy. The aggregator is run authority; it lived in the economy module only while
-// settlement and the prefix shared a transaction (the pending gems still do until PR 3).
+// settlement and the prefix shared a transaction. Since PR 3 (E3) it pays nothing: a battle is paid when its ActionVerified,
+// written here as the prefix reaches it, is consumed.
 
 /// <summary>Spec run-verify 3.4 (<c>Verify:*</c>), read by the aggregator.</summary>
 public sealed class RunVerifyOptions
@@ -31,21 +31,21 @@ public sealed class RunVerifyOptions
 /// <param name="VoidedBattleSeqs">On a rollback: the run seqs of the battle sessions it moved to <c>battle_sessions_voided</c>.
 /// Their cached session and verdict (<c>battle:session</c>, <c>battle:verdict</c>) must go, or a voided battle keeps
 /// reading as Verified and hides the new epoch's battle at the same seq.</param>
-public sealed record AggregateResult(string Result, int VerifiedSeq, int FloorsVerified, int GemsReleased, int GemsVoided,
-    bool StatusChanged, StepMismatchReason? Reason = null, int RejectedStepNo = -1, int MarksClaimed = 0, int AlreadyPaid = 0,
-    IReadOnlyList<int>? VoidedBattleSeqs = null)
+public sealed record AggregateResult(string Result, int VerifiedSeq, int FloorsVerified, bool StatusChanged,
+    StepMismatchReason? Reason = null, int RejectedStepNo = -1, IReadOnlyList<int>? VoidedBattleSeqs = null)
 {
-    public static AggregateResult NoOp(int verifiedSeq = 0) => new("noop", verifiedSeq, 0, 0, 0, false);
+    public static AggregateResult NoOp(int verifiedSeq = 0) => new("noop", verifiedSeq, 0, false);
 
-    /// <summary>The run's cached summary, wallet or floors may be stale.</summary>
-    public bool Changed => Result != "noop" && Result != "waiting" || FloorsVerified > 0 || GemsReleased > 0;
+    /// <summary>The run's cached summary or floors may be stale.</summary>
+    public bool Changed => Result != "noop" && Result != "waiting" || FloorsVerified > 0;
 }
 
 /// <summary>
 /// The fan-in aggregator (spec run-verify 2.3): a pure function of table state, called inside the transaction of
 /// whatever just changed it (a step verdict, or the upload that stores the client's seq 1). It advances the run's verified
-/// prefix over contiguous verified steps whose ends meet the next start, releases pending gems, verifies floors, ends a
-/// won run, and rolls a run back (2.4) when a step is rejected or a link is broken. Running it twice changes nothing: the
+/// prefix over contiguous verified steps whose ends meet the next start (writing each action's <c>ActionVerified</c>, which
+/// Economy pays from: spec economy-split E3), verifies floors, ends a won run, and rolls a run back (2.4) when a step is
+/// rejected or a link is broken; a rejection that ends the run writes its final fact, <c>RunRejected</c> (E19). Running it twice changes nothing: the
 /// prefix only moves forward and every write is guarded. No game rule runs here: it compares strings and numbers.
 /// </summary>
 public static class RunAggregator
@@ -84,7 +84,7 @@ public static class RunAggregator
     /// (<paramref name="before"/>) and as the tables hold it now. Every id is deterministic, so a pass run again writes nothing new.
     /// </summary>
     private static async Task WriteFactsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
-        RunRow before, AggregateResult result, DateTimeOffset now, CancellationToken ct)
+        RunRow before, AggregateResult result, DateTimeOffset now, CancellationToken ct, string rejectedReason = RunRejectedReasons.Replay)
     {
         if (await RunFacts.ReadRunAsync(connection, transaction, runId, ct) is not { } after)
         {
@@ -115,6 +115,11 @@ public static class RunAggregator
             await RunFacts.RunEndedAsync(connection, transaction, runId, now, ct);
         }
 
+        if (result.Result == "rejected")
+        {
+            await RunFacts.RunRejectedIfRejectedAsync(connection, transaction, runId, rejectedReason, now, ct);
+        }
+
         await RunFacts.RunVerifiedIfCompleteAsync(connection, transaction, runId, now, ct);
     }
 
@@ -123,7 +128,6 @@ public static class RunAggregator
     {
         var verified = run.VerifiedSeq;
         var floorsVerified = 0;
-        var released = new PendingGems.ReleaseResult(0, 0, 0);
         var statusChanged = false;
 
         // The anchor rule: the client's seq 1 against the server's own rebuilt start.
@@ -174,26 +178,20 @@ public static class RunAggregator
             if (next.Status == "Rejected")
             {
                 var (reason, mismatchSeq) = ReasonOf(next.VerdictJson);
-                // What this pass verified before the bad step counts: floors and gems are settled before the rollback.
-                (int Floors, PendingGems.ReleaseResult Release) settled = advanced
-                    ? await SettleAsync(connection, transaction, runId, verified, now, ct)
-                    : (0, new PendingGems.ReleaseResult(0, 0, 0));
+                // What this pass verified before the bad step counts: its floors are verified before the rollback.
+                var floors = advanced ? await VerifyFloorsAsync(connection, transaction, runId, verified, now, ct) : 0;
                 var rolled = await RollBackAsync(connection, transaction, runId, run, verified, reason, next.StepNo, mismatchSeq,
                     options, now, ct);
-                return rolled with { FloorsVerified = settled.Floors, GemsReleased = settled.Release.Gems, MarksClaimed = settled.Release.Claimed,
-                    AlreadyPaid = settled.Release.AlreadyPaid };
+                return rolled with { FloorsVerified = floors };
             }
 
             var previousEnd = await EndHashAsync(connection, transaction, runId, verified, run.GenesisHash, ct);
             if (!string.Equals(previousEnd, next.StartHash, StringComparison.Ordinal))
             {
-                (int Floors, PendingGems.ReleaseResult Release) settled = advanced
-                    ? await SettleAsync(connection, transaction, runId, verified, now, ct)
-                    : (0, new PendingGems.ReleaseResult(0, 0, 0));
+                var floors = advanced ? await VerifyFloorsAsync(connection, transaction, runId, verified, now, ct) : 0;
                 var rolled = await RollBackAsync(connection, transaction, runId, run, verified, StepMismatchReason.LinkBroken,
                     next.StepNo, next.ToSeq, options, now, ct);
-                return rolled with { FloorsVerified = settled.Floors, GemsReleased = settled.Release.Gems, MarksClaimed = settled.Release.Claimed,
-                    AlreadyPaid = settled.Release.AlreadyPaid };
+                return rolled with { FloorsVerified = floors };
             }
 
             // Spec run-verify 2.6 (user, 2026-12-05): the step that reaches a Lost run's end covers it only when the verifier's
@@ -218,7 +216,7 @@ public static class RunAggregator
 
         if (advanced)
         {
-            (floorsVerified, released) = await SettleAsync(connection, transaction, runId, verified, now, ct);
+            floorsVerified = await VerifyFloorsAsync(connection, transaction, runId, verified, now, ct);
         }
 
         var result = advanced ? "advanced" : "waiting";
@@ -238,15 +236,8 @@ public static class RunAggregator
             result = "won";
         }
 
-        return new AggregateResult(result, verified, floorsVerified, released.Gems, 0, statusChanged, MarksClaimed: released.Claimed,
-            AlreadyPaid: released.AlreadyPaid);
+        return new AggregateResult(result, verified, floorsVerified, statusChanged);
     }
-
-    /// <summary>The floors whose log is now inside the verified prefix, and the gems of the battles inside it.</summary>
-    private static async Task<(int Floors, PendingGems.ReleaseResult Release)> SettleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        Guid runId, int verified, DateTimeOffset now, CancellationToken ct) =>
-        (await VerifyFloorsAsync(connection, transaction, runId, verified, now, ct),
-            await PendingGems.ReleaseAsync(connection, transaction, runId, verified, now, ct));
 
     // ---- rollback and rejection (2.4) -----------------------------------------------------------------------------
 
@@ -264,13 +255,34 @@ public static class RunAggregator
         RunRow run, StepMismatchReason reason, int stepNo, int seq, string kind, DateTimeOffset now, CancellationToken ct) =>
         RollBackCoreAsync(connection, transaction, runId, run, 0, reason, stepNo, seq, true, kind, now, ct);
 
+    /// <summary>
+    /// Spec economy-split E19, F26: an operator closes a run whose step is dead-lettered for good. The terminal rollback the
+    /// verifier would do (the tail after the verified prefix archived, epoch + 1, its <c>run_rollbacks</c> row with reason
+    /// <c>Operator</c>, the client told 1108 with reason <c>Operator</c>) and its facts, the final one <c>RunRejected</c>
+    /// (Operator). The caller holds the run row lock and has checked the run is not final.
+    /// </summary>
+    public static async Task<AggregateResult> RejectByOperatorAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid runId, DateTimeOffset now, CancellationToken ct)
+    {
+        if (await LockAsync(connection, transaction, runId, ct) is not { } run)
+        {
+            return AggregateResult.NoOp();
+        }
+
+        var result = await RollBackCoreAsync(connection, transaction, runId, run, run.VerifiedSeq, null, -1, 0, true, "Operator",
+            now, ct);
+        await WriteFactsAsync(connection, transaction, runId, run, result, now, ct, RunRejectedReasons.Operator);
+        return result;
+    }
+
+    /// <param name="reason">The step's mismatch; null for an operator's reject (recorded and told as <c>Operator</c>).</param>
     private static async Task<AggregateResult> RollBackCoreAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        Guid runId, RunRow run, int rollbackTo, StepMismatchReason reason, int stepNo, int seq, bool terminal, string kind,
+        Guid runId, RunRow run, int rollbackTo, StepMismatchReason? reason, int stepNo, int seq, bool terminal, string kind,
         DateTimeOffset now, CancellationToken ct)
     {
-        // Gems first: it reads the battle sessions the next statements delete.
-        var voidedGems = await PendingGems.VoidAsync(connection, transaction, runId, rollbackTo, now, ct);
-
+        var category = reason is { } mismatch ? CategoryOf(mismatch) : RunRejectedReasons.Operator;
+        // Nothing to unpay (spec economy-split F8): a rollback starts after the verified prefix, and only the prefix's battles
+        // were ever written as ActionVerified, so none of the battles dropped here was paid.
         var voidedSeqs = new List<int>();
         await using (var select = new NpgsqlCommand(
             "SELECT run_seq FROM battle_sessions WHERE run_id = $1 AND run_seq > $2 ORDER BY run_seq", connection, transaction))
@@ -317,7 +329,7 @@ public static class RunAggregator
                 """
                 UPDATE runs SET status = 'Rejected', epoch = $2, last_seq = LEAST(last_seq, $3), rollbacks = rollbacks + 1,
                   end_seq = NULL, ended_at = COALESCE(ended_at, $4), rollback_reason = $5 WHERE run_id = $1
-                """, ct, runId, epoch, rollbackTo, now.ToUniversalTime(), CategoryOf(reason));
+                """, ct, runId, epoch, rollbackTo, now.ToUniversalTime(), category);
         }
         else
         {
@@ -328,7 +340,7 @@ public static class RunAggregator
                   claimed_run_hash = NULL, ended_at = NULL, rollback_reason = $4,
                   current_floor = (SELECT count(*) FROM run_actions WHERE run_id = $1 AND type = 'next_floor' AND seq <= $3)
                 WHERE run_id = $1
-                """, ct, runId, epoch, rollbackTo, CategoryOf(reason));
+                """, ct, runId, epoch, rollbackTo, category);
         }
 
         // The rollback's record (spec drop-kafka 3.3): one row per rollback, keyed by the epoch it starts. A redelivered step
@@ -339,9 +351,9 @@ public static class RunAggregator
             INSERT INTO run_rollbacks (run_id, epoch, rollback_to_seq, rejected_step_no, reason, voided_actions, voided_battles,
               terminal, mismatch_seq, rolled_back_at)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING
-            """, ct, runId, epoch, rollbackTo, stepNo, reason.ToString(), voidedActions, voidedBattles, terminal, seq,
+            """, ct, runId, epoch, rollbackTo, stepNo, reason?.ToString() ?? RunRejectedReasons.Operator, voidedActions, voidedBattles, terminal, seq,
             now.ToUniversalTime());
-        return new AggregateResult(terminal ? "rejected" : "rolled_back", rollbackTo, 0, 0, voidedGems, true, reason, stepNo,
+        return new AggregateResult(terminal ? "rejected" : "rolled_back", rollbackTo, 0, true, reason, stepNo,
             VoidedBattleSeqs: voidedSeqs);
     }
 

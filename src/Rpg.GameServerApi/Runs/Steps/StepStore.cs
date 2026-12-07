@@ -20,14 +20,14 @@ public sealed record StepInput(string RequestJson, IReadOnlyDictionary<string, B
 
 /// <param name="Committed">False: the step was decided already (or voided); nothing changed.</param>
 /// <param name="Aggregate">What the aggregator did in the same transaction.</param>
-/// <param name="Settlements">One per battle the step committed.</param>
-public sealed record StepCommit(bool Committed, AggregateResult? Aggregate, IReadOnlyList<CommitResult> Settlements,
-    IReadOnlyList<BattleRow> Battles);
+/// <param name="Battles">The battles whose verdict the step committed.</param>
+public sealed record StepCommit(bool Committed, AggregateResult? Aggregate, IReadOnlyList<BattleRow> Battles);
 
 /// <summary>
 /// Runs' Postgres access for steps (spec run-verify 2.2, 2.3; moved from the worker by spec economy-split E16). The step verdict
 /// is a guarded <c>UPDATE … WHERE status = 'Pending'</c>: that conditional update, not a lock, is what makes a second copy of a
-/// result a no-op. The battle verdicts, their pending settlement, the aggregator and the facts all share its transaction.
+/// result a no-op. The battle verdicts, the aggregator and the facts all share its transaction (nothing is paid here: spec
+/// economy-split E3).
 /// </summary>
 public sealed class StepStore(NpgsqlDataSource dataSource)
 {
@@ -196,13 +196,13 @@ public sealed class StepStore(NpgsqlDataSource dataSource)
     }
 
     /// <summary>
-    /// The verdict, the battles' verdicts and pending settlements and the aggregator's decision, inside the caller's
+    /// The verdict, the battles' verdicts and the aggregator's decision, inside the caller's
     /// transaction (spec economy-split E5: Runs' verdict consumer, one transaction per result). <see cref="StepCommit.Committed"/>
     /// false: the guarded update found the step decided; nothing was written and the caller rolls back.
     /// The step's attempts are not counted here: Runs counts one each time it serves the step's input.
     /// </summary>
     public static async Task<StepCommit> CommitInAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StepRow step,
-        StepVerdict verdict, SettlementOptions settlement, RunVerifyOptions verify, DateTimeOffset now, CancellationToken ct)
+        StepVerdict verdict, RunVerifyOptions verify, DateTimeOffset now, CancellationToken ct)
     {
         // The run row first, as the uploads and rollbacks do (they lock runs and then touch the steps): the same order on both
         // sides is what keeps the two from deadlocking.
@@ -237,7 +237,7 @@ public sealed class StepStore(NpgsqlDataSource dataSource)
             update.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
             if (await update.ExecuteNonQueryAsync(ct) != 1)
             {
-                return new StepCommit(false, null, [], []);
+                return new StepCommit(false, null, []);
             }
         }
 
@@ -266,7 +266,6 @@ public sealed class StepStore(NpgsqlDataSource dataSource)
         }
 
         var battles = await LoadBattlesAsync(connection, transaction, step, ct);
-        var settlements = new List<CommitResult>();
         var decided = new List<BattleRow>();
         foreach (var result in verdict.Battles)
         {
@@ -277,17 +276,14 @@ public sealed class StepStore(NpgsqlDataSource dataSource)
 
             var battleVerdict = new BattleVerdict(result.Verdict, result.ErrorCode, result.Error, result.Mismatch, result.Outcome,
                 result.Turns, result.FinalStateHash, verdict.VerifierRulesetVersion, result.EngineVersion, now, result.Facts);
-            var commit = await BattleVerdicts.CommitInTransactionAsync(connection, transaction, row, battleVerdict, settlement, now,
-                pending: true, ct);
-            if (commit.Committed)
+            if ((await BattleVerdicts.CommitInTransactionAsync(connection, transaction, row, battleVerdict, now, ct)).Committed)
             {
-                settlements.Add(commit);
                 decided.Add(row);
             }
         }
 
         var aggregate = await RunAggregator.RunAsync(connection, transaction, step.RunId, verify, now, ct);
-        return new StepCommit(true, aggregate, settlements, decided);
+        return new StepCommit(true, aggregate, decided);
     }
 
     /// <summary>

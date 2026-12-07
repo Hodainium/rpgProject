@@ -433,6 +433,7 @@ public class RunFactTests(StackFixture stack)
         (FactTypes.RunEnded, typeof(FactEnvelope<RunEnded>)),
         (FactTypes.ActionVerified, typeof(FactEnvelope<ActionVerified>)),
         (FactTypes.RunVerified, typeof(FactEnvelope<RunVerified>)),
+        (FactTypes.RunRejected, typeof(FactEnvelope<RunRejected>)),
     ];
 
     private static string Generate(Type envelope) => RpgJson.Options.GetJsonSchemaAsNode(envelope).ToJsonString();

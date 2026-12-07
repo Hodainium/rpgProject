@@ -28,7 +28,7 @@ them on 2026-12-06 (section 8).
 | E3 | Payouts | **⚠ deviation. Economy pays only from final facts: a battle's reward is paid when its `ActionVerified` arrives on `run.verified`, which gains the battle's replay facts (`Facts`, `Outcome`). No pending gems, no release, no void.** `PendingGems` and the pending settlement are deleted | A rollback only ever voids the tail **after** the verified prefix (`RunAggregator.RollBackCoreAsync` voids `> verified`), so an action inside the prefix is final (G22, I1-I3). Paying from the verified stream gives the same money at the same moment (today a row is released exactly when the prefix reaches it) with **no compensation and no state machine across a service boundary**: a rolled-back battle never reaches `run.verified`. The cost: the wallet's ledger no longer shows *pending* rows (the game does not read them). |
 | E4 | Stateless verifiers: how a worker gets its input | **Claim check.** The job on `verify.steps` stays a small pointer (`VerifyStepJob`, unchanged); the worker fetches the `StepRequest` from Runs over HTTP (`GET /internal/v1/runs/{runId}/steps/{epoch}/{stepNo}/input`), runs Godot, and **publishes the result on `verify.verdicts`**. The worker has no Postgres and no Redis | Target-architecture 4 says "Runs builds the `StepRequest` and puts it on the job". It cannot be built at upload time: a step's start is the *verifier's own* end state of the previous step when it exists (hash-id-lists H12) and step 1 starts from the genesis snapshot the genesis job writes, so the input is only known when the job runs. Runs still builds it (the same code, moved); the worker asks at run time. **Considered: carry the request in the job** (forces Runs to delay jobs until their inputs exist, and loses H12's verified start), **the relay builds it at publish time** (puts run logic in the relay). |
 | E5 | Applying verdicts | **Runs consumes `verify.verdicts` (group `rpg-runs-verdicts`, keyed by run id) and applies each in one transaction**: the guarded step update (`WHERE status = 'Pending'`), the battle verdicts, the genesis or verified snapshot, `RunAggregator`, the run facts, then the Redis invalidations; idempotent by step (the guard) | Verdicts change run state (the stairs gate 1107, rollback epochs, a win becoming Won) and only Runs may decide those (target-architecture 4). Keyed by run so one run's verdicts are applied by one consumer at a time; order still does not matter (the aggregator accepts any order). |
-| E6 | Exactly once, worker side | **⚠ deviation (spec `kafka-jobs` committed offsets after a Postgres commit; the worker no longer has one). Kafka transactions** (user, 2026-12-06). The stateless worker is consume → produce: **after** Godot finishes it begins a transaction, produces the result to `verify.verdicts` (or the job to its next retry topic, or to `verify.steps.dlq` with the dead-letter result), adds the job's offset with `SendOffsetsToTransaction` and the consumer's group metadata, and commits. `RetryRelay` (retry topics → `verify.steps`) does the same. One transactional producer per worker process, `transactional.id` = `verifier-{workerId}`; finished slots commit one after another through it. **Every consumer of these topics reads `isolation.level = read_committed`** (pinned in config, not left to the default). **Runs keeps its step guard** | The textbook case for Kafka's exactly-once: read from Kafka, write to Kafka, commit the input offset in the same transaction, so a crash between publish and commit can no longer show a verdict twice, and a zombie worker of an older group generation is fenced by the coordinator. The transaction is short (opened after the replay, milliseconds against seconds of Godot). It covers Kafka to Kafka only: Runs writes the verdict into Postgres, which no Kafka transaction can include, so the guard (`WHERE status = 'Pending'`) stays as the idempotent-consumer pattern at that boundary. One pattern per boundary: the outbox for Postgres → Kafka, transactions for Kafka → Kafka, idempotent consumers for Kafka → Postgres. **Spike first (PR 2):** prove on the pinned Redpanda and `Confluent.Kafka` versions that offsets sent with group metadata commit and abort with the transaction and that a fenced producer is refused; if not, the worker falls back to at-least-once with the guard, which is already correct. |
+| E6 | Exactly once, worker side | **⚠ deviation (spec `kafka-jobs` committed offsets after a Postgres commit; the worker no longer has one). Kafka transactions** (user, 2026-12-06). The stateless worker is consume → produce: **after** Godot finishes it begins a transaction, produces the result to `verify.verdicts` (or the job to its next retry topic, or to `verify.steps.dlq` with the dead-letter result), adds the job's offset with `SendOffsetsToTransaction` and the consumer's group metadata, and commits. `RetryRelay` (retry topics → `verify.steps`) does the same. One transactional producer per worker process, `transactional.id` = `verifier-{workerId}`; finished slots commit one after another through it. **Every consumer of these topics reads `isolation.level = read_committed`** (pinned in config, not left to the default). **Runs keeps its step guard** | The textbook case for Kafka's exactly-once: read from Kafka, write to Kafka, commit the input offset in the same transaction, so a crash between publish and commit can no longer show a verdict twice, and a zombie worker of an older group generation is fenced by the coordinator. The transaction is short (opened after the replay, milliseconds against seconds of Godot). It covers Kafka to Kafka only: Runs writes the verdict into Postgres, which no Kafka transaction can include, so the guard (`WHERE status = 'Pending'`) stays as the idempotent-consumer pattern at that boundary. One pattern per boundary: the outbox for Postgres → Kafka, transactions for Kafka → Kafka, idempotent consumers for Kafka → Postgres. **Dead-letter copies (user 2026-12-07, PR 3 review):** a fact consumer (`FactConsumerHost`: Analytics, Runs' verdicts, Economy's payouts) parks a message in its own table in the same transaction as its offset handling and also copies it to its `.dlq` topic directly, not through the outbox. That is not a publication: the parked row is the record, the copy is for inspection only and may be lost or duplicated, and every redrive and every alert reads the parked tables (`parked_events`, `parked_verdicts`, `economy_parked_events`, open dead-lettered `run_steps`), never a `.dlq` topic. **Spike first (PR 2):** prove on the pinned Redpanda and `Confluent.Kafka` versions that offsets sent with group metadata commit and abort with the transaction and that a fenced producer is refused; if not, the worker falls back to at-least-once with the guard, which is already correct. |
 | E7 | Run start | **Synchronous: Economy is a hard dependency of starting a server run** (user, 2026-12-06). Runs calls `POST /internal/v1/accounts/{playerId}/run-start` with the new run id, the session and the party **before it inserts the run**. In one Economy transaction under its account lock: the session fence (1412), the ownership check (1409), the card pool snapshot, and **the run lock** (`run_locks`, E8). Runs then commits its run with that pool. Timeout 3 s, behind a circuit breaker | Target-architecture 5: a synchronous call when the answer decides the request. Ownership is a **precondition** of the run (it decides the party, the item pool the floors are generated from and the pool the verifier replays against), not a consequence, so it is answered before the run exists; the consequences (payouts) stay asynchronous. **Considered and dropped the same day: an optimistic start confirmed later by Economy** (no dependency, but a client-claimed pool, confirm and refuse facts back to Runs, final facts held until confirmation, end-before-start tombstones and runs rejected several floors in). |
 | E8 | The dust lock | **⚠ deviation (target-architecture 7 offered a fact-driven view or a call per dust). Taken by the run-start call (E7) in its transaction, released by that run's `RunEnded`** from `run.facts` (only when the run id matches). A dust of a card acquired at or before the lock's time is refused 1403 naming the run, as today. **Orphans:** if Runs fails after Economy answered, the lock names a run that does not exist. It is replaced by the player's next start (one lock per player), and a lock whose `RunStarted` has not arrived within 10 minutes is **checked on demand** when a dust meets it: `GET /internal/v1/runs/{runId}` on Runs, 404 → the lock is dropped and the dust goes on; Runs unreachable → the dust is refused (the safe side) | Economy orders one account's actions under its account lock, so a dust and a start are ordered there: dust first → the card leaves the pool; start first → the card is locked. **No window at the start.** A late `RunEnded` only keeps the lock longer (the safe direction). The on-demand check replaces the first draft's background sweeper: the rare case is handled where it matters, with no periodic calls. |
 | E9 | Economy down | **Server run starts are refused: 503, `errorCode` 1501, `Retry-After: 5`**, fast once the circuit breaker is open. **Runs already in progress keep playing, uploading and verifying**; their payouts wait and catch up. The game offers its existing **Go offline** (a local run, nothing rewarded). Card, pack and wallet screens answer 503 1501 (E2) | The user's choice. The outage cost is stated plainly: new server runs wait for Economy; play in progress does not. A core-classes-only run was considered (target-architecture 11) and not chosen: a second pool rule and client mode for an outage case. |
@@ -406,7 +406,17 @@ payout delay, lag in the spike, recovery time.
 | 5 | `feat/economy-split-facts` | E15: Economy's outbox and relay, `economy.facts`, schemas | F27; every fact tested |
 | 6 | `feat/economy-split-contract` | E12: migration 0022, the load measurement (first: does `tools/load_baseline.sh` use the compose verifier? then fix its route to the API, see PR 2's record), docs (target architecture: 4h built, the run start's dependency and the dust lock as decided here; game-analytics G22 gains `RunRejected`; roadmap; system map; root `CLAUDE.md` rows for `Rpg.EconomyApi`, the worker and the API) | measurement recorded in this spec |
 
-PRs 1-3 change no service boundary and can each be reverted alone; PR 4 is the one with a cutover (2.6).
+PRs 1-3 change no service boundary and can each be reverted alone; PR 4 is the one with a cutover (2.6). PR 3's
+migration keeps `pending` in the ledger's status check and its index for that (a reverted PR 3 writes pending rows again);
+Economy's own `wallet_ledger` (PR 4) is created with `released | voided` only, and Runs' copy is dropped in PR 6. One
+loss on a revert of PR 3: a battle pending at its deploy and not yet paid from its fact stays unpaid (0021 voided its row,
+and PR 2's code releases only pending rows).
+
+**PR 4 checklist (carried from PR 3, user 2026-12-07):**
+- The payout consumer adds `run.facts` (`RunStarted` / `RunEnded` for `run_locks`, 2.2); PR 3 reads `run.verified` only.
+- The copy command handles Runs' `economy_parked_events`: it refuses to run while any remain (redrive or resolve them
+  first), or copies them; and it copies `economy_processed_events`, so no paid fact is paid again in Economy.
+- `wallet_ledger` in Economy's database: status `released | voided` only (the tightening PR 3 left out, section 7).
 
 ## 8. Questions
 
@@ -625,3 +635,134 @@ What was built:
   its awk never saw the busy-slots line; `busy_slots` strips `\r` only. `tools/dotnet_test.sh` idles out after 600 s, not
   300 s: run one project at a time (`--max-parallel-test-modules 1`), the worker suite prints nothing for about 5.5 minutes.
   The two e2e scenarios that need the bot to win are logged in the roadmap's open issues (fix planned for PR 3 or 4).
+
+### PR 3, payouts from final facts (built 2026-12-06, `feat/economy-split-payouts`)
+What was built:
+- **Contracts:** `ActionVerified` gains `Facts` and `Outcome` (left out of the JSON when null; schema v1 regenerated, additive,
+  BACKWARD-compatible with the committed v1 in Redpanda's registry, checked by hand against the old file and by
+  `TheCommittedSchemas_AreBackwardCompatible_InTheSchemaRegistry`); `RunRejected` (`FactTypes.All`, topic `run.verified`,
+  schema `RunRejected.v1.json`), `RunRejectedReasons` (Replay, Operator), `EconomyRunFacts` (group `rpg-economy-runs`,
+  dead letter `economy-runs.dlq`); `FactIds.RunRejected` (`run-rejected:{runId}`); `ApiErrors.RunAlreadyFinal` 1109. Goldens
+  `fact-action-verified-battle-facts.v1.json`, `fact-run-rejected.v1.json`.
+- **Runs:** `RunFacts.VerifiedRowAsync` reads each Verified battle's stored verdict (`battle_sessions.verdict`: `facts`,
+  `outcome`) into its `ActionVerified`; the one-time backfill (G12) writes them without (its history was paid by the old
+  path; F5's "pre-4h facts"). The final fact (E19): `runs.final_fact`, claimed by `ClaimFinalAsync` (`UPDATE ... WHERE final_fact IS
+  NULL`, new / again / taken) before `RunVerified` or `RunRejected` is written; `RunRejectedIfRejectedAsync` from the
+  aggregator (reason Replay) and the operator endpoint (Operator); `RejectedAt` is the rejection time. `RunAggregator` no
+  longer settles or voids anything (F8: the rollback starts after the prefix); `BattleVerdicts.CommitInTransactionAsync` and
+  `StepStore.CommitInAsync` only commit verdicts. `Ops/RunRejectEndpoints.cs`: `POST /api/v1/admin/runs/{runId}/reject
+  {reason}` (ops-admin): under the run row lock, 404 unknown, 409 1109 (`finalFact`, `status`) when the run has its final fact
+  or is complete (the shared check's rule: Won, or Lost / Abandoned verified to its end, with a Verified genesis step when
+  nothing was uploaded), else the verifier's own terminal rollback
+  (`RunAggregator.RejectByOperatorAsync`: the tail after the verified prefix archived, epoch + 1, a `run_rollbacks` row and
+  `rollback_reason` `Operator`, so the client is told 1108) with its facts (`RunRolledBack`, `RunEnded` Rejected, `RunRejected`
+  Operator), a Pending genesis step voided, the run's and the archived battles' caches cleared (`RunSummaryCache.VoidBattlesAsync`),
+  204.
+- **Economy (hosted by the API):** `Economy/RunPayouts.cs`, a `FactConsumerHost` handler in `rpg-economy-runs` on
+  `run.verified` (parked in `economy_parked_events`, dead letters on `economy-runs.dlq`); a battle's `ActionVerified` with
+  `Outcome = Victory` and `Facts` is paid in one transaction with `economy_processed_events` through
+  `ChallengeSettlement.SettleAsync` (no `pending`, no ruleset in `SettlementContext`; the cycle at `ReceivedAt` + the dev
+  offset). A fact of another type or schema version, or without a player or run, is parked, never paid. `PendingGems.cs`
+  is deleted. `ChallengeSettlement` checks the battle's ledger key before claiming the mark, so a mark is never claimed
+  without its payment. `POST /api/v1/admin/economy-runs/redrive` (ops-admin). The wallet key is invalidated after the commit.
+- **Migration `0021_final_facts.sql`:** pending ledger rows voided (`superseded`, key suffixed `#voided:<id>`); the status
+  check and the `wallet_ledger_pending` index stay, so PR 3 reverts alone (section 7; user 2026-12-07); `runs.final_fact`
+  filled from the outbox's `RunVerified` rows and from Rejected runs; `economy_processed_events`, `economy_parked_events`,
+  `final_fact_backfill` (one marker row). **No deploy step:** at startup `Ops/FinalFactBackfill.cs` (a one-shot hosted job,
+  the marker row taken `FOR UPDATE SKIP LOCKED`, 200 Rejected runs per transaction in `run_id` order, `done_at` once none
+  is left) writes each Rejected run's `RunRejected` through the normal writer (`RunFacts.RunRejectedBackfillAsync`, the
+  claim is "again"): reason `Operator` when `rollback_reason` says so, else `Replay`; `RejectedAt` its `ended_at`;
+  idempotent by fact id. The analytics backfill (`RunFacts.BackfillRunAsync`) writes it too for a Rejected run from
+  before the cutover.
+- **Settlement switched off pauses the payouts** (user 2026-12-07): `Settlement:Enabled` false stops the payout consumer
+  (`EconomyRunsOptions.Runs`); the facts wait on `run.verified` and are paid once it is back on, each decided at its
+  battle's `ReceivedAt`, so a late payout is the same payout. The lag grows meanwhile (`EconomyPayoutsLagging` fires, as it
+  should). The economy redrive is refused (409) while paused; a redriven fact's age is not recorded as a payout delay; an
+  `ActionVerified` without its payload, action or battle is parked, never committed as unused (review round 4).
+- **Fact counters after the commit** (user 2026-12-07): `FactMetrics`' written, skipped and final-fact counters record into
+  a `FactTally` (Rpg.Hosting, an `AsyncLocal`) that each fact-writing transaction opens and commits after its own commit
+  (`RunStore` start / end / actions / resume, `VerdictApplier`, `FactBackfill`, the operator reject, `FactRedrive`, which
+  discards what a failed handle rolled back to its savepoint); a rolled-back transaction counts nothing.
+- **Observability:** `rpg_economy_payouts_total{result}`, `rpg_economy_gems_paid_total`, `rpg_economy_payout_delay_seconds`,
+  `rpg_economy_consumer_*`, `rpg_economy_runs_parked`, `rpg_final_facts_total{fact, reason}`; the lag monitor reads
+  `rpg-economy-runs` (`rpg_verify_consumer_lag{topic="economy-runs"}`) and counts both parked tables every pass
+  (`RunStore.ParkedAsync`: `rpg_verdicts_parked` was only set on a redrive since PR 2, so `VerdictsParked` could not fire). Gone: `rpg_settlements_total`,
+  `rpg_ledger_transitions_total`, `rpg_gems_pending`. Grafana: the settlements panel reads the payouts, a new delay / lag /
+  parked panel, the pending-gems panel shows gems paid and final facts. Alerts `EconomyPayoutsLagging` (p99 delay over 60 s
+  or a growing backlog, 5 minutes) and `EconomyPayoutsParked`. Analytics reads `RunRejected` as `unused` (it has the
+  rejection from `RunEnded`).
+- **Tests:** worker suite (Runs' classes in process; `DrainPayoutsAsync` hands the outbox's `ActionVerified` rows to the
+  production consumer after each step, `AutoPay` off for the broker test): `PayoutTests` (F3 `Payout_DuplicateFact_PaysOnce`,
+  F4 `PayoutConsumer_KilledAfterCommit` on Redpanda, F5 `Payout_ReplayFromZero_NoDoublePay`, F6
+  `Pending_Superseded_PaidOnceByFact` from a 0020 database, F8 `Rollback_NeverTouchesPaidBattles`, the facts and outcome
+  on `ActionVerified`, an unknown version refused); `RecordedRunPayoutTests`: one recorded fixture (two players, four runs,
+  a flawless completion, a rejected and replayed battle, a rejected run, a defeat, a boss without a rule) whose
+  `wallets`, `completion_marks` and released ledger rows are dumped (ids and times replaced) to
+  `golden/recorded_run_payouts.json`, written from the old pending path before it was deleted and matched unchanged by the
+  new one. API: `FinalFactTests` (F25 `FinalFact_ExactlyOnce`, F26 `FinalFact_OperatorReject`, a complete run refused, the
+  `received_at = submitted_at` pin on the real upload), `Monitor_CountsTheParkedResultsAndFacts`,
+  `TheBackfill_WritesNoFacts_SoItPaysNothing`, `TheBackfill_WritesARejectedRunsRunRejected`, `AtStartup_EveryRejectedRun_GetsItsRunRejected_Once`,
+  `OperatorReject_NeverTouchesTheVerifiedPrefix`, `RunAlreadyFinal_Is1109` (Contracts),
+  `UnreadableVerdictFacts_AreCounted_AndPayNothing`, `RunsAwaitingFinalFact_AreCounted_AndListedOldestFirst`,
+  `SettlementSwitchedOff_PausesThePayouts_AndTheBattleIsPaidOnceItIsBackOn`, `FactTallyTests` (Hosting); Analytics reads
+  `RunRejected` as unused. The settlement tests assert the new
+  metric and no pending or voided rows.
+- **e2e:** the reward scenarios' metric lines read `rpg_economy_payouts_total`; `verify_battle` checks
+  `rpg_economy_consumer_events_total{type="ActionVerified"}` where it checked pending transitions. All 36 green on 2026-12-07
+  (the batch of 34 at `-j 4`, then `auth_keycloak_down` and `outbox_kafka_down` alone), with the e2e partition change below.
+
+- **From the review, decided by the user 2026-12-07:**
+  - **Unreadable verdict facts:** Runs logs an error (battle, run, seq) and counts `rpg_verdict_facts_unreadable_total` when a
+    Verified battle's stored verdict has facts that do not read; its `ActionVerified` goes out without `Facts` (the run is
+    not held for a server bug) and pays nothing. Alert `VerdictFactsUnreadable`. Runbook below.
+  - **The payout consumer's wallet invalidation** uses the API's short-timeout Redis client (`VerdictRedisConnection`, 1 s),
+    one delete per batch, skipped at once when it is not connected; a copy left behind expires with its 60 s TTL.
+  - **Runs awaiting their final fact (F26):** gauge `rpg_runs_awaiting_final_fact` (Lost or Abandoned, no final fact, a step
+    of the current epoch dead-lettered for good; counted by `BattleVerifyMonitor`), alert `RunsAwaitingFinalFact` (above 0
+    for 15 minutes), and `GET /api/v1/admin/runs/awaiting-final-fact?limit=&after=` (ops-admin; oldest end first, limit
+    1..500, default 100, `next` cursor `{ticks}.{runId:N}`; each run with its oldest dead-lettered step and reason).
+  - **Dead-letter copies** are not publications (E6, root `CLAUDE.md`): the parked tables are the record, and every
+    dead-letter alert reads them. `VerifyDeadLetters` now reads `rpg_verify_dlq_messages` (open dead-lettered steps in
+    Postgres) instead of the worker's `rpg_step_jobs_total{result="dead_letter"}`.
+  - **e2e:** `tools/e2e.sh` gives each scenario's fact topics 2 partitions and the dead-letter topics 1: at `-j 4` with
+    the production 12 / 4 (and PR 3's `economy-runs.dlq`) the dev broker (`--memory 1G`) refused to create topics.
+
+- **Review round 5 (fixed):** `VerdictFactsUnreadable` also fires on a series new in the last 10 minutes (the counter
+  first appears at 1, where `increase()` reads 0); any deserialization failure is treated as unreadable, and its log line
+  is written once the transaction commits (`FactTally.OnCommit`), so log and counter agree; `FinalFactBackfill` pauses 1 s
+  between batches (the shared relay); the economy redrive is refused whenever the consumer is off (`EconomyRunsOptions.Runs`);
+  the operator reject counts `rpg_run_verdicts_total{result="rejected_operator"}`, not a replay rejection; 0021 adds the
+  partial index `runs_awaiting_final_fact`; the e2e worker gets the same small fact partitions.
+
+**Runbook: unreadable verdict facts** (alert `VerdictFactsUnreadable`)
+1. Find the battles: the API log line "its stored verdict's facts do not read" names each battle, run and seq; the counter
+   says how many. Fix the cause (the verdict writer's and reader's `BattleFacts` contract) first.
+2. For each battle, read what it earned from its stored verdict (`battle_sessions.verdict -> 'facts'`, by hand) and the
+   rules in force at its `submitted_at` (`reward_rules`), as `ChallengeSettlement` would.
+3. Credit each (character, challenge) in **one transaction** with all three rows the payout writes, never the ledger row
+   alone:
+   - `completion_marks` (player, character, challenge, cycle key from the battle's `submitted_at`, battle id): without it
+     a later battle in the same cycle pays that challenge again;
+   - `wallet_ledger` with `idempotency_key = 'mark:{battleId}:{character}:{challengeId}'`, `reason = 'completion_mark'`,
+     status `released`, `released_at` now: the payout checks this key first, so a later automatic payout of the same
+     battle (a re-emitted fact) pays nothing;
+   - the wallet (`gems + amount`, `account_version + 1`).
+4. Say so to the player: any other consumer of `Facts` never saw those completions either (Challenges' progress, 4j, when
+   it exists, and Analytics' completion views). There is no tool for this; it should never be needed.
+
+**Differences from the text above, to confirm with the user:**
+- **The consumer reads `run.verified` only.** 2.2 also subscribes `run.facts` (for `run_locks`), which arrive with PR 4.
+- **Payout labels:** section 5's set plus `no_reward` (a verified battle that is not a victory or reaches nothing).
+- **`economy_processed_events` and `economy_parked_events` live in Runs' database (0021)** while the consumer is hosted by
+  the API; they move to `rpg_economy` with PR 4 (3.5 names them there).
+- **Old Rejected runs** get `final_fact = 'rejected'` from 0021 and their `RunRejected` from the startup job
+  `FinalFactBackfill`; no deploy step (decided by the user 2026-12-07).
+- **The operator reject also refuses a complete run without its final fact** (409, `status` in the body) and is the
+  verifier's terminal rollback with reason `Operator` (a `run_rollbacks` row whose `reason` is `Operator`, not a
+  `StepMismatchReason`; no anti-cheat event), both from the review. F26's "listed for ops" is the awaiting-final-fact gauge,
+  alert and list (above).
+- **Settlement switched off pauses the payouts** instead of skipping them as the old path did (decided by the user
+  2026-12-07).
+- **`rpg_final_facts_total` lives in `FactMetrics`** (both services write facts), reason `none` for `RunVerified`. It and
+  every other fact counter count after the commit (`FactTally`, decided by the user 2026-12-07; before, they counted
+  inside the transaction).

@@ -9,10 +9,13 @@ using Confluent.Kafka.Admin;
 using Rpg.Contracts.Battle;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
+using Rpg.GameServerApi.Economy;
 using Rpg.GameServerApi.Infrastructure;
 using Rpg.GameServerApi.Migrations;
 using Rpg.GameServerApi.Observability;
+using Rpg.GameServerApi.Runs;
 using Rpg.GameServerApi.Runs.Steps;
+using Rpg.Hosting.Facts;
 using Rpg.Verification;
 using StackExchange.Redis;
 
@@ -128,7 +131,19 @@ public sealed class WorkerHarness : IAsyncDisposable
     public BattleSettler Processor => _settler ??= new BattleSettler(Services, Runner);
 
     /// <summary>A job through the worker's processor and, for what it publishes, Runs' applier: the pipeline in one call.</summary>
-    public StepPipeline Steps => _steps ??= new StepPipeline(Services);
+    public StepPipeline Steps => _steps ??= new StepPipeline(Services, ct => AutoPay && SettlementOn ? DrainPayoutsAsync(ct) : Task.CompletedTask);
+
+    /// <summary>Settlement switched off pauses the payout consumer (user 2026-12-07): the drain waits, as the consumer would.</summary>
+    private bool SettlementOn =>
+        Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<SettlementOptions>>().Value.Enabled;
+
+    /// <summary>Off: <see cref="Steps"/> leaves the facts in the outbox (a test that feeds the payout consumer through Kafka).</summary>
+    public bool AutoPay { get; set; } = true;
+
+    /// <summary>The payout consumer (spec economy-split E3) on this harness's topics; started by the tests that need a broker.</summary>
+    public FactConsumerHost<RunPayouts> PayoutConsumer => Services.GetRequiredService<FactConsumerHost<RunPayouts>>();
+
+    public RunPayouts Payouts => Services.GetRequiredService<RunPayouts>();
 
     private StepPipeline? _steps;
 
@@ -210,6 +225,8 @@ public sealed class WorkerHarness : IAsyncDisposable
         services.AddSingleton<BuildInfo>();
         services.AddSingleton<RpgMetrics>();
         services.AddStepVerification();
+        services.AddSingleton<RunSummaryCache>();
+        services.AddRunPayouts();   // spec economy-split E3: driven by DrainPayoutsAsync, never started on a broker here
         services.AddSingleton<IStepInputSource, LocalStepInputSource>();
         var provider = services.BuildServiceProvider();
         await provider.GetRequiredService<RedisConnection>().StartAsync(CancellationToken.None);
@@ -366,6 +383,56 @@ public sealed class WorkerHarness : IAsyncDisposable
         return stepNo;
     }
 
+    private long _paidUpTo;
+
+    /// <summary>
+    /// Pays what the verified prefix has reached so far (spec economy-split E3), standing in for the relay, the broker and the
+    /// payout consumer: every <c>ActionVerified</c> outbox row written since the last call is split into one message per fact,
+    /// with the headers the Kafka sink gives it, and handed to the production consumer (<see cref="RunPayouts"/>) as one batch.
+    /// The real path through Redpanda has its own tests (API suite, <c>PayoutTests</c>).
+    /// </summary>
+    public async Task<IReadOnlyList<string>> DrainPayoutsAsync(CancellationToken ct)
+    {
+        var messages = new List<FactMessage>();
+        await using (var command = Command(
+            "SELECT seq, key, payload::text FROM outbox WHERE type = $1 AND seq > $2 ORDER BY seq",
+            [Rpg.Contracts.Facts.FactTypes.ActionVerified, _paidUpTo]))
+        await using (var reader = await command.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                _paidUpTo = reader.GetInt64(0);
+                messages.AddRange(PayoutMessages(reader.GetString(1), reader.GetString(2), messages.Count));
+            }
+        }
+
+        return messages.Count == 0 ? [] : await Services.GetRequiredService<RunPayouts>().HandleBatchAsync(messages, ct);
+    }
+
+    /// <summary>One outbox row of facts as the Kafka sink publishes it: one message per envelope, with its headers.</summary>
+    public static IEnumerable<FactMessage> PayoutMessages(string key, string payloadJson, int offset = 0)
+    {
+        using var document = JsonDocument.Parse(payloadJson);
+        var envelopes = document.RootElement.ValueKind == JsonValueKind.Array
+            ? document.RootElement.EnumerateArray().ToList()
+            : [document.RootElement];
+        var list = new List<FactMessage>();
+        foreach (var envelope in envelopes)
+        {
+            var occurred = envelope.GetProperty("occurredAt").GetDateTimeOffset().ToUnixTimeMilliseconds();
+            list.Add(new FactMessage("run.verified", "run.verified", 0, offset + list.Count, System.Text.Encoding.UTF8.GetBytes(key),
+                System.Text.Encoding.UTF8.GetBytes(envelope.GetRawText()),
+            [
+                new("message-id", System.Text.Encoding.UTF8.GetBytes(envelope.GetProperty("eventId").GetGuid().ToString("D"))),
+                new("fact-type", System.Text.Encoding.UTF8.GetBytes(envelope.GetProperty("type").GetString()!)),
+                new("schema-version", "1"u8.ToArray()),
+                new("occurred-at", System.Text.Encoding.UTF8.GetBytes(occurred.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+            ]));
+        }
+
+        return list;
+    }
+
     public static VerifyStepJob StepJobOf(SeededRun run, int stepNo, int epoch = 0) =>
         new(run.RunId, epoch, stepNo, FakeGodotProcess.Version, DateTimeOffset.UtcNow);
 
@@ -465,7 +532,7 @@ public sealed class WorkerHarness : IAsyncDisposable
 
         _disposed = true;
         Metrics.Dispose();
-        foreach (var service in new Microsoft.Extensions.Hosting.BackgroundService[] { StepConsumer, RetryRelay, VerdictConsumer })
+        foreach (var service in new Microsoft.Extensions.Hosting.BackgroundService[] { StepConsumer, RetryRelay, VerdictConsumer, PayoutConsumer })
         {
             try
             {
@@ -598,6 +665,26 @@ public sealed class KafkaTools : IDisposable
     }
 
     public string Topic(string name) => Prefix + name;
+
+    /// <summary>The run fact topics and their dead-letter topics (Runs' outbox relay would create them).</summary>
+    public async Task EnsureFactTopicsAsync(WorkerHarness worker)
+    {
+        var options = worker.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<KafkaOptions>>().Value;
+        await VerifyKafka.EnsureFactTopicsAsync(_admin, options, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+            CancellationToken.None);
+    }
+
+    /// <summary>A fact message as the outbox sink produced it (its key, body and headers).</summary>
+    public Task<DeliveryResult<string, byte[]>> ProduceFactAsync(FactMessage message)
+    {
+        var headers = new Headers();
+        foreach (var (name, value) in message.Headers)
+        {
+            headers.Add(name, value);
+        }
+
+        return ProduceAsync(message.Name, System.Text.Encoding.UTF8.GetString(message.Key!), message.Value, headers);
+    }
 
     /// <summary>A step job as the outbox relay produces it: key runId:stepNo, a message-id, x-attempt 0.</summary>
     public Task<DeliveryResult<string, byte[]>> PublishStepAsync(VerifyStepJob job, int? partition = null, Headers? headers = null) =>

@@ -3,6 +3,7 @@ using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
 using Rpg.GameServerApi.Infrastructure;
 using Rpg.GameServerApi.Observability;
+using Rpg.Verification;
 using StackExchange.Redis;
 
 namespace Rpg.GameServerApi.Runs;
@@ -78,6 +79,35 @@ public sealed class RunSummaryCache(RedisConnection redis, RpgMetrics metrics, I
         {
             metrics.CacheError("delete");
             logger.LogWarning("Redis delete of {Keys} failed: {Message}", string.Join(", ", keys), ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Battles moved to <c>battle_sessions_voided</c> outside a verdict (spec economy-split E19, the operator reject): their
+    /// tombstones first (a reader's refill checks them), then their cached session and verdict. Fails open, as every write here.
+    /// </summary>
+    public async Task VoidBattlesAsync(Guid runId, IReadOnlyCollection<int> seqs)
+    {
+        if (seqs.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var database = Database();
+            foreach (var seq in seqs)
+            {
+                await database.StringSetAsync(VerifyPolicy.VoidedKey(runId, seq), "1", VerifyPolicy.VoidedTtl);
+            }
+
+            await database.KeyDeleteAsync(seqs.SelectMany(seq => new RedisKey[]
+                { VerifyPolicy.VerdictKey(runId, seq), VerifyPolicy.SessionKey(runId, seq) }).ToArray());
+        }
+        catch (Exception ex) when (RedisConnection.IsError(ex))
+        {
+            metrics.CacheError("delete");
+            logger.LogWarning("Redis invalidation of run {Run}'s voided battles failed: {Message}", runId, ex.Message);
         }
     }
 

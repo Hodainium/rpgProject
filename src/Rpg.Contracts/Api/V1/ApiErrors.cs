@@ -14,6 +14,7 @@ public static class ApiErrors
     public const int UploadIncomplete = 1106;         // 409, extension `lastSeq`: stairs or end before the log is in
     public const int PreviousFloorUnverified = 1107;  // 409 + Retry-After: the floor just played is not verified yet (spec run-verify 2.6)
     public const int RunRolledBack = 1108;            // 409, extensions `epoch`, `rollbackSeq`, `reason`: the verifier rolled the run back (spec run-verify 2.4)
+    public const int RunAlreadyFinal = 1109;          // 409, extension `finalFact`: an operator reject of a run that has its final fact already (spec economy-split E19)
     public const int RewardRuleInvalid = 1301;        // 400: unknown kind or currency, amount out of range, bad id
     public const int AdminRequired = 1302;            // 403: the economy-admin role is missing
     public const int RunsInternalRequired = 1305;     // 403: an /internal/** endpoint without the runs-internal role (spec economy-split E11)

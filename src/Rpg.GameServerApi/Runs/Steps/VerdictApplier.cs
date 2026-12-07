@@ -8,6 +8,7 @@ using Rpg.Contracts.Serialization;
 using Rpg.GameServerApi.Migrations;
 using Rpg.GameServerApi.Observability;
 using Rpg.Verification;
+using Rpg.Hosting.Facts;
 
 namespace Rpg.GameServerApi.Runs.Steps;
 
@@ -17,13 +18,13 @@ namespace Rpg.GameServerApi.Runs.Steps;
 public sealed record VerdictApplied(string Result, Func<CancellationToken, Task>? AfterCommit = null);
 
 /// <summary>
-/// Applies one worker result (spec economy-split E5, 2.1): a verdict is the guarded step update, the battles' verdicts and
-/// their pending settlement, the genesis or verified snapshot and the aggregator, in one transaction; a dead-letter result
+/// Applies one worker result (spec economy-split E5, 2.1): a verdict is the guarded step update, the battles' verdicts, the
+/// genesis or verified snapshot and the aggregator (and with it the run facts), in one transaction; a dead-letter result
 /// marks the step. Idempotent by step: a second copy finds it decided and is a <c>duplicate</c>. After the commit, the
 /// metrics and the Redis invalidations (fail open), as the worker did them before.
 /// </summary>
 public sealed class VerdictApplier(NpgsqlDataSource dataSource, MigrationRunner migrations, VerdictCache cache, RpgMetrics metrics,
-    IOptions<SettlementOptions> settlement, IOptions<RunVerifyOptions> verify, TimeProvider clock, ILogger<VerdictApplier> logger)
+    IOptions<RunVerifyOptions> verify, TimeProvider clock, ILogger<VerdictApplier> logger)
 {
     /// <summary>Tests: runs between the commit and the return, where the consumer could die before its offset commit.</summary>
     public Func<Task>? AfterCommitHook { get; set; }
@@ -36,9 +37,11 @@ public sealed class VerdictApplier(NpgsqlDataSource dataSource, MigrationRunner 
         await migrations.EnsureMigratedAsync(ct);
         await using (var connection = await dataSource.OpenConnectionAsync(ct))
         {
+            using var factTally = FactTally.Begin();
             await using var transaction = await connection.BeginTransactionAsync(ct);
             applied = await ApplyInAsync(connection, transaction, result, ct);
             await transaction.CommitAsync(ct);
+            factTally.Commit();   // the fact counters, now the transaction committed
         }
 
         if (AfterCommitHook is { } hook)
@@ -97,7 +100,7 @@ public sealed class VerdictApplier(NpgsqlDataSource dataSource, MigrationRunner 
 
         // The stored verdict carries the time Runs applied it (as the worker's commit time before), and the worker's version.
         var verdict = result.Verdict! with { VerifiedAt = now };
-        var commit = await StepStore.CommitInAsync(connection, transaction, step, verdict, settlement.Value, verify.Value, now, ct);
+        var commit = await StepStore.CommitInAsync(connection, transaction, step, verdict, verify.Value, now, ct);
         if (!commit.Committed)
         {
             metrics.VerdictDuplicate();
@@ -130,38 +133,10 @@ public sealed class VerdictApplier(NpgsqlDataSource dataSource, MigrationRunner 
     {
         metrics.StepQueueWait(now - step.CreatedAt);
         metrics.VerifyEndToEnd(step.Kind, now - step.CreatedAt);
-        foreach (var settled in commit.Settlements)
-        {
-            metrics.Settlement(settled.Result switch
-            {
-                SettlementResult.Granted => "granted",
-                SettlementResult.AlreadyMarked => "already_marked",
-                SettlementResult.Rejected => "rejected",
-                SettlementResult.NoRule => "no_rule",
-                SettlementResult.BadId => "bad_id",
-                SettlementResult.IgnoredFact => "ignored_fact",
-                _ => "no_reward",
-            });
-            if (settled.Settlement is { } summary)
-            {
-                metrics.RewardRuleLookups("found", summary.Found);
-                metrics.RewardRuleLookups("missing", summary.Missing);
-                metrics.RewardRuleLookups("retired", summary.Retired);
-                metrics.RewardRuleLookups("expired", summary.Expired);
-                metrics.CompletionMarks("existing", summary.MarksExisting);   // marks already held at settlement; new ones are claimed at release
-            }
-
-            metrics.LedgerTransition("pending", settled.Grants.Sum(g => g.Gems));
-        }
-
         if (commit.Aggregate is { } aggregate)
         {
             metrics.Fanin(aggregate.Result);
             metrics.FloorsVerified(aggregate.FloorsVerified);
-            metrics.LedgerTransition("released", aggregate.GemsReleased);
-            metrics.CompletionMarks("new", aggregate.MarksClaimed);
-            metrics.CompletionMarks("existing", aggregate.AlreadyPaid);
-            metrics.LedgerTransition("voided", aggregate.GemsVoided);
             if (aggregate.Result == "won")
             {
                 metrics.RunVerdict("won");
@@ -177,7 +152,7 @@ public sealed class VerdictApplier(NpgsqlDataSource dataSource, MigrationRunner 
                 }
             }
 
-            if (aggregate.Changed || commit.Settlements.Count > 0 || step.Kind == "genesis")
+            if (aggregate.Changed || commit.Battles.Count > 0 || step.Kind == "genesis")
             {
                 if (!await cache.InvalidateRunAsync(step.RunId, step.PlayerId, floors: aggregate.Result is "rolled_back" or "rejected"
                         || aggregate.FloorsVerified > 0))

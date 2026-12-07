@@ -5,8 +5,8 @@ using Rpg.Contracts.Economy;
 namespace Rpg.Economy;
 
 /// <summary>Who a settlement is for and when it counts.</summary>
-/// <param name="CycleAt">The battle's <c>submitted_at</c> (plus the Development-only clock offset): the week and the expiry are decided at battle time, so redelivery computes the same key.</param>
-public sealed record SettlementContext(Guid PlayerId, Guid RunId, string BattleId, string Ruleset, DateTimeOffset CycleAt);
+/// <param name="CycleAt">The battle's server receipt (<c>ActionVerified.ReceivedAt</c>, equal to its <c>submitted_at</c>; plus the Development-only clock offset): the week and the expiry are decided at battle time, so redelivery computes the same key.</param>
+public sealed record SettlementContext(Guid PlayerId, Guid RunId, string BattleId, DateTimeOffset CycleAt);
 
 /// <summary>One payment.</summary>
 public sealed record Grant(string CharacterId, string ChallengeId, int Gems, long BalanceAfter, int RuleVersion);
@@ -26,13 +26,14 @@ public sealed record SettlementSummary(IReadOnlyList<Grant> Grants, int Claimed,
 
 /// <summary>
 /// A challenge pays its amount once per character per cycle (spec economy-challenges 2.3). Everything is written in the
-/// caller's transaction: the mark, the ledger row, the wallet and the <c>RewardGranted</c> event. The session guard, the
-/// mark's primary key and the ledger's unique key are the exactly-once gates.
+/// caller's transaction: the mark, the ledger row and the wallet. Since spec economy-split E3 it runs only for a battle that is
+/// final (its <c>ActionVerified</c>), so a row is written <c>released</c> and never voided. The consumer's processed events,
+/// the mark's primary key and the ledger's unique key are the exactly-once gates.
 /// </summary>
 public static class ChallengeSettlement
 {
     public static async Task<SettlementSummary> SettleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        SettlementContext context, BattleFacts facts, DateTimeOffset now, CancellationToken ct, bool pending = false)
+        SettlementContext context, BattleFacts facts, DateTimeOffset now, CancellationToken ct)
     {
         var grants = new List<Grant>();
         int claimed = 0, found = 0, missing = 0, retired = 0, expired = 0, badIds = 0, ignored = 0, marksNew = 0, marksExisting = 0;
@@ -98,7 +99,7 @@ public static class ChallengeSettlement
                 }
 
                 claimed++;
-                if (await PayAsync(connection, transaction, context, character, rule, cycleKey, now, pending, ct) is { } grant)
+                if (await PayAsync(connection, transaction, context, character, rule, cycleKey, now, ct) is { } grant)
                 {
                     marksNew++;
                     grants.Add(grant);
@@ -114,39 +115,29 @@ public static class ChallengeSettlement
     }
 
     /// <summary>
-    /// Null when the mark or the ledger row exists already: no money moves twice. With <paramref name="pending"/> (a
-    /// verifier step's settlement, spec run-verify 2.5) the ledger row is written as pending, the wallet is untouched and
-    /// the event is <c>RewardPending</c>; <see cref="PendingGems.ReleaseAsync"/> pays it later. A pending row does NOT claim the
-    /// completion mark: the mark is claimed when the row is released, so an unverified or later rejected run never blocks the
-    /// payment of another one (spec run-verify 2.5). It only looks: a mark already held means this cycle is paid.
+    /// Null when the mark or the ledger row exists already: no money moves twice. The mark is claimed with the payment: the
+    /// first verified battle of this player, character, challenge and cycle wins it, whichever run it belongs to.
     /// </summary>
     private static async Task<Grant?> PayAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        SettlementContext context, string character, RewardRule rule, string cycleKey, DateTimeOffset now, bool pending,
-        CancellationToken ct)
+        SettlementContext context, string character, RewardRule rule, string cycleKey, DateTimeOffset now, CancellationToken ct)
     {
-        if (pending)
+        // This battle paid this character this challenge already (its ledger key): no mark either, so mark and ledger agree.
+        var key = $"mark:{context.BattleId}:{character}:{rule.ChallengeId}";
+        await using (var paid = new NpgsqlCommand("SELECT 1 FROM wallet_ledger WHERE idempotency_key = $1", connection, transaction))
         {
-            await using var held = new NpgsqlCommand(
-                """
-                SELECT 1 FROM completion_marks
-                WHERE player_id = $1 AND character_id = $2 AND challenge_id = $3 AND cycle_key = $4
-                """, connection, transaction);
-            held.Parameters.Add(new NpgsqlParameter { Value = context.PlayerId });
-            held.Parameters.Add(new NpgsqlParameter { Value = character });
-            held.Parameters.Add(new NpgsqlParameter { Value = rule.ChallengeId });
-            held.Parameters.Add(new NpgsqlParameter { Value = cycleKey });
-            if (await held.ExecuteScalarAsync(ct) is not null)
+            paid.Parameters.Add(new NpgsqlParameter { Value = key });
+            if (await paid.ExecuteScalarAsync(ct) is not null)
             {
                 return null;
             }
         }
-        else
+
+        await using (var mark = new NpgsqlCommand(
+            """
+            INSERT INTO completion_marks (player_id, character_id, challenge_id, cycle_key, battle_id, granted_at)
+            VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING
+            """, connection, transaction))
         {
-            await using var mark = new NpgsqlCommand(
-                """
-                INSERT INTO completion_marks (player_id, character_id, challenge_id, cycle_key, battle_id, granted_at)
-                VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING
-                """, connection, transaction);
             mark.Parameters.Add(new NpgsqlParameter { Value = context.PlayerId });
             mark.Parameters.Add(new NpgsqlParameter { Value = character });
             mark.Parameters.Add(new NpgsqlParameter { Value = rule.ChallengeId });
@@ -162,30 +153,25 @@ public static class ChallengeSettlement
         await using (var ledger = new NpgsqlCommand(
             """
             INSERT INTO wallet_ledger (player_id, currency, delta, reason, ref_battle_id, idempotency_key, created_at,
-                                       challenge_id, rule_version, cycle_key, status, character_id)
-            VALUES ($1, $2, $3, 'completion_mark', $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (idempotency_key) DO NOTHING
+                                       challenge_id, rule_version, cycle_key, status, character_id, released_at)
+            VALUES ($1, $2, $3, 'completion_mark', $4, $5, $6, $7, $8, $9, $10, $11, $6) ON CONFLICT (idempotency_key) DO NOTHING
             """, connection, transaction))
         {
             ledger.Parameters.Add(new NpgsqlParameter { Value = context.PlayerId });
             ledger.Parameters.Add(new NpgsqlParameter { Value = rule.Currency });
             ledger.Parameters.Add(new NpgsqlParameter { Value = rule.Amount });
             ledger.Parameters.Add(new NpgsqlParameter { Value = context.BattleId });
-            ledger.Parameters.Add(new NpgsqlParameter { Value = $"mark:{context.BattleId}:{character}:{rule.ChallengeId}" });
+            ledger.Parameters.Add(new NpgsqlParameter { Value = key });
             ledger.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
             ledger.Parameters.Add(new NpgsqlParameter { Value = rule.ChallengeId });
             ledger.Parameters.Add(new NpgsqlParameter { Value = rule.Version });
             ledger.Parameters.Add(new NpgsqlParameter { Value = cycleKey });
-            ledger.Parameters.Add(new NpgsqlParameter { Value = pending ? "pending" : "released" });
+            ledger.Parameters.Add(new NpgsqlParameter { Value = "released" });
             ledger.Parameters.Add(new NpgsqlParameter { Value = character });
             if (await ledger.ExecuteNonQueryAsync(ct) != 1)
             {
                 return null;
             }
-        }
-
-        if (pending)
-        {
-            return new Grant(character, rule.ChallengeId, rule.Amount, 0, rule.Version);
         }
 
         long balance;

@@ -1,0 +1,26 @@
+{
+  "completion_marks": [
+    "alice|cleric|boss/boss.golem|once|a1/f1/c5",
+    "alice|cleric|boss/boss.lich|once|a1/f0/c2",
+    "alice|cleric|event.flawless|once|a1/f1/c4",
+    "alice|mage|boss/boss.lich|once|a2/f0/c2",
+    "alice|warrior|boss/boss.golem|once|a1/f1/c5",
+    "alice|warrior|boss/boss.lich|once|a1/f0/c2",
+    "alice|warrior|event.flawless|once|a1/f1/c4",
+    "bob|rogue|boss/boss.golem|once|b2/f0/c4"
+  ],
+  "wallet_ledger_paid": [
+    "alice|gems|10|completion_mark|a1/f0/c2|mark:a1/f0/c2:cleric:boss/boss.lich|boss/boss.lich|1|once|cleric",
+    "alice|gems|10|completion_mark|a1/f0/c2|mark:a1/f0/c2:warrior:boss/boss.lich|boss/boss.lich|1|once|warrior",
+    "alice|gems|10|completion_mark|a1/f1/c5|mark:a1/f1/c5:cleric:boss/boss.golem|boss/boss.golem|1|once|cleric",
+    "alice|gems|10|completion_mark|a1/f1/c5|mark:a1/f1/c5:warrior:boss/boss.golem|boss/boss.golem|1|once|warrior",
+    "alice|gems|10|completion_mark|a2/f0/c2|mark:a2/f0/c2:mage:boss/boss.lich|boss/boss.lich|1|once|mage",
+    "alice|gems|25|completion_mark|a1/f1/c4|mark:a1/f1/c4:cleric:event.flawless|event.flawless|1|once|cleric",
+    "alice|gems|25|completion_mark|a1/f1/c4|mark:a1/f1/c4:warrior:event.flawless|event.flawless|1|once|warrior",
+    "bob|gems|10|completion_mark|b2/f0/c4|mark:b2/f0/c4:rogue:boss/boss.golem|boss/boss.golem|1|once|rogue"
+  ],
+  "wallets": [
+    "alice|100|0",
+    "bob|10|0"
+  ]
+}

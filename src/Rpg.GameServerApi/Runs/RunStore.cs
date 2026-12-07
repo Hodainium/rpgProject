@@ -11,6 +11,7 @@ using Rpg.GameServerApi.Cards;
 using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Migrations;
 using Rpg.Verification;
+using Rpg.Hosting.Facts;
 
 namespace Rpg.GameServerApi.Runs;
 
@@ -54,6 +55,7 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var connection = await dataSource.OpenConnectionAsync(ct);
+        using var factTally = FactTally.Begin();
         await using var transaction = await connection.BeginTransactionAsync(ct);
 
         // Spec card-collection 3.3: the account lock first (before the player row lock below), so a dust that races this start
@@ -160,6 +162,7 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
             new RunStarted(request.RulesetVersion, request.RunStructureId, request.CharacterIds, started.StartedAt), now, ct);
 
         await transaction.CommitAsync(ct);
+        factTally.Commit();   // the fact counters, now the transaction committed
 
         return new StartResult(abandoned is null ? StartOutcome.Created : StartOutcome.AbandonedPrevious, runId,
             floorSeed, now, abandoned, pool);
@@ -173,6 +176,7 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var connection = await dataSource.OpenConnectionAsync(ct);
+        using var factTally = FactTally.Begin();
         await using var transaction = await connection.BeginTransactionAsync(ct);
         // The account lock first, as the dust and the run start take it: a dust sees the run either Active or gone.
         await Execute(connection, transaction, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ct,
@@ -218,6 +222,7 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
         await RunFacts.RunEndedAsync(connection, transaction, runId, now, ct);
         await RunFacts.RunVerifiedIfCompleteAsync(connection, transaction, runId, now, ct);
         await transaction.CommitAsync(ct);
+        factTally.Commit();   // the fact counters, now the transaction committed
         return new AbandonResult(AbandonOutcome.Abandoned);
     }
 

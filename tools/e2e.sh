@@ -180,6 +180,7 @@ run_scenario() {  # <name> <index 1-15>
 		"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$db;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"
 		"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false,defaultDatabase=$index"
 		Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2 Kafka__VerdictPartitions=4
+		Kafka__FactPartitions=2 Kafka__FactDeadLetterPartitions=1   # the dev broker (1 GB) runs out of partitions at -j 4 with 12 / 4
 		"Seeds__Secret=$seed_secret" "Auth__Authority=$authority" Auth__RequireHttpsMetadata=false Ruleset__AcceptAny=false
 		"Ruleset__Accepted__0=$ruleset"
 		"Cards__Enabled=${CARDS_ENABLED:-false}")   # spec card-collection: existing scenarios run on fixture content with no catalog
@@ -232,6 +233,7 @@ run_scenario() {  # <name> <index 1-15>
 	# broker, its server for each step's input (a client-credentials token of rpg-verifier from the test realm), the fixtures
 	# content like the game, the ruleset version the server accepts, and the real headless Godot for every job.
 	local -a worker_env=(Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2 Kafka__VerdictPartitions=4
+		Kafka__FactPartitions=2 Kafka__FactDeadLetterPartitions=1
 		"Runs__BaseUrl=http://127.0.0.1:$port" "Runs__TokenEndpoint=$authority/protocol/openid-connect/token"
 		Runs__ClientSecret=rpg-verifier-secret-not-for-production
 		"Verifier__InstanceId=e2e-$name" "Urls=http://127.0.0.1:$wport" "Verifier__GodotPath=$(win "$godot")" "Verifier__ProjectPath=$(win "$root/client-godot")"

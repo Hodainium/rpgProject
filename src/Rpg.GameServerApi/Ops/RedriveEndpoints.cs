@@ -1,6 +1,7 @@
 using Npgsql;
 using Rpg.Contracts.Api.V1;
 using Rpg.GameServerApi.Auth;
+using Rpg.GameServerApi.Economy;
 using Rpg.GameServerApi.Migrations;
 using Rpg.GameServerApi.Observability;
 using Rpg.GameServerApi.Runs;
@@ -35,6 +36,8 @@ public sealed record ParkedRedriveResponse(int Rows, int StillParked);
 /// <item><c>POST /api/v1/admin/verdicts/redrive</c> (spec economy-split E5, F20): the results Runs' verdict consumer parked
 /// (<c>parked_verdicts</c>) are applied again through the shared host's redrive, each in its own transaction; one that
 /// fails again stays parked. A result for a step decided since is a counted duplicate.</item>
+/// <item><c>POST /api/v1/admin/economy-runs/redrive</c> (spec economy-split E3, F20): the run facts the payout consumer parked
+/// (<c>economy_parked_events</c>) are paid again the same way; a fact paid since is a duplicate (its event id).</item>
 /// </list>
 /// </summary>
 public static class RedriveEndpoints
@@ -142,6 +145,29 @@ public static class RedriveEndpoints
             await migrations.EnsureMigratedAsync(ct);
             var result = await redrive.RunAsync(request?.EventId, ct);
             metrics.Redriven("verdicts", result.Redriven);
+            return Results.Ok(new ParkedRedriveResponse(result.Redriven, result.StillParked));
+        }).RequireAuthorization();
+
+        app.MapPost("/api/v1/admin/economy-runs/redrive", async (HttpContext context, ParkedRedriveRequest? request,
+            FactRedrive<RunPayouts> redrive, MigrationRunner migrations, RpgMetrics metrics,
+            Microsoft.Extensions.Options.IOptions<SettlementOptions> settlement,
+            Microsoft.Extensions.Options.IOptions<EconomyRunsOptions> economyRuns, CancellationToken ct) =>
+        {
+            if (!context.User.IsOpsAdmin())
+            {
+                return Forbidden(metrics);
+            }
+
+            if (!EconomyRunsOptions.Runs(economyRuns.Value, settlement.Value))
+            {
+                // Settlement switched off pauses every payout (user 2026-12-07); a redrive would pay past the pause.
+                return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Payouts are paused",
+                    detail: "Settlement:Enabled or EconomyRuns:Enabled is false: the payout consumer is off, so parked facts are not redriven either.");
+            }
+
+            await migrations.EnsureMigratedAsync(ct);
+            var result = await redrive.RunAsync(request?.EventId, ct);
+            metrics.Redriven("economy_runs", result.Redriven);
             return Results.Ok(new ParkedRedriveResponse(result.Redriven, result.StillParked));
         }).RequireAuthorization();
     }

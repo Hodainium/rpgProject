@@ -169,7 +169,7 @@ public class ChallengeSettlementTests(Stack stack)
         Assert.Equal("Verified", await worker.ScalarAsync<string>("SELECT status FROM battle_sessions WHERE battle_id = $1", battle.BattleId));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=ignored_fact"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=bad_id"));
     }
 
     [Fact]
@@ -183,7 +183,7 @@ public class ChallengeSettlementTests(Stack stack)
         await worker.Processor.ProcessAsync(JobOf(battle), Ct);
 
         Assert.Equal(5, await GemsAsync(worker, battle.PlayerId));
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=granted"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=granted"));
     }
 
     [Fact]
@@ -197,7 +197,7 @@ public class ChallengeSettlementTests(Stack stack)
 
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=ignored_fact"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=bad_id"));
     }
 
     [Fact]
@@ -236,7 +236,7 @@ public class ChallengeSettlementTests(Stack stack)
 
         Assert.Equal(10, await GemsAsync(worker, a.PlayerId));
         Assert.Equal(["once"], await worker.StringsAsync("SELECT cycle_key FROM completion_marks"));
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=already_marked"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=already_marked"));
     }
 
     [Fact]
@@ -294,7 +294,7 @@ public class ChallengeSettlementTests(Stack stack)
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
         Assert.Equal(1, worker.Metrics.Count("rpg.reward_rule_lookups", "result=expired"));
-        Assert.Equal(0, worker.Metrics.Count("rpg.settlements", "result=no_rule"));  // not a missing rule: nothing to fix
+        Assert.Equal(0, worker.Metrics.Count("rpg.economy_payouts", "result=no_rule"));  // not a missing rule: nothing to fix
     }
 
     [Fact]
@@ -404,8 +404,7 @@ public class ChallengeSettlementTests(Stack stack)
 
         Assert.Equal(15, await GemsAsync(worker, a.PlayerId));  // each challenge once, not twice
         Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE status = 'released'"));
-        Assert.Equal(2L, await worker.ScalarAsync<long>(   // the other two rows were voided: the mark was already held
-            "SELECT count(*) FROM wallet_ledger WHERE status = 'voided' AND void_reason = 'already_marked' AND voided_at IS NOT NULL"));
+        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));   // spec economy-split E3: the loser writes no row at all
         Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
     }
 
@@ -440,7 +439,7 @@ public class ChallengeSettlementTests(Stack stack)
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
         Assert.Equal(1, worker.Metrics.Count("rpg.reward_rule_lookups", "result=missing"));
         Assert.Equal(1, worker.Metrics.Count("rpg.reward_rule_lookups", "result=retired"));
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=no_rule"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=no_rule"));
 
         await worker.PutChallengeAsync("event.unruled", 1, 7, RewardCycles.Once, null, Wednesday.AddMinutes(30));   // before the second win
         await worker.Processor.ProcessAsync(JobOf(second), Ct);
@@ -643,7 +642,7 @@ public class ChallengeSettlementTests(Stack stack)
 
         Assert.Equal("verified", decision.Result);
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(1, worker.Metrics.Count("rpg.settlements", "result=bad_id"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=bad_id"));
     }
 
     [Fact]

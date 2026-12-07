@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using Rpg.Contracts.Battle;
 using Rpg.Contracts.Runs;
 
 namespace Rpg.Contracts.Facts;
@@ -21,7 +23,10 @@ public static class FactTopics
     /// <summary><c>RunStarted</c>, <c>PrefixAdvanced</c>, <c>FloorVerified</c>, <c>RunRolledBack</c>, <c>RunEnded</c>.</summary>
     public const string RunFacts = "run.facts";
 
-    /// <summary><c>ActionVerified</c> and <c>RunVerified</c>: final, never taken back (G22).</summary>
+    /// <summary>
+    /// <c>ActionVerified</c>, and the run's one final fact (spec economy-split E19): <c>RunVerified</c> or <c>RunRejected</c>.
+    /// Final, never taken back (G22).
+    /// </summary>
     public const string RunVerified = "run.verified";
 
     /// <summary>Analytics' parked events (G8).</summary>
@@ -45,6 +50,17 @@ public static class FactTopics
     public const string TraceParentHeader = "traceparent";
 }
 
+/// <summary>
+/// Economy's consumer of the run facts (spec economy-split 2.2, 3.7): the group that pays verified battles from
+/// <c>run.verified</c> and the topic it parks unreadable facts on. Hosted by the API until Economy is its own service (PR 4).
+/// </summary>
+public static class EconomyRunFacts
+{
+    public const string Group = "rpg-economy-runs";
+
+    public const string DeadLetter = "economy-runs.dlq";
+}
+
 /// <summary>Every fact type, by name: a small fixed set, so it is also a metric label.</summary>
 public static class FactTypes
 {
@@ -63,16 +79,20 @@ public static class FactTypes
     /// <summary>On <see cref="FactTopics.RunVerified"/>.</summary>
     public const string RunVerified = "RunVerified";
 
+    /// <summary>On <see cref="FactTopics.RunVerified"/> (spec economy-split E19).</summary>
+    public const string RunRejected = "RunRejected";
+
     public static readonly IReadOnlyList<string> All =
     [
         RunActionAccepted, RunStarted, PrefixAdvanced, FloorVerified, RunRolledBack, RunEnded, ActionVerified, RunVerified,
+        RunRejected,
     ];
 
     /// <summary>The topic each type is published on.</summary>
     public static string TopicOf(string type) => type switch
     {
         RunActionAccepted => FactTopics.RunActions,
-        ActionVerified or RunVerified => FactTopics.RunVerified,
+        ActionVerified or RunVerified or RunRejected => FactTopics.RunVerified,
         _ => FactTopics.RunFacts,
     };
 }
@@ -118,8 +138,15 @@ public sealed record RunEnded(RunStatus Status, int Epoch, int LastSeq, int Veri
 /// v1 (G22). An action inside the verified prefix: final, never taken back. The same action fields as
 /// <see cref="RunActionAccepted"/>, plus when the prefix reached it.
 /// </summary>
+/// <param name="ReceivedAt">The server's receipt time; for a battle it equals <c>battle_sessions.submitted_at</c> (both are the
+/// upload's time), the time a reward's cycle is decided at (spec economy-split 3.1).</param>
+/// <param name="Facts">Spec economy-split E3 (additive, still v1): a battle action's replay facts as its stored verdict holds them
+/// (bosses, party, completions); left out when null (not a battle, or a battle stored before the field).</param>
+/// <param name="Outcome">The battle's outcome from its stored verdict; left out when null.</param>
 public sealed record ActionVerified(int Epoch, int Seq, int Floor, RunAction Action, DateTimeOffset PlayedAt,
-    DateTimeOffset ReceivedAt, DateTimeOffset VerifiedAt);
+    DateTimeOffset ReceivedAt, DateTimeOffset VerifiedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BattleFacts? Facts = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BattleOutcome? Outcome = null);
 
 /// <summary>v1 (G22). The run is verified (G14): Won, or Lost / Abandoned with every action verified. Final.</summary>
 /// <param name="PartyMoves">Party decisions only, One More actions and ult interrupts included, over the battles of the run's
@@ -127,3 +154,21 @@ public sealed record ActionVerified(int Epoch, int Seq, int Floor, RunAction Act
 /// (fewest-moves, G17).</param>
 public sealed record RunVerified(RunStatus Status, string RulesetVersion, IReadOnlyList<string> CharacterIds, int LastSeq,
     int FloorReached, long PartyMoves, DateTimeOffset StartedAt, DateTimeOffset VerifiedAt);
+
+/// <summary>
+/// v1, on <c>run.verified</c> (spec economy-split E19). The run's one final fact when it is not verified: a run gets exactly
+/// one of <see cref="RunVerified"/> and <see cref="RunRejected"/>, never both. Final.
+/// </summary>
+/// <param name="Reason">A <see cref="RunRejectedReasons"/> value: <c>Replay</c> (a 2002 verdict ended it) or <c>Operator</c>.</param>
+/// <param name="LastVerifiedSeq">The run's verified prefix when it was rejected.</param>
+public sealed record RunRejected(string Reason, int LastVerifiedSeq, DateTimeOffset StartedAt, DateTimeOffset RejectedAt);
+
+/// <summary>Why a run got <see cref="RunRejected"/>: a small fixed set (also a metric label).</summary>
+public static class RunRejectedReasons
+{
+    /// <summary>A replay rejected a step and the run could not roll back (spec run-verify 2.4).</summary>
+    public const string Replay = "Replay";
+
+    /// <summary><c>POST /api/v1/admin/runs/{id}/reject</c>: an operator closed a run left undecided (a step dead-lettered for good).</summary>
+    public const string Operator = "Operator";
+}

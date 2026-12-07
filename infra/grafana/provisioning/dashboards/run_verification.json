@@ -94,11 +94,12 @@
       "targets": [{ "expr": "sum by (result) (increase(rpg_genesis_claims_total[5m]))", "legendFormat": "{{result}}" }]
     },
     {
-      "id": 14, "type": "timeseries", "title": "Pending gems and ledger transitions",
+      "id": 14, "type": "timeseries", "title": "Gems paid from verified battles (per 5 minutes) and final facts",
+      "description": "Spec economy-split E3, E19: nothing is pending any more; a battle is paid when its ActionVerified is consumed. Every ended run gets one final fact (verified or rejected).",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 48 },
       "targets": [
-        { "expr": "rpg_gems_pending", "legendFormat": "gems pending" },
-        { "expr": "sum by (to) (increase(rpg_ledger_transitions_total[5m]))", "legendFormat": "rows {{to}} / 5 min" }
+        { "expr": "sum(increase(rpg_economy_gems_paid_total[5m]))", "legendFormat": "gems paid / 5 min" },
+        { "expr": "sum by (fact, reason) (increase(rpg_final_facts_total[5m]))", "legendFormat": "final {{fact}} {{reason}} / 5 min" }
       ]
     },
     {

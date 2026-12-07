@@ -75,9 +75,11 @@ public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigratio
             return FactResults.Ignored;   // F13: a newer producer's type; a consumer reads what it knows
         }
 
-        if (type == FactTypes.ActionVerified)
+        if (type is FactTypes.ActionVerified or FactTypes.RunRejected)
         {
-            return FactResults.Unused;   // G8: the verified split is analytics' own derivation (G22)
+            // G8: the verified split is analytics' own derivation (G22). RunRejected (spec economy-split E19) is the final fact
+            // Economy and Challenges read; analytics has the rejection from RunEnded (Rejected) already.
+            return FactResults.Unused;
         }
 
         var fact = Read(type, message.Value);

@@ -42,6 +42,9 @@ public static class FactIds
 
     public static Guid RunVerified(Guid runId) => Of($"run-verified:{Id(runId)}");
 
+    /// <summary>The run's final fact when it is rejected (spec economy-split E19): one per run, like <see cref="RunVerified"/>.</summary>
+    public static Guid RunRejected(Guid runId) => Of($"run-rejected:{Id(runId)}");
+
     /// <summary>
     /// The backfill's outbox rows (G12, 3.2a): their own names, so a backfill row never shares an id with a live row that holds
     /// other actions (the conflict skip would drop the whole row). The messages inside carry the live ids.
