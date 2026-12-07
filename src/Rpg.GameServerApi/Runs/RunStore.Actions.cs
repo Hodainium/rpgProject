@@ -8,6 +8,7 @@ using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
 using Rpg.Economy;
 using Rpg.Verification;
+using Rpg.Hosting.Facts;
 
 namespace Rpg.GameServerApi.Runs;
 
@@ -54,6 +55,7 @@ public sealed partial class RunStore
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var connection = await dataSource.OpenConnectionAsync(ct);
+        using var factTally = FactTally.Begin();
         await using var transaction = await connection.BeginTransactionAsync(ct);
         if (await LockRunAsync(connection, transaction, playerId, runId, ct) is not { } run)
         {
@@ -197,6 +199,7 @@ public sealed partial class RunStore
             }
 
             await transaction.CommitAsync(ct);
+            factTally.Commit();   // the fact counters, now the transaction committed
         }
 
         if (aggregate is { Result: "rejected" })
@@ -259,6 +262,7 @@ public sealed partial class RunStore
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var connection = await dataSource.OpenConnectionAsync(ct);
+        using var factTally = FactTally.Begin();
         await using var transaction = await connection.BeginTransactionAsync(ct);
         if (await LockRunAsync(connection, transaction, playerId, runId, ct) is not { } run)
         {
@@ -343,6 +347,7 @@ public sealed partial class RunStore
         }
 
         await transaction.CommitAsync(ct);
+        factTally.Commit();   // the fact counters, now the transaction committed
         return new EndResult(EndOutcome.Ended, ended, request.Seq, run.Epoch, run.VerifiedSeq);
     }
 

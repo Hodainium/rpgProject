@@ -5,6 +5,7 @@ using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Migrations;
 using Rpg.GameServerApi.Observability;
 using Rpg.Verification;
+using Rpg.Hosting.Facts;
 
 namespace Rpg.GameServerApi.Ops;
 
@@ -42,7 +43,7 @@ public sealed class BackfillOptions
 /// <summary>
 /// Spec game-analytics G12, 3.2a, F15: the one-time, throttled backfill. <c>POST /api/v1/admin/analytics/backfill</c> sets the
 /// job running; this loop, on every API instance, then writes the facts of every run started before the cutover plus its
-/// margin, <see cref="BackfillOptions.BatchRuns"/> runs per transaction, through <see cref="RunFacts.BackfillRunAsync"/> (the
+/// margin (a Rejected one with its <c>RunRejected</c>, spec economy-split E19), <see cref="BackfillOptions.BatchRuns"/> runs per transaction, through <see cref="RunFacts.BackfillRunAsync"/> (the
 /// one writer, the live ids). <b>Throttled</b>, because it goes through the relay verification shares (F11): before each batch
 /// it waits while the outbox is behind, and it pauses <see cref="BackfillOptions.Interval"/> after each batch. Each batch commits
 /// its facts with its progress, under the job row's lock taken with <c>SKIP LOCKED</c>: a restart resumes after the last run
@@ -125,6 +126,7 @@ public sealed class FactBackfill(NpgsqlDataSource dataSource, MigrationRunner mi
             return StepResult.Throttled;
         }
 
+        using var factTally = FactTally.Begin();
         await using var transaction = await connection.BeginTransactionAsync(ct);
         Guid? last;
         await using (var claim = new NpgsqlCommand(
@@ -165,6 +167,7 @@ public sealed class FactBackfill(NpgsqlDataSource dataSource, MigrationRunner mi
                 "UPDATE fact_backfill SET state = 'done', paused = false, finished_at = now() WHERE id = 1", connection, transaction);
             await done.ExecuteNonQueryAsync(ct);
             await transaction.CommitAsync(ct);
+            factTally.Commit();   // the fact counters, now the transaction committed
             logger.LogInformation("The fact backfill is done");
             return StepResult.Finished;
         }
@@ -189,6 +192,7 @@ public sealed class FactBackfill(NpgsqlDataSource dataSource, MigrationRunner mi
         }
 
         await transaction.CommitAsync(ct);
+        factTally.Commit();   // the fact counters, now the transaction committed
         logger.LogInformation("Backfilled {Runs} runs ({Rows} outbox rows), up to run {RunId}", runs.Count, rows, runs[^1]);
         return StepResult.Batch;
     }

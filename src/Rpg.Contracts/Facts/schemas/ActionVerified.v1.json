@@ -631,6 +631,72 @@
         "verifiedAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "facts": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "encounterId": {
+              "type": "string"
+            },
+            "bossIds": {
+              "type": "array",
+              "items": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "partyCharacterIds": {
+              "type": "array",
+              "items": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "completions": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "challengeId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "challengeId"
+                ]
+              },
+              "default": null
+            }
+          },
+          "required": [
+            "encounterId",
+            "bossIds",
+            "partyCharacterIds"
+          ],
+          "default": null
+        },
+        "outcome": {
+          "enum": [
+            "Victory",
+            "Defeat",
+            "TurnLimit",
+            "Ongoing",
+            null
+          ],
+          "default": null
         }
       },
       "required": [

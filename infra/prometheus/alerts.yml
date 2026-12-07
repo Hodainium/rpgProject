@@ -11,6 +11,34 @@ groups:
         annotations:
           summary: "A verified boss win found no reward rule"
           description: "rpg_reward_rule_lookups_total{result=missing} rose in the last 10 minutes: a boss has no rule (or the seed file lacks it). Wins over it paid nothing. Add the rule, then list them with tools/check_reward_seed.sh."
+      # Spec economy-split 5 (PR 3): the payout consumer (group rpg-economy-runs on run.verified, hosted by the API for now).
+      - alert: EconomyPayoutsLagging
+        expr: histogram_quantile(0.99, sum by (le) (rate(rpg_economy_payout_delay_seconds_bucket[5m]))) > 60 or (rpg_verify_consumer_lag{topic="economy-runs"} > 0 and deriv(rpg_verify_consumer_lag{topic="economy-runs"}[10m]) > 0)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Verified battles are paid late"
+          description: "The p99 delay from a battle's ActionVerified to its payout is above 60 s, or the rpg-economy-runs backlog on run.verified keeps growing. Players see their gems late (nothing is lost: the facts wait on the topic). Check the API's logs (payout.apply spans) and Postgres."
+      - alert: EconomyPayoutsParked
+        expr: rpg_economy_runs_parked > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A verified battle's fact could not be paid"
+          description: "The payout consumer parked a run fact (economy_parked_events, copy on economy-runs.dlq): its battle is unpaid. Fix the cause, then POST /api/v1/admin/economy-runs/redrive (ops-admin); a fact paid since is a duplicate."
+      # Spec economy-split PR 3 (review): a verified battle's stored verdict whose facts do not read goes out without Facts
+      # and is not paid. Runbook: spec economy-split, PR 3, "Unreadable verdict facts".
+      - alert: VerdictFactsUnreadable
+        # The counter's series first appears at 1 (increase() alone reads 0 there): a series new in the last 10 minutes fires too.
+        expr: increase(rpg_verdict_facts_unreadable_total[10m]) > 0 or (rpg_verdict_facts_unreadable_total unless rpg_verdict_facts_unreadable_total offset 10m)
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A verified battle's facts did not read: it was not paid"
+          description: "Runs could not read a stored verdict's facts (a contract break between the verdict's writer and its reader). The battle's ActionVerified carries no Facts and pays nothing. The API logs name the battle, run and seq; credit it by hand as the runbook in spec economy-split (PR 3) says."
 
   # Spec kafka-jobs 5.1: verification. The lag alert reads Postgres (rpg_step_oldest_pending_age_seconds), so it fires
   # whatever the transport, also when the relay is stuck.
@@ -24,14 +52,26 @@ groups:
         annotations:
           summary: "Steps wait more than 2 minutes for a verdict"
           description: "The oldest Pending step is older than 120 s for 5 minutes: the outbox, Kafka or the verifier pool is behind or stuck. Players are held at the stairs within one floor of the last verified one."
+      # Reads Postgres (economy-split PR 3 review): open dead-lettered steps, not the worker's count of what it put on
+      # verify.steps.dlq (a copy that can be lost). Stays firing until the step is redriven or its run closed.
       - alert: VerifyDeadLetters
-        expr: increase(rpg_step_jobs_total{result=~"dead_letter|ruleset"}[10m]) > 0
+        expr: rpg_verify_dlq_messages > 0
         for: 0m
         labels:
           severity: warning
         annotations:
           summary: "A step job was dead-lettered"
-          description: "A step went to verify.steps.dlq (its reason is in run_steps.dead_letter_reason). Fix the cause, then POST /api/v1/admin/steps/redrive."
+          description: "A step of a run still in play is dead-lettered (run_steps.dead_lettered_at, reason in dead_letter_reason; a copy went to verify.steps.dlq). Fix the cause, then POST /api/v1/admin/steps/redrive."
+      # Spec economy-split F26 (PR 3): an ended run whose step is dead-lettered for good has no final fact; no redrive
+      # decides it. List them with GET /api/v1/admin/runs/awaiting-final-fact, close each with the operator reject.
+      - alert: RunsAwaitingFinalFact
+        expr: rpg_runs_awaiting_final_fact > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ended runs wait for the operator reject"
+          description: "A Lost or Abandoned run has a step dead-lettered for good and no final fact (E19: every ended run gets one). GET /api/v1/admin/runs/awaiting-final-fact (ops-admin, oldest first) lists them; fix the cause and redrive while the run is in play, else close each with POST /api/v1/admin/runs/{id}/reject."
       # Spec economy-split 5: Runs applies the workers' verdicts from verify.verdicts. A verdict Runs cannot apply is parked
       # (parked_verdicts and verify.verdicts.dlq) and its step stays Pending. Runs falling behind on verdicts shows in
       # VerifyLagGrowing above (a step is Pending until its verdict is applied).

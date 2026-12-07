@@ -418,10 +418,10 @@ public class StepProcessorTests(Stack stack)
         Assert.Equal("abc", await worker.ScalarAsync<string>("SELECT digest->>'floorHash' FROM run_floors WHERE run_id = $1 AND floor = 0", run.RunId));
     }
 
-    // ---- battles, pending gems (2.5, F14) ----------------------------------------------------------------------------
+    // ---- battles, payouts from the verified prefix (2.5, F14; spec economy-split E3) ----------------------------------
 
     [Fact]
-    public async Task ABattleStep_CommitsTheBattleVerdict_AndItsGemsStayPendingUntilThePrefixReachesIt()
+    public async Task ABattleStep_CommitsTheBattleVerdict_AndIsPaidOnlyWhenThePrefixReachesIt()
     {
         await using var worker = await CreateAsync(stack);
         worker.StepRunner.Facts = BossFacts;
@@ -433,15 +433,16 @@ public class StepProcessorTests(Stack stack)
 
         var battleId = $"{run.RunId:D}/f1/c3";
         Assert.Equal("Verified", await worker.ScalarAsync<string>("SELECT status FROM battle_sessions WHERE battle_id = $1", battleId));
-        Assert.Equal("pending", await worker.ScalarAsync<string>("SELECT status FROM wallet_ledger WHERE ref_battle_id = $1", battleId));
-        Assert.Equal("warrior", await worker.ScalarAsync<string>("SELECT character_id FROM wallet_ledger WHERE ref_battle_id = $1", battleId));
+        // Spec economy-split E3: no ActionVerified yet, so nothing is written for it at all (no pending row).
+        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE ref_battle_id = $1", battleId));
         Assert.Equal(0, await WalletAsync(worker, run));   // the wallet is untouched
-        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks WHERE battle_id = $1", battleId));   // a pending row holds no mark
+        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks WHERE battle_id = $1", battleId));
 
         await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);   // the prefix now reaches the battle
 
         Assert.Equal(3, (await worker.RunStateAsync(run)).VerifiedSeq);
         Assert.Equal("released", await worker.ScalarAsync<string>("SELECT status FROM wallet_ledger WHERE ref_battle_id = $1", battleId));
+        Assert.Equal("warrior", await worker.ScalarAsync<string>("SELECT character_id FROM wallet_ledger WHERE ref_battle_id = $1", battleId));
         Assert.Equal(10, await WalletAsync(worker, run));
         Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks WHERE battle_id = $1", battleId));   // claimed with the payment
         Assert.Equal(await WalletAsync(worker, run),
@@ -449,7 +450,7 @@ public class StepProcessorTests(Stack stack)
     }
 
     [Fact]
-    public async Task ARejectedStep_VoidsTheGemsOfALaterBattle_FreesItsMark_AndArchivesTheTail()
+    public async Task ARejectedStep_NeverPaysALaterBattle_AndArchivesTheTail()
     {
         await using var worker = await CreateAsync(stack);
         worker.StepRunner.Facts = BossFacts;
@@ -458,7 +459,7 @@ public class StepProcessorTests(Stack stack)
         await worker.UploadAsync(run, 3, RunActionTypes.NextFloor, snapshot: true);          // step 1: 1 to 3
         await worker.UploadAsync(run, 4);
         await worker.UploadAsync(run, 5, RunActionTypes.Battle, snapshot: true, floor: 1);   // step 2: 3 to 5, the boss
-        await worker.Steps.ProcessAsync(StepJobOf(run, 2), Ct);                               // pending gems, waiting
+        await worker.Steps.ProcessAsync(StepJobOf(run, 2), Ct);                               // verified, not reached: unpaid
         worker.StepRunner.Handler = (_, _) => Task.FromResult(FakeStepRunner.Rejected(StepMismatchReason.ActionRefused, seq: 2));
 
         var decision = await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);                // F4: the earlier step is rejected
@@ -467,7 +468,7 @@ public class StepProcessorTests(Stack stack)
         var state = await worker.RunStateAsync(run);
         Assert.Equal(("Active", 1, 1, 1), (state.Status, state.Epoch, state.VerifiedSeq, state.LastSeq));   // back to the verified checkpoint
         var battleId = $"{run.RunId:D}/f1/c5";
-        Assert.Equal("voided", await worker.ScalarAsync<string>("SELECT status FROM wallet_ledger WHERE ref_battle_id = $1", battleId));
+        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE ref_battle_id = $1", battleId));   // nothing to void (F8)
         Assert.Equal(0, await WalletAsync(worker, run));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks WHERE battle_id = $1", battleId));
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM battle_sessions WHERE run_id = $1", run.RunId));   // the id is free again
@@ -475,9 +476,6 @@ public class StepProcessorTests(Stack stack)
         Assert.Equal(4L, await worker.ScalarAsync<long>("SELECT count(*) FROM run_actions_voided WHERE run_id = $1 AND epoch = 0", run.RunId));
         Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM run_actions WHERE run_id = $1", run.RunId));
         Assert.Equal(["Verified", "Voided", "Voided"], await worker.StringsAsync("SELECT status FROM run_steps WHERE run_id = $1 ORDER BY step_no", run.RunId));
-        // Spec drop-kafka 3.1: the void records its reason and time (RewardVoided carried them), the rollback its record.
-        Assert.Equal(["rollback|true"], await worker.StringsAsync(
-            "SELECT void_reason || '|' || (voided_at IS NOT NULL) FROM wallet_ledger WHERE ref_battle_id = $1", battleId));
         Assert.Equal(["ActionRefused|false"], await worker.StringsAsync("SELECT reason || '|' || terminal FROM run_rollbacks WHERE run_id = $1", run.RunId));
         Assert.Equal(1, worker.Metrics.Count("rpg.step_mismatches", "reason=ActionRefused"));
     }
@@ -811,7 +809,7 @@ public class StepProcessorTests(Stack stack)
     }
 
     [Fact]
-    public async Task AReplayedBattleAfterARollback_PaysAgain_TheVoidedRowKeepsOnlyAMarkedKey()
+    public async Task AReplayedBattleAfterARollback_IsPaidOnce_ForTheEpochThatStood()
     {
         await using var worker = await CreateAsync(stack);
         worker.StepRunner.Facts = BossFacts;
@@ -822,7 +820,7 @@ public class StepProcessorTests(Stack stack)
         await worker.UploadAsync(run, 5, RunActionTypes.Battle, snapshot: true, floor: 1);   // step 2: the boss
         await worker.Steps.ProcessAsync(StepJobOf(run, 2), Ct);
         worker.StepRunner.Handler = (_, _) => Task.FromResult(FakeStepRunner.Rejected(StepMismatchReason.ActionRefused, seq: 2));
-        await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);   // rolled back: the pending gems are voided
+        await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);   // rolled back: the boss was never paid, so nothing is voided (F8)
         worker.StepRunner.Handler = null;
 
         // The player replays the same floor: the same deterministic battle id, now in epoch 1.
@@ -833,11 +831,9 @@ public class StepProcessorTests(Stack stack)
         await worker.Steps.ProcessAsync(StepJobOf(run, 3, epoch: 1), Ct);
         await worker.Steps.ProcessAsync(StepJobOf(run, 4, epoch: 1), Ct);
 
-        Assert.Equal(["released", "voided"], await worker.StringsAsync(
+        Assert.Equal(["released"], await worker.StringsAsync(
             "SELECT status FROM wallet_ledger WHERE player_id = $1 ORDER BY status", run.PlayerId));
-        Assert.Equal(1L, await worker.ScalarAsync<long>(
-            "SELECT count(*) FROM wallet_ledger WHERE player_id = $1 AND idempotency_key LIKE '%#voided:%'", run.PlayerId));
-        Assert.Equal(10, await WalletAsync(worker, run));   // paid once, for the run that stood
+        Assert.Equal(10, await WalletAsync(worker, run));   // paid once, for the epoch that stood
     }
 
     [Fact]
@@ -876,7 +872,7 @@ public class StepProcessorTests(Stack stack)
         Assert.Equal("kept", await worker.ScalarAsync<string>("SELECT digest->>'floorHash' FROM run_floors WHERE run_id = $1 AND floor = 0", run.RunId));
     }
 
-    /// <summary>A run of <paramref name="player"/> with a verified start, a segment step (1 to 2) left pending and a boss battle step (2 to 3) done: its gems wait.</summary>
+    /// <summary>A run of <paramref name="player"/> with a verified start, a segment step (1 to 2) left pending and a boss battle step (2 to 3) done: unpaid until the prefix reaches it.</summary>
     private static async Task<SeededRun> RunWithAPendingClearAsync(WorkerHarness worker, Guid player, string status)
     {
         var run = await VerifiedStartAsync(worker, player, status);
@@ -888,34 +884,34 @@ public class StepProcessorTests(Stack stack)
     }
 
     [Fact]
-    public async Task TwoRunsOfOnePlayer_BothHoldPendingRows_AndOnlyTheFirstReleasedIsPaid()
+    public async Task TwoRunsOfOnePlayer_BothWaitingForTheirPrefix_OnlyTheFirstReachedIsPaid()
     {
         await using var worker = await CreateAsync(stack);
         worker.StepRunner.Facts = BossFacts;
         var player = Guid.NewGuid();
         var first = await RunWithAPendingClearAsync(worker, player, "Abandoned");
         var second = await RunWithAPendingClearAsync(worker, player, "Active");
-        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE status = 'pending'"));   // nobody blocks anybody
+        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));   // spec economy-split E3: nothing held, nobody blocks anybody
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
 
         await worker.Steps.ProcessAsync(StepJobOf(second, 1), Ct);   // the second run is verified first: it is paid first
-        await worker.Steps.ProcessAsync(StepJobOf(first, 1), Ct);    // the first run's row finds the mark held
+        await worker.Steps.ProcessAsync(StepJobOf(first, 1), Ct);    // the first run's battle finds the mark held
 
         Assert.Equal(10, await WalletAsync(worker, second));   // one payment for the player, whichever run fought first
-        Assert.Equal(["released", "voided"], await worker.StringsAsync("SELECT status FROM wallet_ledger ORDER BY status"));
+        Assert.Equal(["released"], await worker.StringsAsync("SELECT status FROM wallet_ledger ORDER BY status"));
         Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
         Assert.StartsWith(second.RunId.ToString("D"), await worker.ScalarAsync<string>("SELECT battle_id FROM completion_marks"));
-        Assert.Equal(["already_marked"], await worker.StringsAsync("SELECT void_reason FROM wallet_ledger WHERE status = 'voided' AND voided_at IS NOT NULL"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=already_marked"));
         Assert.Equal(10, await worker.ScalarAsync<long>("SELECT COALESCE(sum(gems), 0)::bigint FROM wallets WHERE player_id = $1", player));
     }
 
     [Fact]
-    public async Task ARunWhosePendingClearIsLaterRejected_NeverBlockedAnotherRunsPayment()
+    public async Task ARunWhoseClearIsLaterRejected_NeverBlockedAnotherRunsPayment()
     {
         await using var worker = await CreateAsync(stack);
         worker.StepRunner.Facts = BossFacts;
         var player = Guid.NewGuid();
-        var cheated = await RunWithAPendingClearAsync(worker, player, "Abandoned");   // holds a pending row, not a mark
+        var cheated = await RunWithAPendingClearAsync(worker, player, "Abandoned");   // verified, unreached: holds nothing
         var honest = await RunWithAPendingClearAsync(worker, player, "Active");
         await worker.Steps.ProcessAsync(StepJobOf(honest, 1), Ct);                   // the honest clear is paid at once
         Assert.Equal(10, await WalletAsync(worker, honest));
@@ -924,7 +920,7 @@ public class StepProcessorTests(Stack stack)
         await worker.Steps.ProcessAsync(StepJobOf(cheated, 1), Ct);                  // the other run's earlier step is rejected
 
         Assert.Equal(10, await WalletAsync(worker, honest));
-        Assert.Equal(["released", "voided"], await worker.StringsAsync("SELECT status FROM wallet_ledger ORDER BY status"));
+        Assert.Equal(["released"], await worker.StringsAsync("SELECT status FROM wallet_ledger ORDER BY status"));
         Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
     }
 

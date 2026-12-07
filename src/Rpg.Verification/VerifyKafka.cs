@@ -44,8 +44,8 @@ public static class VerifyKafka
     ];
 
     /// <summary>
-    /// The fact topics (spec game-analytics G3, G22), kept forever so a new consumer can replay them all, and analytics' parking
-    /// topic. Created by the API only, and apart from the job topics: verification never waits on them.
+    /// The fact topics (spec game-analytics G3, G22), kept forever so a new consumer can replay them all, and the parking
+    /// topics of their consumers (analytics', and Economy's payouts: spec economy-split 3.7). Created by the API only, and apart from the job topics: verification never waits on them.
     /// </summary>
     public static IReadOnlyList<JobTopic> FactTopicList(KafkaOptions options) =>
     [
@@ -53,6 +53,7 @@ public static class VerifyKafka
         new(FactTopics.RunFacts, options.FactPartitions, JobTopic.Forever),
         new(FactTopics.RunVerified, options.FactPartitions, JobTopic.Forever),
         new(FactTopics.AnalyticsDeadLetter, options.FactDeadLetterPartitions, TimeSpan.FromDays(30)),
+        new(EconomyRunFacts.DeadLetter, options.FactDeadLetterPartitions, TimeSpan.FromDays(30)),   // spec economy-split 3.7
     ];
 
     /// <summary>The job topics and the fact topics: what the API watches (the partition gauge, <c>Missing</c>).</summary>

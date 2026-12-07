@@ -96,6 +96,9 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<StaleStepSweeper>(
 // Spec economy-split E4, E5: the verifier pool is stateless. Runs serves each step's input (the internal endpoint) and applies
 // the workers' results from verify.verdicts (the shared consumer host, its own parked table and dead-letter topic).
 builder.Services.AddStepVerification();
+// Spec economy-split E3 (PR 3): Economy pays verified battles from run.verified (group rpg-economy-runs). Hosted here until
+// Economy is its own service (PR 4).
+builder.Services.AddRunPayouts();
 // Spec game-analytics G12: the one-time, throttled backfill of the run facts before the cutover (started by an operator).
 builder.Services.AddOptions<BackfillOptions>().BindConfiguration(BackfillOptions.Section)
     .Validate(o => o.BatchRuns >= 1 && o.MaxUnpublished >= 0 && o.Interval > TimeSpan.Zero && o.IdlePoll > TimeSpan.Zero
@@ -104,6 +107,8 @@ builder.Services.AddOptions<BackfillOptions>().BindConfiguration(BackfillOptions
     .ValidateOnStart();
 builder.Services.AddSingleton<FactBackfill>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<FactBackfill>());
+builder.Services.AddSingleton<FinalFactBackfill>();   // spec economy-split E19: RunRejected for runs rejected before PR 3
+builder.Services.AddHostedService(sp => sp.GetRequiredService<FinalFactBackfill>());
 builder.Services.AddOptions<EconomyOptions>().BindConfiguration(EconomyOptions.Section);
 builder.Services.AddHostedService<RewardRuleSeeder>();
 builder.Services.AddSingleton<WalletStore>();
@@ -156,6 +161,7 @@ builder.Services.AddOpenTelemetry()
             .AddHttpClientInstrumentation()
             .AddSource(OutboxRelay.Source.Name)
             .AddSource(VerdictConsumerOptions.Source.Name)
+            .AddSource(EconomyRunsOptions.Source.Name)
             .AddSource("Npgsql")  // Npgsql's built-in ActivitySource
             // Spec server-authority 5: Redis spans. The multiplexer connects in the background, so attach it then.
             .AddRedisInstrumentation()
@@ -169,6 +175,7 @@ builder.Services.AddOpenTelemetry()
     });
 
 var app = builder.Build();
+Rpg.Verification.RunFacts.Logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Rpg.Verification.RunFacts");   // unreadable verdict facts
 
 // Instantiate the custom instruments so they are registered before the first scrape.
 app.Services.GetRequiredService<RpgMetrics>();
@@ -201,6 +208,7 @@ app.MapRewardRuleEndpoints();
 app.MapCardEndpoints();
 app.MapPresenceEndpoints();
 app.MapRedriveEndpoints();
+app.MapRunRejectEndpoints();   // spec economy-split E19
 app.MapInternalStepEndpoints();
 app.MapBackfillEndpoints();
 

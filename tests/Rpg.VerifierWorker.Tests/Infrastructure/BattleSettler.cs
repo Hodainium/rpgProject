@@ -1,12 +1,11 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using Npgsql;
 using Rpg.Contracts.Battle;
+using Rpg.Contracts.Facts;
+using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
-using Rpg.Economy;
-using Rpg.GameServerApi.Infrastructure;
-using Rpg.GameServerApi.Observability;
+using Rpg.GameServerApi.Economy;
 using Rpg.GameServerApi.Runs.Steps;
 using Rpg.Verification;
 
@@ -15,25 +14,50 @@ namespace Rpg.VerifierWorker.Tests.Infrastructure;
 public sealed record ReplayRun(ReplayRunStatus Status, ReplayResult? Result, string Detail, ReplayUsage? Usage = null);
 
 /// <summary>
-/// Settles one seeded battle the way a verifier step does (spec run-verify 2.2, 2.5): the guarded verdict and the settlement
-/// in one transaction with the gems pending, then the pending rows released as if the run's verified prefix reached the
-/// battle. The code under test is production's (<see cref="BattleVerdicts.CommitInTransactionAsync"/>, <see cref="PendingGems"/>);
-/// only the replay (a <see cref="FakeReplayRunner"/>) and the loop around it belong to the test. The settlement tests
-/// (settlement-outbox 2.2, economy-rewards, economy-challenges) were written against the per-battle worker, which is gone.
+/// Settles one seeded battle the way the system does since spec economy-split E3: the guarded verdict in the step's
+/// transaction, then, as if the run's verified prefix reached the battle and its <c>ActionVerified</c> (with the verdict's facts
+/// and outcome, received at the battle's <c>submitted_at</c>) were consumed, its payout. The code under test is production's
+/// (<see cref="BattleVerdicts.CommitInTransactionAsync"/>, <see cref="RunPayouts"/>); only the replay (a
+/// <see cref="FakeReplayRunner"/>) and the loop around it belong to the test. The settlement tests (settlement-outbox 2.2,
+/// economy-rewards, economy-challenges) were written against the per-battle worker, which is gone.
 /// </summary>
 public sealed class BattleSettler(IServiceProvider services, FakeReplayRunner runner)
 {
     /// <summary>Runs between the commit and the return, where a worker could die before the ack.</summary>
     public Func<Task>? AfterCommit { get; set; }
 
+    private readonly List<(Guid Id, BattleRow Row, ActionVerified Fact)> _waiting = [];
+
+    /// <summary>
+    /// Settlement switched off pauses the payout consumer (user 2026-12-07): the verified battles' facts wait on
+    /// run.verified. Hands each one that waited to the consumer, in a transaction of its own; a second call delivers them again
+    /// (a redelivery). Returns what each paid.
+    /// </summary>
+    public async Task<IReadOnlyList<PayoutResult>> PayWaitingAsync(CancellationToken ct)
+    {
+        var data = services.GetRequiredService<NpgsqlDataSource>();
+        var payouts = services.GetRequiredService<RunPayouts>();
+        var now = services.GetRequiredService<TimeProvider>().GetUtcNow();
+        var results = new List<PayoutResult>();
+        foreach (var (id, row, fact) in _waiting)
+        {
+            await using var connection = await data.OpenConnectionAsync(ct);
+            await using var transaction = await connection.BeginTransactionAsync(ct);
+            var paid = await payouts.PayBattleAsync(connection, transaction, id, row.PlayerId, row.RunId, row.BattleId, fact, now, ct);
+            await transaction.CommitAsync(ct);
+            await payouts.AfterCommitAsync([paid]);
+            results.Add(paid);
+        }
+
+        return results;
+    }
+
     public async Task<JobDecision> ProcessAsync(VerifyBattleJob job, CancellationToken ct)
     {
         var data = services.GetRequiredService<NpgsqlDataSource>();
         var clock = services.GetRequiredService<TimeProvider>();
-        var metrics = services.GetRequiredService<RpgMetrics>();
-        var redis = services.GetRequiredService<RedisConnection>();
         var state = services.GetRequiredService<WorkerState>();
-        var settlement = services.GetRequiredService<IOptions<SettlementOptions>>().Value;
+        var payouts = services.GetRequiredService<RunPayouts>();
 
         var row = await LoadAsync(data, job.BattleId, ct);
         if (row is null)
@@ -56,18 +80,32 @@ public sealed class BattleSettler(IServiceProvider services, FakeReplayRunner ru
         var now = clock.GetUtcNow();
         var verdict = new BattleVerdict(result.Verdict, result.ErrorCode, result.Error, result.Mismatch, result.Outcome,
             result.Turns, result.FinalStateHash, state.RulesetVersion, result.EngineVersion, now, result.Facts);
-        CommitResult commit;
+        PayoutResult? paid = null;
         await using (var connection = await data.OpenConnectionAsync(ct))
         await using (var transaction = await connection.BeginTransactionAsync(ct))
         {
-            commit = await BattleVerdicts.CommitInTransactionAsync(connection, transaction, row, verdict, settlement, now, pending: true, ct);
-            if (!commit.Committed)
+            if (!(await BattleVerdicts.CommitInTransactionAsync(connection, transaction, row, verdict, now, ct)).Committed)
             {
                 await transaction.RollbackAsync(CancellationToken.None);
                 return new JobDecision(JobAction.Ack, "duplicate");
             }
 
-            await PendingGems.ReleaseAsync(connection, transaction, row.RunId, row.RunSeq, now, ct);
+            if (verdict.Status == ReplayVerdict.Verified)
+            {
+                // What run.verified carries for it (spec economy-split 3.1): ReceivedAt is the battle's submitted_at.
+                var fact = new ActionVerified(0, row.RunSeq, 0, new RunAction(RunActionTypes.Battle, 0), row.SubmittedAt,
+                    row.SubmittedAt, now, verdict.Facts, verdict.Outcome);
+                if (services.GetRequiredService<Microsoft.Extensions.Options.IOptions<SettlementOptions>>().Value.Enabled)
+                {
+                    paid = await payouts.PayBattleAsync(connection, transaction, FactIds.Verified(row.RunId, row.RunSeq),
+                        row.PlayerId, row.RunId, row.BattleId, fact, now, ct);
+                }
+                else
+                {
+                    _waiting.Add((FactIds.Verified(row.RunId, row.RunSeq), row, fact));   // the consumer is paused
+                }
+            }
+
             await transaction.CommitAsync(ct);
         }
 
@@ -76,42 +114,9 @@ public sealed class BattleSettler(IServiceProvider services, FakeReplayRunner ru
             await hook();
         }
 
-        metrics.Settlement(commit.Result switch
+        if (paid is not null)
         {
-            SettlementResult.Granted => "granted",
-            SettlementResult.AlreadyMarked => "already_marked",
-            SettlementResult.Rejected => "rejected",
-            SettlementResult.NoRule => "no_rule",
-            SettlementResult.BadId => "bad_id",
-            SettlementResult.IgnoredFact => "ignored_fact",
-            _ => "no_reward",
-        });
-        if (commit.Settlement is { } settled)
-        {
-            metrics.RewardRuleLookups("found", settled.Found);
-            metrics.RewardRuleLookups("missing", settled.Missing);
-            metrics.RewardRuleLookups("retired", settled.Retired);
-            metrics.RewardRuleLookups("expired", settled.Expired);
-            metrics.CompletionMarks("new", settled.MarksNew);
-            metrics.CompletionMarks("existing", settled.MarksExisting);
-        }
-
-        if (commit.Grants.Count > 0)
-        {
-            // The cached wallet is stale (fail open, as every cache write of Runs').
-            try
-            {
-                if (redis.Multiplexer is not { IsConnected: true } multiplexer)
-                {
-                    throw new NotConnectedException();
-                }
-
-                await multiplexer.GetDatabase().KeyDeleteAsync(VerifyPolicy.WalletKey(row.PlayerId));
-            }
-            catch (Exception ex) when (RedisConnection.IsError(ex))
-            {
-                metrics.CacheError("delete");
-            }
+            await payouts.AfterCommitAsync([paid]);
         }
 
         return new JobDecision(JobAction.Ack, result.Verdict == ReplayVerdict.Verified ? "verified" : "rejected");

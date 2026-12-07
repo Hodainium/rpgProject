@@ -1,0 +1,1 @@
+{"eventId":"0f977a03-fe48-503c-a583-076f16f22448","type":"RunRejected","schemaVersion":1,"occurredAt":"2026-12-05T12:03:05.25+00:00","playerId":"019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a01","runId":"019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a3b","payload":{"reason":"Replay","lastVerifiedSeq":40,"startedAt":"2026-12-05T12:03:04+00:00","rejectedAt":"2026-12-05T12:03:09+00:00"}}

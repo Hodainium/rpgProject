@@ -234,6 +234,92 @@ public class BackfillTests(StackFixture stack)
     }
 
     /// <summary>
+    /// Spec economy-split E19 (user 2026-12-07): the analytics backfill writes a Rejected run's history with its RunRejected
+    /// (reason Replay, RejectedAt its ended_at); a forced rerun writes nothing.
+    /// </summary>
+    [Fact]
+    public async Task TheBackfill_WritesARejectedRunsRunRejected()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Settings());
+        var old = await (await ClientAsync(factory, "alice")).StartFencedRunAsync(Start, Ct);
+        var endedAt = new DateTimeOffset(2026, 12, 2, 9, 30, 0, TimeSpan.Zero);
+        await ExecuteAsync(factory,
+            $"""
+             UPDATE fact_cutover SET enabled_at = now() - interval '1 hour';
+             UPDATE runs SET started_at = now() - interval '2 hours', status = 'Rejected', ended_at = '{endedAt:O}',
+               rollback_reason = 'StateMismatch', final_fact = 'rejected' WHERE run_id = '{old.RunId}';
+             """);
+        await ForgetFactsAsync(factory);
+
+        await RunToTheEndAsync(factory);
+
+        var facts = await FactsAsync(factory);
+        var rejected = facts.Single(f => f.GetProperty("type").GetString() == FactTypes.RunRejected).GetProperty("payload");
+        Assert.Equal(RunRejectedReasons.Replay, rejected.GetProperty("reason").GetString());
+        Assert.Equal(endedAt, rejected.GetProperty("rejectedAt").GetDateTimeOffset());
+        Assert.Contains(facts, f => f.GetProperty("type").GetString() == FactTypes.RunStarted);
+
+        var before = facts.Count;
+        await RunToTheEndAsync(factory, force: true);
+        Assert.Equal(before, (await FactsAsync(factory)).Count);
+    }
+
+    /// <summary>
+    /// Spec economy-split E19 (user 2026-12-07): no deploy step. At startup the API writes RunRejected for every Rejected run
+    /// (0021 set their final_fact, the fact was missing) through the normal writer: reason Operator when rollback_reason says
+    /// so, else Replay; RejectedAt the run's ended_at; never for another status. Once done it stays done; rerun from the
+    /// start it writes nothing new (fact ids).
+    /// </summary>
+    [Fact]
+    public async Task AtStartup_EveryRejectedRun_GetsItsRunRejected_Once()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Settings());
+        var replay = await (await ClientAsync(factory, "alice")).StartFencedRunAsync(Start, Ct);
+        var byOperator = await (await ClientAsync(factory, "bob")).StartFencedRunAsync(Start, Ct);
+        var lost = await (await ClientAsync(factory, "carol")).StartFencedRunAsync(Start, Ct);
+        var endedAt = new DateTimeOffset(2026, 12, 2, 9, 30, 0, TimeSpan.Zero);
+        await ExecuteAsync(factory,
+            $"""
+             UPDATE runs SET status = 'Rejected', ended_at = '{endedAt:O}', rollback_reason = 'StateMismatch', final_fact = 'rejected'
+               WHERE run_id = '{replay.RunId}';
+             UPDATE runs SET status = 'Rejected', ended_at = '{endedAt:O}', rollback_reason = 'Operator', final_fact = 'rejected'
+               WHERE run_id = '{byOperator.RunId}';
+             UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = '{lost.RunId}';
+             """);
+        await ForgetFactsAsync(factory);
+        var job = factory.Services.GetRequiredService<FinalFactBackfill>();
+
+        async Task RunFromTheStartAsync()
+        {
+            await ExecuteAsync(factory, "UPDATE final_fact_backfill SET done_at = NULL, last_run_id = NULL WHERE id = 1");
+            for (var step = 0; step < 20; step++)
+            {
+                if (await job.StepOnceAsync(Ct) == FinalFactBackfill.StepResult.Done)
+                {
+                    return;
+                }
+            }
+
+            throw new InvalidOperationException("the final-fact backfill did not finish");
+        }
+
+        await RunFromTheStartAsync();
+
+        var facts = await FactsAsync(factory);
+        Assert.Equal([FactTypes.RunRejected, FactTypes.RunRejected], facts.Select(f => f.GetProperty("type").GetString()));
+        foreach (var (run, reason) in new[] { (replay.RunId, RunRejectedReasons.Replay), (byOperator.RunId, RunRejectedReasons.Operator) })
+        {
+            var rejected = facts.Single(f => f.GetProperty("runId").GetString() == run).GetProperty("payload");
+            Assert.Equal(reason, rejected.GetProperty("reason").GetString());
+            Assert.Equal(endedAt, rejected.GetProperty("rejectedAt").GetDateTimeOffset());
+        }
+
+        Assert.Equal(FinalFactBackfill.StepResult.Done, await job.StepOnceAsync(Ct));   // done stays done
+        await RunFromTheStartAsync();
+        Assert.Equal(2, (await FactsAsync(factory)).Count);
+    }
+
+    /// <summary>
     /// G22, 3.2a: a verified run's verified facts (floors, the prefix, the verified actions, RunVerified dated by its last
     /// verified step).
     /// </summary>

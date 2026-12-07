@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Text.Json;
 using Npgsql;
 using Rpg.Contracts.Battle;
@@ -163,20 +165,90 @@ public static class RunFacts
             ct);
     }
 
-    /// <summary>Verified actions as one outbox row with the given id (G22); empty writes nothing. Returns whether it wrote.</summary>
-    private static Task<bool> VerifiedRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
-        Guid runId, IReadOnlyList<RunActionAccepted> actions, Guid rowId, DateTimeOffset now, CancellationToken ct)
+    /// <summary>
+    /// Verified actions as one outbox row with the given id (G22); empty writes nothing. Returns whether it wrote. A battle
+    /// action carries its stored verdict's facts and outcome (spec economy-split E3): what Economy pays from. The backfill
+    /// passes <paramref name="withVerdicts"/> false: history from before the cutover was paid by the old path, so its facts
+    /// carry nothing to pay from (F5: pre-4h facts have no <c>Facts</c>).
+    /// </summary>
+    private static async Task<bool> VerifiedRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
+        Guid runId, IReadOnlyList<RunActionAccepted> actions, Guid rowId, DateTimeOffset now, CancellationToken ct,
+        bool withVerdicts = true)
     {
         if (actions.Count == 0)
         {
-            return Task.FromResult(false);
+            return false;
         }
 
-        var envelopes = actions.Select(a => new FactEnvelope<ActionVerified>(FactIds.Verified(runId, a.Seq),
-            FactTypes.ActionVerified, SchemaVersion, now, playerId, runId,
-            new ActionVerified(a.Epoch, a.Seq, a.Floor, a.Action, a.PlayedAt, a.ReceivedAt, now))).ToList();
-        return InsertRowAsync(connection, transaction, rowId, playerId, FactTypes.ActionVerified,
+        var verdicts = withVerdicts
+            ? await ReadBattleVerdictsAsync(connection, transaction, runId, actions[0].Seq, actions[^1].Seq, ct)
+            : [];
+        var envelopes = actions.Select(a =>
+        {
+            var verdict = verdicts.GetValueOrDefault(a.Seq);
+            return new FactEnvelope<ActionVerified>(FactIds.Verified(runId, a.Seq), FactTypes.ActionVerified, SchemaVersion, now,
+                playerId, runId,
+                new ActionVerified(a.Epoch, a.Seq, a.Floor, a.Action, a.PlayedAt, a.ReceivedAt, now, verdict.Facts, verdict.Outcome));
+        }).ToList();
+        return await InsertRowAsync(connection, transaction, rowId, playerId, FactTypes.ActionVerified,
             JsonSerializer.Serialize(envelopes, RpgJson.Options), envelopes.Count, ct);
+    }
+
+    /// <summary>Where an unreadable stored verdict is reported (the API sets it at startup; elsewhere nothing is logged).</summary>
+    public static ILogger Logger { get; set; } = NullLogger.Instance;
+
+    /// <summary>
+    /// The facts and outcome of the run's verified battles (a battle Verified, as the old settlement required) in <paramref name="fromSeq"/>..<paramref name="toSeq"/>, by seq, as
+    /// their stored verdicts hold them (spec economy-split 3.1). A verdict without them, or one that does not read, gives nulls:
+    /// the fact then carries nothing to pay from, never a guess. Facts that are there but do not read are logged and counted
+    /// (<c>rpg_verdict_facts_unreadable_total</c>).
+    /// </summary>
+    private static async Task<Dictionary<int, (BattleFacts? Facts, BattleOutcome? Outcome)>> ReadBattleVerdictsAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId, int fromSeq, int toSeq, CancellationToken ct)
+    {
+        var verdicts = new Dictionary<int, (BattleFacts?, BattleOutcome?)>();
+        await using var select = new NpgsqlCommand(
+            """
+            SELECT run_seq, verdict -> 'facts', verdict ->> 'outcome', battle_id FROM battle_sessions
+            WHERE run_id = $1 AND run_seq BETWEEN $2 AND $3 AND verdict IS NOT NULL AND status = 'Verified'
+            """, connection, transaction);
+        select.Parameters.Add(new NpgsqlParameter { Value = runId });
+        select.Parameters.Add(new NpgsqlParameter { Value = fromSeq });
+        select.Parameters.Add(new NpgsqlParameter { Value = toSeq });
+        await using var reader = await select.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            BattleFacts? facts = null;
+            if (!reader.IsDBNull(1))
+            {
+                try
+                {
+                    facts = JsonSerializer.Deserialize<BattleFacts>(reader.GetString(1), RpgJson.Options);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // A contract break between the verdict's writer and this reader: the fact goes out without Facts (the run
+                    // is not held for a server bug) and the battle is unpaid. Reported loudly: the runbook in spec economy-split
+                    // (PR 3, "Unreadable verdict facts") credits it by hand.
+                    facts = null;
+                    // Counted and logged once the transaction commits: a retried or rolled-back attempt says nothing, so the log
+                    // lines and the counter agree (the runbook reads both).
+                    FactMetrics.VerdictFactsUnreadable();
+                    var (battleId, seq, message) = (reader.GetString(3), reader.GetInt32(0), ex.Message);
+                    FactTally.OnCommit(() => Logger.LogError(
+                        "Battle {BattleId} (run {RunId}, seq {Seq}): its stored verdict's facts do not read ({Message}); its ActionVerified carries no Facts, so it is not paid",
+                        battleId, runId, seq, message));
+                }
+            }
+
+            BattleOutcome? outcome = !reader.IsDBNull(2) && Enum.TryParse<BattleOutcome>(reader.GetString(2), out var parsed)
+                && Enum.IsDefined(parsed)
+                ? parsed
+                : null;
+            verdicts[reader.GetInt32(0)] = (facts, outcome);
+        }
+
+        return verdicts;
     }
 
     /// <summary>
@@ -184,6 +256,8 @@ public static class RunFacts
     /// verified seq at its last seq; never for a Rejected one. Call it wherever a run's status or prefix
     /// changes; the id makes a repeated call a no-op. <paramref name="verifiedAt"/>: when the run became verified, if not
     /// <paramref name="now"/> (the backfill reads it from the run's steps). Returns whether a row was written.
+    /// It is one of the run's two final facts (spec economy-split E19): written only through the guarded
+    /// <c>runs.final_fact</c>, so a run that got <c>RunRejected</c> never gets it too.
     /// </summary>
     public static async Task<bool> RunVerifiedIfCompleteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         Guid runId, DateTimeOffset now, CancellationToken ct, DateTimeOffset? verifiedAt = null)
@@ -213,6 +287,11 @@ public static class RunFacts
             }
         }
 
+        if (await ClaimFinalAsync(connection, transaction, runId, FinalVerified, ct) is FinalClaim.Taken)
+        {
+            return false;
+        }
+
         long partyMoves;
         await using (var moves = new NpgsqlCommand(
                          // battle_sessions holds live battles only: a rollback moves the voided tail's to battle_sessions_voided.
@@ -225,10 +304,76 @@ public static class RunFacts
             partyMoves = (long)(await moves.ExecuteScalarAsync(ct))!;
         }
 
-        return await InsertOneAsync(connection, transaction, FactIds.RunVerified(runId), FactTypes.RunVerified, run.PlayerId,
+        var written = await InsertOneAsync(connection, transaction, FactIds.RunVerified(runId), FactTypes.RunVerified, run.PlayerId,
             runId, new RunVerified(Enum.Parse<RunStatus>(run.Status), run.Ruleset, run.CharacterIds, run.LastSeq,
                 run.CurrentFloor, partyMoves, run.StartedAt, verifiedAt ?? now), now, ct);
+        if (written)
+        {
+            FinalFactWritten(FinalVerified, "none");
+        }
+
+        return written;
     }
+
+    // ---- the final fact (spec economy-split E19) --------------------------------------------------------------------
+
+    /// <summary><c>runs.final_fact</c> of a run that got <c>RunVerified</c>.</summary>
+    public const string FinalVerified = "verified";
+
+    /// <summary><c>runs.final_fact</c> of a run that got <c>RunRejected</c>.</summary>
+    public const string FinalRejected = "rejected";
+
+    private enum FinalClaim { New, Again, Taken }
+
+    /// <summary>
+    /// Claims the run's one final fact for <paramref name="kind"/>: <c>New</c> when this call set it, <c>Again</c> when it was
+    /// set to the same kind before (the fact's id makes the write a no-op), <c>Taken</c> when the run has the other one.
+    /// </summary>
+    private static async Task<FinalClaim> ClaimFinalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
+        string kind, CancellationToken ct)
+    {
+        await using var claim = new NpgsqlCommand(
+            """
+            WITH claimed AS (UPDATE runs SET final_fact = $2 WHERE run_id = $1 AND final_fact IS NULL RETURNING 1)
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM claimed) THEN 'new'
+                        WHEN (SELECT final_fact FROM runs WHERE run_id = $1) = $2 THEN 'again' ELSE 'taken' END
+            """, connection, transaction);
+        claim.Parameters.Add(new NpgsqlParameter { Value = runId });
+        claim.Parameters.Add(new NpgsqlParameter { Value = kind });
+        return await claim.ExecuteScalarAsync(ct) switch
+        {
+            "new" => FinalClaim.New,
+            "again" => FinalClaim.Again,
+            _ => FinalClaim.Taken,
+        };
+    }
+
+    /// <summary>
+    /// Writes <c>RunRejected</c> (spec economy-split E19) when the run's status is Rejected and it has no other final fact:
+    /// <paramref name="reason"/> is a <see cref="RunRejectedReasons"/> value. A repeated call is a no-op. Returns whether a row
+    /// was written. <paramref name="rejectedAt"/> is the backfill's: the run's <c>ended_at</c>, not the time it runs.
+    /// </summary>
+    public static async Task<bool> RunRejectedIfRejectedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid runId, string reason, DateTimeOffset now, CancellationToken ct, DateTimeOffset? rejectedAt = null)
+    {
+        if (await ReadRunAsync(connection, transaction, runId, ct) is not { Status: nameof(RunStatus.Rejected) } run
+            || await ClaimFinalAsync(connection, transaction, runId, FinalRejected, ct) is FinalClaim.Taken)
+        {
+            return false;
+        }
+
+        var written = await InsertOneAsync(connection, transaction, FactIds.RunRejected(runId), FactTypes.RunRejected, run.PlayerId,
+            runId, new RunRejected(reason, run.VerifiedSeq, run.StartedAt, rejectedAt ?? now), now, ct);
+        if (written)
+        {
+            FinalFactWritten(FinalRejected, reason.ToLowerInvariant());
+        }
+
+        return written;
+    }
+
+    /// <summary><c>rpg_final_facts_total</c> (spec economy-split 5): fact verified | rejected, reason none | replay | operator.</summary>
+    private static void FinalFactWritten(string fact, string reason) => FactMetrics.FinalFact(fact, reason);
 
     /// <summary>
     /// A time as Postgres stores it (UTC, whole microseconds, truncated as Npgsql writes it): an action's times in
@@ -307,7 +452,7 @@ public static class RunFacts
         foreach (var chunk in actions.Where(a => a.Seq <= run.VerifiedSeq).Chunk(BackfillRowActions))
         {
             rows += Count(await VerifiedRowAsync(connection, transaction, run.PlayerId, runId, chunk,
-                FactIds.BackfillVerifiedRow(runId, chunk[0].Seq, chunk[^1].Seq), now, ct));
+                FactIds.BackfillVerifiedRow(runId, chunk[0].Seq, chunk[^1].Seq), now, ct, withVerdicts: false));
         }
 
         // When the run became verified: its last verified step (the backfill runs long after; now would misdate the boards).
@@ -320,9 +465,38 @@ public static class RunFacts
         }
 
         rows += Count(await RunVerifiedIfCompleteAsync(connection, transaction, runId, now, ct, verifiedAt));
+        rows += Count(await RunRejectedBackfillAsync(connection, transaction, run, runId, now, ct));
         return rows;
+    }
 
-        static int Count(bool written) => written ? 1 : 0;
+    private static int Count(bool written) => written ? 1 : 0;
+
+    /// <summary>
+    /// Spec economy-split E19: a Rejected run's final fact, for runs rejected before PR 3 (migration 0021 set their
+    /// <c>final_fact</c>, so the claim is "again" and the fact is written once by its id): the API's startup job
+    /// (<c>FinalFactBackfill</c>) and the analytics backfill call it. The reason is the run's
+    /// <c>rollback_reason</c> when an operator rejected it, else <c>Replay</c> (the verifier was the only other way to reject);
+    /// <c>RejectedAt</c> is its <c>ended_at</c>.
+    /// </summary>
+    public static async Task<bool> RunRejectedBackfillAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid runId, DateTimeOffset now, CancellationToken ct) =>
+        await ReadRunAsync(connection, transaction, runId, ct) is { } run
+        && await RunRejectedBackfillAsync(connection, transaction, run, runId, now, ct);
+
+    private static async Task<bool> RunRejectedBackfillAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        RunRow run, Guid runId, DateTimeOffset now, CancellationToken ct)
+    {
+        if (run.Status != nameof(RunStatus.Rejected))
+        {
+            return false;
+        }
+
+        await using var select = new NpgsqlCommand("SELECT rollback_reason FROM runs WHERE run_id = $1", connection, transaction);
+        select.Parameters.Add(new NpgsqlParameter { Value = runId });
+        var reason = await select.ExecuteScalarAsync(ct) as string == RunRejectedReasons.Operator
+            ? RunRejectedReasons.Operator
+            : RunRejectedReasons.Replay;
+        return await RunRejectedIfRejectedAsync(connection, transaction, runId, reason, now, ct, run.EndedAt ?? now);
     }
 
     // ---- reads ----------------------------------------------------------------------------------------------------

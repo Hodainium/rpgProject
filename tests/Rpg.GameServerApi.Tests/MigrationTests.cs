@@ -22,7 +22,7 @@ public class MigrationTests(StackFixture stack)
 
         Assert.Equal(MigrationRunner.Scripts.Select(s => s.Name), await AppliedAsync(dataSource));
         Assert.Equal(["account_requests", "battle_sessions", "battle_sessions_voided", "card_holdings", "card_ledger", "card_rates",
-                "cards", "catalog_versions", "completion_marks", "fact_backfill", "fact_cutover", "outbox", "pack_inventory", "pack_ledger", "pack_openings", "pack_pity",
+                "cards", "catalog_versions", "completion_marks", "economy_parked_events", "economy_processed_events", "fact_backfill", "fact_cutover", "final_fact_backfill", "outbox", "pack_inventory", "pack_ledger", "pack_openings", "pack_pity",
                 "pack_types", "parked_verdicts", "players",
                 "reward_cycle_resets", "reward_rules", "run_actions", "run_actions_voided", "run_floors", "run_rollbacks", "run_steps", "runs",
                 "schema_migrations", "wallet_ledger", "wallets"],
@@ -121,9 +121,9 @@ public class MigrationTests(StackFixture stack)
             await ExecuteAsync(connection,
                 $"INSERT INTO runs (run_id, player_id, ruleset_version, run_structure_id, character_ids, status, started_at) " +
                 $"VALUES ('{Guid.NewGuid()}', '{player}', 'r', 's', '{{a}}', 'Abandoned', now())");
-            await ExecuteAsync(connection,
-                $"INSERT INTO wallet_ledger (player_id, currency, delta, reason, idempotency_key, status) " +
-                $"VALUES ('{player}', 'gems', 5, 'completion_mark', 'k2', 'pending')");
+            await ExecuteAsync(connection,   // spec economy-split 0021: no row is pending any more; a voided one is not counted either
+                $"INSERT INTO wallet_ledger (player_id, currency, delta, reason, idempotency_key, status, voided_at, void_reason) " +
+                $"VALUES ('{player}', 'gems', 5, 'completion_mark', 'k2', 'voided', now(), 'rollback')");
         }
 
         Assert.Equal(["Abandoned"], await ListAsync(dataSource, "SELECT status FROM runs"));

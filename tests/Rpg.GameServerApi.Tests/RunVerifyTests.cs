@@ -468,24 +468,25 @@ public class RunVerifyTests(StackFixture stack)
     }
 
     [Fact]
-    public async Task TheWallet_ShowsPendingAndVoidedRows_AsSuch_AndCountsOnlyReleasedGems()
+    public async Task TheWallet_ShowsVoidedRows_AsSuch_AndCountsOnlyReleasedGems()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
         var client = await ClientAsync(factory, "alice");
         await client.StartFencedRunAsync(Start, Ct);
         var player = TestTokens.IdOf("alice");
         await ExecuteAsync(factory, $"INSERT INTO wallets (player_id, gems, account_version) VALUES ('{player}', 10, 1)");
-        foreach (var (key, status, delta) in new[] { ("k1", "released", 10), ("k2", "pending", 5), ("k3", "voided", 7) })
+        // Spec economy-split 0021: no row is pending any more; a pending row of before was voided as superseded.
+        foreach (var (key, status, delta, reason) in new[] { ("k1", "released", 10, ""), ("k2", "voided", 5, "superseded"), ("k3", "voided", 7, "rollback") })
         {
             await ExecuteAsync(factory,
                 $"INSERT INTO wallet_ledger (player_id, currency, delta, reason, idempotency_key, status, voided_at, void_reason) VALUES ('{player}', 'gems', {delta}, 'completion_mark', '{key}', '{status}', " +
-                (status == "voided" ? "now(), 'rollback')" : "NULL, NULL)"));   // spec drop-kafka: a void carries its time and reason
+                (status == "voided" ? $"now(), '{reason}')" : "NULL, NULL)"));   // spec drop-kafka: a void carries its time and reason
         }
 
         var wallet = await client.GetWalletAsync(Ct);
 
         Assert.Equal(10, wallet.Gems);
-        Assert.Equal([null, "pending", "voided"], wallet.Recent.OrderBy(e => e.Delta == 10 ? 0 : e.Delta == 5 ? 1 : 2).Select(e => e.Status));
+        Assert.Equal([null, "voided", "voided"], wallet.Recent.OrderBy(e => e.Delta == 10 ? 0 : e.Delta == 5 ? 1 : 2).Select(e => e.Status));
     }
 
     /// <summary>Spec drop-kafka (user, 2026-11-29): a start the API rejects at upload (the anchor is already there and differs)

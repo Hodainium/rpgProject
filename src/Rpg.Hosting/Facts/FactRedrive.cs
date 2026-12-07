@@ -55,6 +55,7 @@ public sealed class FactRedrive<THandler>(FactConsumerSettings<THandler> setting
     {
         await using var connection = await settings.DataSource.OpenConnectionAsync(ct);
         FactMessage message;
+        using var factTally = FactTally.Begin();
         await using (var transaction = await connection.BeginTransactionAsync(ct))
         {
             // Locked, so two redrives at once never handle the same event twice (the processed-event table would drop it anyway).
@@ -92,6 +93,7 @@ public sealed class FactRedrive<THandler>(FactConsumerSettings<THandler> setting
                 }
 
                 await transaction.CommitAsync(ct);
+                factTally.Commit();   // the fact counters, now the transaction committed
                 settings.Metrics.Event(message.Name, message.Type ?? "unknown", handled.Result);
                 logger.LogInformation("Redrove {EventId}: {Result}", id, handled.Result);
                 await AfterCommitAsync(handled, connection, id, ct);
@@ -103,6 +105,8 @@ public sealed class FactRedrive<THandler>(FactConsumerSettings<THandler> setting
                 {
                     await rollback.ExecuteNonQueryAsync(ct);
                 }
+
+                factTally.Discard();   // its facts were rolled back with it
 
                 await using (var update = new NpgsqlCommand(
                     $"UPDATE {_table} SET attempts = attempts + 1, reason = $2 WHERE event_id = $1", connection, transaction))
@@ -116,6 +120,7 @@ public sealed class FactRedrive<THandler>(FactConsumerSettings<THandler> setting
                 }
 
                 await transaction.CommitAsync(ct);
+                factTally.Commit();   // the fact counters, now the transaction committed
                 logger.LogWarning("Redrive of {EventId} failed again: {Message}", id, ex.Message);
                 return false;
             }
