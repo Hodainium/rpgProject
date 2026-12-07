@@ -130,8 +130,8 @@ func _offers_go_offline_now() -> bool:
 	if _main == null or _main.mode != "menu":
 		return false  # review fix: Go offline works from the main menu only
 	var key := _server.newest_wait_key()
-	if key == GameMain.GO_ONLINE_WAIT:
-		return true
+	if key == GameMain.GO_ONLINE_WAIT or key == ServerLink.START_WAIT_KEY:
+		return true  # spec economy-split 3.9: a run start the server refuses 503 (Economy down) waits like any unreachable server
 	return key == CardAccount.WAIT_KEY and _server.account_reconnecting_seconds() >= give_up_after
 
 

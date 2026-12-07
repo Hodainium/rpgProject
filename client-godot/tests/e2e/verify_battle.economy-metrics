@@ -1,0 +1,2 @@
+rpg_economy_payouts_total\{[^}]*\} [1-9]
+rpg_economy_consumer_events_total\{[^}]*type="ActionVerified"[^}]*\} [1-9]

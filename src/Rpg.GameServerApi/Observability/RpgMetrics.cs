@@ -38,9 +38,6 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
     private long _playersInBattle = -1;
     private readonly Counter<long> _outboxPublished;
     private readonly Histogram<double> _outboxPublishDuration;
-    private readonly Counter<long> _walletReads;
-    private readonly Counter<long> _ruleChanges;
-    private readonly Counter<long> _cycleResets;
     private readonly Counter<long> _redrives;
     private readonly ConcurrentDictionary<string, (long Pending, double OldestAge, long Dead)> _outbox = new();
     private long _battlesUnverified = -1;
@@ -60,25 +57,7 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
     private long _stepsPending = -1;
     private double _oldestPendingStepAge;
     // Spec card-collection 5.
-    private readonly Counter<long> _packsOpened;
-    private readonly Counter<long> _packsBought;   // spec pack-shop 5
-    private readonly Counter<long> _packsRefunded;
-    private readonly Counter<long> _packRefundGems;
-    private readonly Counter<long> _packRefundFailures;
-    private long _packsOwned = -1;
-    private readonly Counter<long> _packCards;
-    private readonly Counter<long> _packPity;
-    private readonly Counter<long> _cardsDusted;
-    private readonly Counter<long> _cardsCrafted;
-    private readonly Counter<long> _gemsSpent;
-    private readonly Counter<long> _dustMoved;
     private readonly Counter<long> _cardRefusals;
-    private readonly Counter<long> _accountReplays;
-    private readonly Counter<long> _accountSessions;
-    private readonly Histogram<double> _cardActionDuration;
-    private readonly Counter<long> _cardCatalogReads;
-    private readonly Counter<long> _cardRuleChanges;
-    private long _cardsOwned = -1;
 
     public RpgMetrics(IMeterFactory meterFactory, BuildInfo build)
     {
@@ -163,42 +142,9 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
         _outboxPublishDuration = meter.CreateHistogram<double>("rpg.outbox_publish_duration", unit: "s",
             description: "Time to publish one outbox row (to the confirm), by destination.",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10] });
-        _ruleChanges = meter.CreateCounter<long>("rpg.reward_rule_changes", description: "Reward-rule admin writes, by result.");
         _redrives = meter.CreateCounter<long>("rpg.redrives", description: "Dead-lettered rows put back to work by an operator, by target (review fix 2026-11-09).");
-        _cycleResets = meter.CreateCounter<long>("rpg.reward_cycle_resets", description: "Reward cycle resets, by result (spec economy-challenges 5).");
-        _walletReads = meter.CreateCounter<long>("rpg.wallet_reads", description: "Wallet reads by where the answer came from.");
         // Spec card-collection 5. Labels are small fixed sets: never a card or character id; `pack` is a configured pack type.
-        _packsOpened = meter.CreateCounter<long>("rpg.packs_opened", description: "Packs opened, by pack type.");
-        _packsBought = meter.CreateCounter<long>("rpg.packs_bought", description: "Packs bought, by pack type (spec pack-shop 5).");
-        _packsRefunded = meter.CreateCounter<long>("rpg.packs_refunded",
-            description: "Unopened packs paid back in gems when their type was retired with a refund, by pack type (spec pack-shop 2.5).");
-        _packRefundGems = meter.CreateCounter<long>("rpg.pack_refund_gems", description: "Gems paid back for refunded packs.");
-        _packRefundFailures = meter.CreateCounter<long>("rpg.pack_refund_failures",
-            description: "Refunds not paid, by pack type and reason: held (packs no buy row prices, waiting for a support check) or error.");
-        meter.CreateObservableGauge("rpg.packs_owned",
-            () => Interlocked.Read(ref _packsOwned) is var count and >= 0
-                ? [new Measurement<long>(count)]
-                : Array.Empty<Measurement<long>>(),
-            description: "Unopened packs across all players (SUM of pack_inventory.count), recomputed from Postgres every Monitors:Interval.");
-        _packCards = meter.CreateCounter<long>("rpg.pack_cards", description: "Cards drawn from packs, by rarity and whether they were duplicates.");
-        _packPity = meter.CreateCounter<long>("rpg.pack_pity_triggers", description: "Cards forced by a pity timer, by rarity.");
-        _cardsDusted = meter.CreateCounter<long>("rpg.cards_dusted", description: "Cards dusted.");
-        _cardsCrafted = meter.CreateCounter<long>("rpg.cards_crafted", description: "Cards crafted.");
-        _gemsSpent = meter.CreateCounter<long>("rpg.gems_spent", description: "Gems spent, by reason.");
-        _dustMoved = meter.CreateCounter<long>("rpg.dust", description: "Dust moved: direction in (faucet) or out (sink), by reason.");
         _cardRefusals = meter.CreateCounter<long>("rpg.card_actions_refused", description: "Account actions refused, by action and reason.");
-        _accountReplays = meter.CreateCounter<long>("rpg.account_request_replays", description: "Account requests answered from the request log, by action.");
-        _accountSessions = meter.CreateCounter<long>("rpg.account_sessions_started",
-            description: "Account sessions started (spec account-session: each login fences the older ones).");
-        _cardActionDuration = meter.CreateHistogram<double>("rpg.account_action_duration", unit: "s",
-            description: "The whole transaction of one account action.");
-        _cardCatalogReads = meter.CreateCounter<long>("rpg.card_catalog_reads", description: "Catalog reads by where the answer came from.");
-        _cardRuleChanges = meter.CreateCounter<long>("rpg.card_rule_changes", description: "Pack-type and card-rate admin writes, by kind.");
-        meter.CreateObservableGauge("rpg.cards_owned",
-            () => Interlocked.Read(ref _cardsOwned) is var count and >= 0
-                ? [new Measurement<long>(count)]
-                : Array.Empty<Measurement<long>>(),
-            description: "Rows in card_holdings, recomputed every 30 s from Postgres.");
         meter.CreateObservableGauge("rpg.outbox_pending",
             () => _outbox.Select(kv => new Measurement<long>(kv.Value.Pending,
                 new KeyValuePair<string, object?>("destination", kv.Key))),
@@ -224,7 +170,7 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
         meter.CreateObservableGauge("rpg.verify_consumer_lag",
             () => _consumerLag.Select(kv => new Measurement<long>(kv.Value,
                 new KeyValuePair<string, object?>("topic", kv.Key))),
-            description: "Sum over partitions of end offset minus the group's committed offset: steps (rpg-verifier), retry (the three tiers, rpg-verifier-retry), verdicts (rpg-runs-verdicts) and economy-runs (rpg-economy-runs on run.verified, spec economy-split E3). A partition at 2 or less counts 0 when a read_committed reader finds nothing left (its end is commit markers).");
+            description: "Sum over partitions of end offset minus the group's committed offset: steps (rpg-verifier), retry (the three tiers, rpg-verifier-retry) and verdicts (rpg-runs-verdicts; the payouts lag is Economy's rpg_economy_consumer_lag since spec economy-split PR 4). A partition at 2 or less counts 0 when a read_committed reader finds nothing left (its end is commit markers).");
         meter.CreateObservableGauge("rpg.verify_dlq_messages",
             () => Interlocked.Read(ref _dlqMessages) is var count and >= 0
                 ? [new Measurement<long>(count)]
@@ -261,7 +207,7 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
             unit: "s", description: "Age of the oldest pending verification step (0 when none).");
 
         CreateVerdictInstruments(meter);   // spec economy-split 5 (RpgMetrics.Verdicts.cs)
-        CreatePayoutInstruments(meter);    // spec economy-split 5, PR 3 (RpgMetrics.Payouts.cs)
+        CreateEconomyLinkInstruments(meter);   // spec economy-split 5, PR 4b (RpgMetrics.Economy.cs)
     }
 
     /// <summary>kind: genesis | segment | battle | end.</summary>
@@ -354,84 +300,12 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
     public void SetOutbox(string destination, long pending, double oldestAgeSeconds, long deadLettered) =>
         _outbox[destination] = (pending, Math.Max(0, oldestAgeSeconds), deadLettered);
 
-    /// <summary>result: ok | invalid | forbidden.</summary>
-    public void RewardRuleChange(string result) => _ruleChanges.Add(1, new KeyValuePair<string, object?>("result", result));
-
-    /// <summary>result: ok | unknown | forbidden | invalid.</summary>
     /// <summary>target: outbox | steps | verdicts; the count is the rows re-driven.</summary>
     public void Redriven(string target, long rows) => _redrives.Add(rows, new KeyValuePair<string, object?>("target", target));
 
-    public void RewardCycleReset(string result) => _cycleResets.Add(1, new KeyValuePair<string, object?>("result", result));
-
-    /// <summary>source: redis | postgres.</summary>
-    public void WalletRead(string source) => _walletReads.Add(1, new KeyValuePair<string, object?>("source", source));
-
-    // Spec card-collection 5.
-    /// <summary>Spec pack-shop: the gems are spent at the buy, so an open adds no gems.</summary>
-    public void PackOpened(string pack) => _packsOpened.Add(1, new KeyValuePair<string, object?>("pack", pack));
-
-    /// <summary>Spec pack-shop 5: packs bought and the gems they cost.</summary>
-    public void PacksBought(string pack, int count, int gems)
-    {
-        _packsBought.Add(count, new KeyValuePair<string, object?>("pack", pack));
-        _gemsSpent.Add(gems, new KeyValuePair<string, object?>("reason", "pack"));
-    }
-
-    public void SetPacksOwned(long count) => Interlocked.Exchange(ref _packsOwned, count);
-
-    /// <summary>Spec pack-shop 2.5: a refund not paid. reason: held | error.</summary>
-    public void PackRefundFailed(string pack, string reason) => _packRefundFailures.Add(1,
-        new KeyValuePair<string, object?>("pack", pack), new KeyValuePair<string, object?>("reason", reason));
-
-    /// <summary>Spec pack-shop 2.5: one player's refund.</summary>
-    public void PacksRefunded(string pack, int count, int gems)
-    {
-        _packsRefunded.Add(count, new KeyValuePair<string, object?>("pack", pack));
-        _packRefundGems.Add(gems);
-    }
-
-    public void PackCard(string rarity, bool duplicate, bool pity, int dust)
-    {
-        _packCards.Add(1, new KeyValuePair<string, object?>("rarity", rarity),
-            new KeyValuePair<string, object?>("duplicate", duplicate ? "true" : "false"));
-        if (pity)
-        {
-            _packPity.Add(1, new KeyValuePair<string, object?>("rarity", rarity));
-        }
-
-        if (dust > 0)
-        {
-            _dustMoved.Add(dust, new KeyValuePair<string, object?>("direction", "in"), new KeyValuePair<string, object?>("reason", "duplicate"));
-        }
-    }
-
-    public void CardDusted(int dust)
-    {
-        _cardsDusted.Add(1);
-        _dustMoved.Add(dust, new KeyValuePair<string, object?>("direction", "in"), new KeyValuePair<string, object?>("reason", "dust"));
-    }
-
-    public void CardCrafted(int dust)
-    {
-        _cardsCrafted.Add(1);
-        _dustMoved.Add(dust, new KeyValuePair<string, object?>("direction", "out"), new KeyValuePair<string, object?>("reason", "craft"));
-    }
-
+    /// <summary>Spec account-session: a run start or abandon refused (action start_run | abandon_run).</summary>
     public void CardActionRefused(string action, string reason) => _cardRefusals.Add(1,
         new KeyValuePair<string, object?>("action", action), new KeyValuePair<string, object?>("reason", reason));
-
-    public void AccountReplay(string action) => _accountReplays.Add(1, new KeyValuePair<string, object?>("action", action));
-
-    public void AccountSessionStarted() => _accountSessions.Add(1);
-
-    public void CardActionDuration(string action, TimeSpan duration) => _cardActionDuration.Record(duration.TotalSeconds,
-        new KeyValuePair<string, object?>("action", action));
-
-    public void CardCatalogRead(string source) => _cardCatalogReads.Add(1, new KeyValuePair<string, object?>("source", source));
-
-    public void CardRuleChange(string kind) => _cardRuleChanges.Add(1, new KeyValuePair<string, object?>("kind", kind));
-
-    public void SetCardsOwned(long count) => Interlocked.Exchange(ref _cardsOwned, count);
 
     /// <summary>Set by <c>BattleVerifyMonitor</c>; nothing is exported until the first count arrives.</summary>
     public void SetBattlesUnverified(long count, double oldestAgeSeconds)

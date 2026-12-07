@@ -919,6 +919,22 @@ func test_collection_model_states_filters_sort_and_pages() -> void:
 	check(not ids.has("card.item.c2") and ids.has("card.item.r1"), "a retired card shows only while owned")
 
 
+
+## Spec economy-split E18: an owned card in the active run's pool is locked even when the collection (read before the run started,
+## or with no lock of its own) does not say so; a pooled card the account does not own, and a core card, are never locked.
+func test_collection_model_locks_the_active_run_s_pool() -> void:
+	var faces := CardFaces.build(CardWorld.content(), CardStyle.current())
+	var rates := CollectionModel.rates_of(_catalog())
+	var stale := CollectionModel.entries(faces, _owned_collection(), {}, rates)
+	var pooled := CollectionModel.entries(faces, _owned_collection(), {}, rates, null,
+		["card.item.r1", "card.item.c2", "card.item.c1"])
+	var locked := func(list: Array[Dictionary]) -> Array:
+		return list.filter(func(entry: Dictionary) -> bool: return entry["locked"]).map(func(entry: Dictionary) -> String: return entry["id"])
+	eq(locked.call(stale), [], "the collection alone: nothing locked")
+	eq(locked.call(pooled), ["card.item.r1"], "the pool's owned card (not the missing one, not core)")
+	eq(locked.call(CollectionModel.entries(faces, _owned_collection(), {}, rates, null, null)), [], "no active run: none")
+
+
 func test_card_seen_keeps_the_new_set_per_player() -> void:
 	var dir := "user://test_card_ui/seen_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()]
 	var seen := CardSeen.open(dir, "ann")

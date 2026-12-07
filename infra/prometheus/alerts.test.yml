@@ -1,0 +1,147 @@
+# promtool unit tests for alerts.yml (spec economy-split PR 4b), run by Rpg.Hosting.Tests (AlertRuleTests) with the
+# Prometheus image of docker-compose.yml: `promtool test rules alerts.test.yml`. Each expected alert carries the rule's own
+# annotations, so a changed alert text fails here until this file is updated with it.
+rule_files:
+- alerts.yml
+evaluation_interval: 1m
+tests:
+- interval: 1m
+  input_series:
+  - series: rpg_economy_breaker_open{job="rpg-api"}
+    values: 0 0 1 1 1 1 1 0x10
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: EconomyUnreachable
+    exp_alerts: []
+  - eval_time: 5m
+    alertname: EconomyUnreachable
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+      exp_annotations: &id001
+        summary: 'Runs cannot reach Economy: no run can start'
+        description: Every Runs call to Economy fails (or the API's breaker keeps opening) for a minute (5 failures in a row; tried again every 10 s). Run starts and abandons are refused 503 1501, and the
+          card, pack and wallet paths answer 503. Runs in play go on. Check Rpg.EconomyApi (:5400 /health/ready), its Postgres and the rpg-runs token (rpg_economy_call_seconds by outcome).
+  - eval_time: 14m
+    alertname: EconomyUnreachable
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: rpg_economy_breaker_open{job="rpg-api"}
+    values: '0x15'
+  - series: rpg_economy_call_seconds_count{job="rpg-api",call="run_start",outcome="unavailable"}
+    values: 0+2x15
+  - series: rpg_economy_call_seconds_count{job="rpg-api",call="run_start",outcome="ok"}
+    values: 5x15
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: EconomyUnreachable
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+      exp_annotations: *id001
+- interval: 1m
+  input_series:
+  - series: rpg_economy_breaker_open{job="rpg-api"}
+    values: '0x15'
+  - series: rpg_economy_call_seconds_count{job="rpg-api",call="run_start",outcome="unavailable"}
+    values: 0+2x15
+  - series: rpg_economy_call_seconds_count{job="rpg-api",call="run_start",outcome="ok"}
+    values: 0+1x15
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: EconomyUnreachable
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: rpg_economy_breaker_open{job="rpg-api"}
+    values: '0x15'
+  - series: rpg_economy_call_seconds_count{job="rpg-api",call="run_start",outcome="unavailable"}
+    values: 0 1x15
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: EconomyUnreachable
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: rpg_verify_dlq_messages{job="rpg-api"}
+    values: 0 2x15 0x10
+  - series: rpg_runs_awaiting_final_fact{job="rpg-api"}
+    values: 0 1x20 0x10
+  alert_rule_test:
+  - eval_time: 12m
+    alertname: VerifyDeadLetters
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-api
+      exp_annotations:
+        summary: A step job was dead-lettered
+        description: A step of a run still in play is dead-lettered (run_steps.dead_lettered_at, reason in dead_letter_reason; a copy went to verify.steps.dlq). Fix the cause, then POST /api/v1/admin/steps/redrive.
+  - eval_time: 25m
+    alertname: VerifyDeadLetters
+    exp_alerts: []
+  - eval_time: 18m
+    alertname: RunsAwaitingFinalFact
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-api
+      exp_annotations:
+        summary: Ended runs wait for the operator reject
+        description: 'A Lost or Abandoned run has a step dead-lettered for good and no final fact (E19: every ended run gets one). GET /api/v1/admin/runs/awaiting-final-fact (ops-admin, oldest first) lists
+          them; fix the cause and redrive while the run is in play, else close each with POST /api/v1/admin/runs/{id}/reject.'
+  - eval_time: 30m
+    alertname: RunsAwaitingFinalFact
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: rpg_economy_consumer_lag{job="rpg-economy",group="rpg-economy-runs"}
+    values: 0+10x20
+  - series: rpg_economy_consumer_lag{job="rpg-economy",group="rpg-economy-locks"}
+    values: 0+10x20
+  - series: rpg_economy_payouts_paused{job="rpg-economy"}
+    values: '0x20'
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: EconomyPayoutsLagging
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-economy
+        group: rpg-economy-runs
+      exp_annotations:
+        summary: Verified battles are paid late
+        description: 'The p99 delay from a battle''s ActionVerified to its payout is above 60 s, or the rpg-economy-runs backlog on run.verified keeps growing. Players see their gems late (nothing is lost:
+          the facts wait on the topic). Check Economy''s logs (payout.apply spans) and its Postgres.'
+  - eval_time: 15m
+    alertname: EconomyRunLocksLagging
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-economy
+        group: rpg-economy-locks
+      exp_annotations: &id002
+        summary: Economy is behind on the run facts that free cards
+        description: 'The rpg-economy-locks backlog on run.facts keeps growing: cards of ended runs stay locked for their players. Check Rpg.EconomyApi (/health/ready, its logs: run_lock.apply spans) and
+          its Postgres.'
+- interval: 1m
+  input_series:
+  - series: rpg_economy_consumer_lag{job="rpg-economy",group="rpg-economy-runs"}
+    values: 0+10x20
+  - series: rpg_economy_consumer_lag{job="rpg-economy",group="rpg-economy-locks"}
+    values: 0+10x20
+  - series: rpg_economy_payouts_paused{job="rpg-economy"}
+    values: 1x20
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: EconomyPayoutsLagging
+    exp_alerts: []
+  - eval_time: 15m
+    alertname: EconomyRunLocksLagging
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-economy
+        group: rpg-economy-locks
+      exp_annotations: *id002

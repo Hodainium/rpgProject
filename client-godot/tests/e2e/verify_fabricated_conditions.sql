@@ -5,7 +5,3 @@ select count(*) = 0 from outbox where destination <> 'kafka' or (type <> 'Verify
 select count(*) = 1 from battle_sessions_voided where status = 'Submitted'
 select count(*) = 0 from battle_sessions where status = 'Rejected'
 select (select verified_seq from runs) = (select end_seq from runs)
-select count(*) = 0 from wallet_ledger where status = 'pending'
-select count(*) = count(*) filter (where voided_at is not null and void_reason = 'rollback') from wallet_ledger where status = 'voided'
-select (select coalesce(sum(gems), 0) from wallets) = (select coalesce(sum(delta), 0) from wallet_ledger where status = 'released')
-select (select count(*) from completion_marks) = (select count(*) from wallet_ledger where status = 'released')

@@ -153,12 +153,12 @@ public class RecordedRunPayoutTests(Stack stack)
     private static (string, int, int) Short((string Status, int Epoch, int VerifiedSeq, int LastSeq) state) =>
         (state.Status, state.Epoch, state.VerifiedSeq);
 
-    /// <summary>The money tables, ids and times out, every run and player id replaced by its label, rows sorted.</summary>
+    /// <summary>The money tables (Economy's database), ids and times out, every run and player id replaced by its label, rows sorted.</summary>
     private static async Task<string> DumpAsync(WorkerHarness worker, Dictionary<Guid, string> labels)
     {
         string Label(string text) => labels.Aggregate(text, (t, l) => t.Replace(l.Key.ToString("D"), l.Value, StringComparison.Ordinal));
 
-        async Task<List<string>> Rows(string sql) => [.. (await worker.StringsAsync(sql)).Select(Label).Order(StringComparer.Ordinal)];
+        async Task<List<string>> Rows(string sql) => [.. (await worker.Economy.StringsAsync(sql)).Select(Label).Order(StringComparer.Ordinal)];
 
         var dump = new SortedDictionary<string, List<string>>(StringComparer.Ordinal)
         {

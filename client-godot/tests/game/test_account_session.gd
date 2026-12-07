@@ -338,6 +338,63 @@ func test_a_replaced_session_can_go_offline() -> void:
 	check(not popup.shows_replaced(), "the pop-up goes")
 
 
+## Spec economy-split 3.9: a run start refused 503 1501 (Economy down) wrote nothing: it waits under the connecting pop-up, asked
+## again, until it starts...
+func test_a_run_start_economy_refuses_503_waits_and_starts_once_it_answers() -> void:
+	var bridge := _bridge()
+	var down := [false, {"status": 503, "errorCode": 1501, "title": "Economy unavailable", "detail": "", "retryAfterSeconds": 0.01}]
+	bridge.answers["StartRun"] = [down, down, down, down, down, down,
+		[true, {"runId": RUN_ID, "floor": 0, "floorSeed": "5150", "startedAt": "2026-11-18T00:00:00+00:00"}]]
+	var game := _game(bridge)
+	await _frames(2)
+	game.start_run(PARTY, "7", TWO_FLOORS)
+	check(await _until(func() -> bool: return game.run != null and game.run.state != null and str(game.run.state.run_id) == RUN_ID),
+		"the run starts once Economy answers")
+	eq(bridge.count("StartRun"), 7, "asked again past the old five tries")
+	eq(game.server.waiting_text(), "", "the wait ended")
+
+
+## Review: away from the main menu (Play again on the run-end screen) Go offline is not offered, so the start gives up after a
+## few tries and shows why, never waiting with no way out.
+func test_a_run_start_away_from_the_menu_gives_up_on_503() -> void:
+	var bridge := _bridge()
+	bridge.answers["StartRun"] = [[false, {"status": 503, "errorCode": 1501, "title": "Economy unavailable", "detail": "",
+		"retryAfterSeconds": 0.01}]]
+	var game := _game(bridge)
+	await _frames(2)
+	game.set_mode("end")
+	var refused := []
+	game.run_start_refused.connect(func(error: Dictionary) -> void: refused.append(error))
+	game.start_run(PARTY, "7", TWO_FLOORS)
+	check(await _until(func() -> bool: return not refused.is_empty()), "the start gives up")
+	eq([bridge.count("StartRun"), int(refused[0].get("errorCode", 0))], [game.server.start_unavailable_attempts, 1501],
+		"after the capped tries, with Economy's 1501")
+	eq(game.server.waiting_text(), "", "the wait ended")
+
+
+## ...or the player presses Go offline: local mode, back on the main menu, and nothing more is sent.
+func test_a_run_start_economy_refuses_503_offers_go_offline() -> void:
+	var bridge := _bridge()
+	bridge.answers["StartRun"] = [[false, {"status": 503, "errorCode": 1501, "title": "Economy unavailable", "detail": "",
+		"retryAfterSeconds": 0.05}]]
+	var game := _game(bridge)
+	var popup := _popup(game)
+	await _frames(2)
+	var refused := []
+	game.run_start_refused.connect(func(error: Dictionary) -> void: refused.append(error))
+	game.start_run(PARTY, "7", TWO_FLOORS)
+	check(await _until(func() -> bool: return popup.offers_go_offline()), "the pop-up offers Go offline")
+	check(await _until(func() -> bool: return game.server.waiting_text() == game.server.wait_start_retry_text),
+		"after the 503 the pop-up says the server is busy")
+	popup.get_node("%GoOffline").pressed.emit()
+	eq(game.server, null, "local mode")
+	var sent := bridge.count("StartRun")
+	await _frames(30)
+	eq(bridge.count("StartRun"), sent, "the start is not asked again")
+	eq(refused, [], "no refusal dialog: the player chose to go offline")
+	check(not popup.showing(), "the pop-up goes")
+
+
 func _frames(count: int) -> void:
 	for i in count:
 		await host.get_tree().process_frame

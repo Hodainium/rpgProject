@@ -15,9 +15,9 @@ namespace Rpg.VerifierWorker.Tests;
 
 /// <summary>
 /// Spec economy-split E3 (PR 3), 6: payouts from final facts. Runs writes a battle's <c>ActionVerified</c> (with the verdict's
-/// <c>Facts</c> and <c>Outcome</c>) when the verified prefix reaches it; Economy's consumer (<c>rpg-economy-runs</c>, hosted by the
-/// API for now) pays it. F3 to F6 and F8, over the production consumer (<c>RunPayouts</c>) and, for F4, the shared consumer host
-/// on a real broker.
+/// <c>Facts</c> and <c>Outcome</c>) when the verified prefix reaches it; Economy's consumer (<c>rpg-economy-runs</c>, in the Economy
+/// service since PR 4b) pays it into Economy's database. F3 to F6 and F8, over the production consumer (Economy's
+/// <c>RunFactsHandler</c>) and, for F4, the shared consumer host on a real broker.
 /// </summary>
 [Collection(StackCollection.Name)]
 public class PayoutTests(Stack stack)
@@ -47,7 +47,7 @@ public class PayoutTests(Stack stack)
     }
 
     private static async Task<long> WalletAsync(WorkerHarness worker, Guid player) =>
-        await worker.ScalarAsync<int?>("SELECT gems::int FROM wallets WHERE player_id = $1", player) ?? 0;
+        await worker.Economy.ScalarAsync<int?>("SELECT gems::int FROM wallets WHERE player_id = $1", player) ?? 0;
 
     /// <summary>Every ActionVerified message the outbox holds, as the sink would publish them.</summary>
     private static async Task<List<FactMessage>> VerifiedMessagesAsync(WorkerHarness worker)
@@ -109,11 +109,11 @@ public class PayoutTests(Stack stack)
         var again = await worker.Payouts.HandleBatchAsync(messages, Ct);
 
         Assert.Equal([FactResults.Unused, FactResults.Duplicate], again);   // the start pays nothing; the battle was paid
-        await worker.ExecuteAsync("DELETE FROM economy_processed_events");   // even without the consumer's own guard
+        await worker.Economy.ExecuteAsync("DELETE FROM economy_processed_events");   // even without the consumer's own guard
         await worker.Payouts.HandleBatchAsync(messages, Ct);
         Assert.Equal(10, await WalletAsync(worker, run.PlayerId));
-        Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
-        Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
+        Assert.Equal(1L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal(1L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
         Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=granted"));
         Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=already_marked"));
     }
@@ -142,7 +142,7 @@ public class PayoutTests(Stack stack)
         await kafka.WaitUntilAsync(() => Task.FromResult(worker.Metrics.Count("rpg.economy_consumer_events", "result=duplicate") >= 1),
             "the paid fact read again");
         Assert.Equal(10, await WalletAsync(worker, run.PlayerId));
-        Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal(1L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
         Assert.True(kills >= 2);   // (the first payout's metrics died with the consumer: they are recorded after the commit)
     }
 
@@ -156,7 +156,7 @@ public class PayoutTests(Stack stack)
         await using var worker = await WorkerHarness.CreateAsync(stack);
         var run = await RunWithAPaidBossAsync(worker);
         var messages = await VerifiedMessagesAsync(worker);
-        await worker.ExecuteAsync("DELETE FROM economy_processed_events");
+        await worker.Economy.ExecuteAsync("DELETE FROM economy_processed_events");
         // A pre-4h copy of the battle's fact (another event id, no facts or outcome): what the topic holds from before.
         var battle = messages.Single(m => JsonNode.Parse(m.Value)!["payload"]!["action"]!["type"]!.GetValue<string>() == RunActionTypes.Battle);
         var old = JsonNode.Parse(battle.Value)!.AsObject();
@@ -175,7 +175,7 @@ public class PayoutTests(Stack stack)
 
         Assert.DoesNotContain(FactResults.Duplicate, results);   // every fact was read again
         Assert.Equal(10, await WalletAsync(worker, run.PlayerId));
-        Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal(1L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
         Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=no_facts"));
         Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=already_marked"));
     }
@@ -196,7 +196,7 @@ public class PayoutTests(Stack stack)
         await Assert.ThrowsAsync<NotSupportedException>(() => worker.Payouts.HandleBatchAsync([message], Ct));
 
         Assert.Equal(0, await WalletAsync(worker, run.PlayerId));
-        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM economy_processed_events"));
+        Assert.Equal(0L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM economy_processed_events"));
     }
 
     /// <summary>
@@ -226,7 +226,7 @@ public class PayoutTests(Stack stack)
 
         await Assert.ThrowsAsync<PoisonFactException>(() => worker.Payouts.HandleBatchAsync([message], Ct));
         Assert.Equal(0, await WalletAsync(worker, run.PlayerId));
-        Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM economy_processed_events"));
+        Assert.Equal(0L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM economy_processed_events"));
     }
 
     /// <summary>
@@ -309,8 +309,9 @@ public class PayoutTests(Stack stack)
     // ---- F6: the deploy -------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// F6: a pending row at the PR 3 deploy. Migration 0021 voids it as superseded and frees its key; the battle's ActionVerified
-    /// (written later, with facts) pays it once, under the original key.
+    /// F6: a pending row at the PR 3 deploy. Migration 0021 voids it as superseded and frees its key; the one-time copy (E12,
+    /// PR 4b) carries the voided row to Economy; the battle's ActionVerified (written later, with facts) pays it once there,
+    /// under the original key.
     /// </summary>
     [Fact]
     public async Task Pending_Superseded_PaidOnceByFact()
@@ -353,9 +354,18 @@ public class PayoutTests(Stack stack)
             await new MigrationRunner(data, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
         }
 
-        await using var worker = await WorkerHarness.CreateAsync(stack, postgres: database);
+        // The cutover (spec economy-split E12): Economy's database filled once from the Runs database, by the production copy.
+        var economy = await stack.NewDatabaseAsync();
+        await using (var target = NpgsqlDataSource.Create(economy))
+        {
+            await Rpg.EconomyApi.CopyCommand.RunAsync(database, target,
+                new Rpg.EconomyApi.EconomyMigrations(target, NullLogger<Rpg.EconomyApi.EconomyMigrations>.Instance), TimeProvider.System,
+                NullLogger.Instance, Ct);
+        }
+
+        await using var worker = await WorkerHarness.CreateAsync(stack, postgres: database, economy: economy);
         Assert.Equal([$"voided|superseded|{key}#voided:"], (await worker.StringsAsync(
-                "SELECT status || '|' || void_reason || '|' || idempotency_key FROM wallet_ledger"))
+                "SELECT status || '|' || void_reason || '|' || idempotency_key FROM wallet_ledger"))   // Runs' migration 0021
             .Select(k => k[..(k.IndexOf("#voided:", StringComparison.Ordinal) + "#voided:".Length)]));
         var fact = new ActionVerified(0, 2, 0, new RunAction(RunActionTypes.Battle, 0, Cell: 2,
                 Battle: new BattleSubmission(battleId, null!, null!)), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow,
@@ -363,7 +373,7 @@ public class PayoutTests(Stack stack)
 
         for (var i = 0; i < 2; i++)
         {
-            await using var connection = await worker.Data.OpenConnectionAsync(Ct);
+            await using var connection = await worker.EconomyData.OpenConnectionAsync(Ct);
             await using var transaction = await connection.BeginTransactionAsync(Ct);
             await worker.Payouts.PayBattleAsync(connection, transaction, FactIds.Verified(runId, 2), player, runId, battleId, fact,
                 DateTimeOffset.UtcNow, Ct);
@@ -371,9 +381,9 @@ public class PayoutTests(Stack stack)
         }
 
         Assert.Equal(10, await WalletAsync(worker, player));
-        Assert.Equal(["released|" + key], await worker.StringsAsync(
+        Assert.Equal(["released|" + key], await worker.Economy.StringsAsync(
             "SELECT status || '|' || idempotency_key FROM wallet_ledger WHERE status = 'released'"));
-        Assert.Equal(1L, await worker.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
+        Assert.Equal(1L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
     }
 
     private static async Task ExecuteAsync(NpgsqlConnection connection, string sql)
@@ -408,8 +418,8 @@ public class PayoutTests(Stack stack)
         var state = await worker.RunStateAsync(run);
         Assert.Equal((1, 2), (state.Epoch, state.VerifiedSeq));   // rolled back to just after the paid battle
         Assert.Equal(10, await WalletAsync(worker, run.PlayerId));
-        Assert.Equal([$"released|{BattleId(run, 0, 2)}"], await worker.StringsAsync("SELECT status || '|' || ref_battle_id FROM wallet_ledger"));
-        Assert.Equal(["boss/boss.lich"], await worker.StringsAsync("SELECT challenge_id FROM completion_marks"));
+        Assert.Equal([$"released|{BattleId(run, 0, 2)}"], await worker.Economy.StringsAsync("SELECT status || '|' || ref_battle_id FROM wallet_ledger"));
+        Assert.Equal(["boss/boss.lich"], await worker.Economy.StringsAsync("SELECT challenge_id FROM completion_marks"));
         Assert.Equal(0L, await worker.ScalarAsync<long>(
             "SELECT count(*) FROM outbox WHERE type = $1 AND payload::text LIKE '%' || $2 || '%'", FactTypes.ActionVerified, BattleId(run, 1, 4)));
     }

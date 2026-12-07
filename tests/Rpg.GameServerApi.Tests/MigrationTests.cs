@@ -473,6 +473,57 @@ public class MigrationTests(StackFixture stack)
     private static async Task<List<string>> AppliedAsync(NpgsqlDataSource dataSource) =>
         await ListAsync(dataSource, "SELECT name FROM schema_migrations ORDER BY name");
 
+    /// <summary>Moved from the API's wallet tests (spec economy-split PR 4b): a test of the Runs database's own migrations.</summary>
+    [Fact]
+    public async Task Migration0004_BackfillsAJobForEverySessionStillWaitingForAVerdict()
+    {
+        // A database at 0003 holding a Submitted and a Verified session, then 0004 applied on top of it.
+        await using var data = NpgsqlDataSource.Create(await stack.NewDatabaseAsync());
+        var scripts = MigrationRunner.Scripts;
+        foreach (var script in scripts.Where(s => string.CompareOrdinal(s.Name, "0004") < 0))
+        {
+            await using var apply = data.CreateCommand(script.Sql);
+            await apply.ExecuteNonQueryAsync(Ct);
+        }
+
+        var runId = Guid.NewGuid();
+        var playerId = Guid.NewGuid();
+        await Exec(data, $"INSERT INTO players VALUES ('{playerId}', 'p', now())");
+        await Exec(data,
+            $"INSERT INTO runs (run_id, player_id, ruleset_version, run_structure_id, character_ids, status, started_at) " +
+            $"VALUES ('{runId}', '{playerId}', 'r', 's', '{{a}}', 'Active', now())");
+        foreach (var seq in new[] { 1, 2 })
+        {
+            await Exec(data,
+                $"INSERT INTO run_actions (run_id, seq, floor, type, action, state_hash, played_at, received_at) " +
+                $"VALUES ('{runId}', {seq}, 0, 'battle', '{{}}', 'h', now(), now())");
+        }
+
+        await Exec(data,
+            $"INSERT INTO battle_sessions (battle_id, run_id, run_seq, seed, ruleset_version, conditions, action_log, status, submitted_at) " +
+            $"VALUES ('waiting', '{runId}', 1, 1, 'r', '{{}}', '{{}}', 'Submitted', now())");
+        await Exec(data,
+            $"INSERT INTO battle_sessions (battle_id, run_id, run_seq, seed, ruleset_version, conditions, action_log, status, submitted_at, verdict) " +
+            $"VALUES ('done', '{runId}', 2, 1, 'r', '{{}}', '{{}}', 'Verified', now(), '{{}}')");
+
+        await using (var apply = data.CreateCommand(scripts.Single(s => s.Name.StartsWith("0004", StringComparison.Ordinal)).Sql))
+        {
+            await apply.ExecuteNonQueryAsync(Ct);
+        }
+
+        await using var read = data.CreateCommand("SELECT key, destination, type FROM outbox");
+        await using var reader = await read.ExecuteReaderAsync(Ct);
+        Assert.True(await reader.ReadAsync(Ct));
+        Assert.Equal(("waiting", "rabbit", "VerifyBattleJob"), (reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+        Assert.False(await reader.ReadAsync(Ct));  // the verified session needs no job
+    }
+
+    private static async Task Exec(NpgsqlDataSource data, string sql)
+    {
+        await using var command = data.CreateCommand(sql);
+        await command.ExecuteNonQueryAsync(Ct);
+    }
+
     private static async Task<List<string>> TablesAsync(NpgsqlDataSource dataSource) =>
         await ListAsync(dataSource,
             "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name");

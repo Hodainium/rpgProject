@@ -182,19 +182,17 @@ public class KafkaTopologyTests(StackFixture stack)
     }
 
     /// <summary>
-    /// Review (economy-split PR 3): the parked gauges are counted from the tables on every pass, not only on a redrive, so
-    /// VerdictsParked and EconomyPayoutsParked fire when a consumer parks.
+    /// Review (economy-split PR 3): the parked gauge is counted from the table on every pass, not only on a redrive, so
+    /// VerdictsParked fires when the verdict consumer parks. (The payouts' parked facts are Economy's since PR 4.)
     /// </summary>
     [Fact]
-    public async Task Monitor_CountsTheParkedResultsAndFacts()
+    public async Task Monitor_CountsTheParkedResults()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
         await using (var park = factory.Services.GetRequiredService<Npgsql.NpgsqlDataSource>().CreateCommand(
                          """
                          INSERT INTO parked_verdicts (event_id, topic, partition, "offset", value, headers, reason, attempts)
                          VALUES (gen_random_uuid(), 't', 0, 1, decode('00', 'hex'), '[]', 'poison', 1);
-                         INSERT INTO economy_parked_events (event_id, topic, partition, "offset", value, headers, reason, attempts)
-                         VALUES (gen_random_uuid(), 't', 0, 1, decode('00', 'hex'), '[]', 'poison', 1), (gen_random_uuid(), 't', 0, 2, decode('00', 'hex'), '[]', 'poison', 1);
                          """))
         {
             await factory.Services.GetRequiredService<Rpg.GameServerApi.Migrations.MigrationRunner>().EnsureMigratedAsync(Ct);
@@ -202,10 +200,9 @@ public class KafkaTopologyTests(StackFixture stack)
         }
 
         await factory.Services.GetRequiredService<BattleVerifyMonitor>().CountOnceAsync(Ct);
-        var metrics = await PollMetricsAsync(factory, text => text.Contains("rpg_economy_runs_parked"));
+        var metrics = await PollMetricsAsync(factory, text => text.Contains("rpg_verdicts_parked"));
 
         Assert.Equal("1", Unlabelled(metrics, "rpg_verdicts_parked"));
-        Assert.Equal("2", Unlabelled(metrics, "rpg_economy_runs_parked"));
     }
 
     /// <summary>

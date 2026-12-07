@@ -6,6 +6,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using NpgsqlTypes;
+using Rpg.Contracts.Facts;
 using Rpg.Contracts.Internal;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
@@ -51,7 +52,8 @@ public class RunsClient(IHttpClientFactory clients, RunsTokens tokens, IOptions<
             {
                 case HttpStatusCode.OK when await response.Content.ReadFromJsonAsync<RunStatusResponse>(RpgJson.Options, timeout.Token)
                     is { } run && run.RunId == runId:
-                    return run.Status is RunStatus.Active or RunStatus.Verifying ? RunLookup.Exists : RunLookup.Ended;
+                    // Ended only for a status whose RunEnded Runs writes (one list, RunEndedStatuses): its late fact is then a no-op.
+                    return RunEndedStatuses.All.Contains(run.Status) ? RunLookup.Ended : RunLookup.Exists;
                 case HttpStatusCode.NotFound when await IsRunsAnswerAsync(response, runId, timeout.Token):
                     return RunLookup.NotFound;
                 case HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden:
@@ -86,8 +88,9 @@ public class RunsClient(IHttpClientFactory clients, RunsTokens tokens, IOptions<
 }
 
 /// <summary>
-/// Spec economy-split E8, E13: the account row is <c>accounts</c>, and the run that holds the cards is the player's open
-/// <c>run_locks</c> row (one per player, taken by the run-start call, released by the run's <c>RunEnded</c>). Economy cannot tell
+/// Spec economy-split E8, E13: the account row is <c>accounts</c>, and the run that holds the cards is the player's newest open
+/// <c>run_locks</c> row (one per run since PR 4b: taken by its run-start call, released only by its own run's <c>RunEnded</c>; a
+/// card acquired at or before any open lock is held, which is the newest one's rule). Economy cannot tell
 /// an Active run from a Verifying one, so an open lock reads as <c>Active</c> (user 2026-12-07; the abandon's 409 1410 covers a
 /// run being verified).
 /// <para><b>The orphan check</b> (<see cref="CheckOrphanAsync"/>) runs before a dust takes the account lock, never inside its
@@ -97,6 +100,9 @@ public class RunsClient(IHttpClientFactory clients, RunsTokens tokens, IOptions<
 /// safe side). Each outcome is written in a statement of its own, guarded by the run id, so nothing waits on the HTTP call and a
 /// start that replaced the lock meanwhile is never touched. Inside the dust's transaction the lock is only read: one still
 /// unconfirmed there (a race with a new start) simply holds.</para>
+/// <para><b>A run that just ended</b> (review 4b, user 2026-12-07): every other open lock that would refuse the dust is asked
+/// about too, and released only when Runs reports a status of <see cref="RunEndedStatuses"/> (Cancel run, then the same dust,
+/// before the run's RunEnded arrives); Runs unreachable keeps it, so the dust is the usual 1403.</para>
 /// </summary>
 public sealed class EconomyAccounts(NpgsqlDataSource dataSource, RunsClient runs, IOptions<RunsOptions> options,
     EconomyMetrics metrics, ILogger<EconomyAccounts> logger) : AccountSchema
@@ -108,11 +114,18 @@ public sealed class EconomyAccounts(NpgsqlDataSource dataSource, RunsClient runs
     public override async Task<HeldRun?> HeldRunAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, Guid playerId,
         CancellationToken ct)
     {
+        // Review (4b): the hold time is the newest open lock's (a card acquired at or before any open lock is held), but the run
+        // named is the newest confirmed one (its RunStarted arrived), so an orphan from a start Runs never wrote is not shown as
+        // the player's run; an unconfirmed lock is named only when no confirmed one is open (a first start, seconds old).
         await using var select = new NpgsqlCommand(
-            "SELECT run_id, locked_at FROM run_locks WHERE player_id = $1 AND ended_at IS NULL", connection, transaction);
+            """
+            SELECT (SELECT run_id FROM run_locks WHERE player_id = $1 AND ended_at IS NULL
+                    ORDER BY (started_seen_at IS NOT NULL) DESC, locked_at DESC, run_id DESC LIMIT 1),
+                   (SELECT max(locked_at) FROM run_locks WHERE player_id = $1 AND ended_at IS NULL)
+            """, connection, transaction);
         select.Parameters.Add(new NpgsqlParameter { Value = playerId });
         await using var reader = await select.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct)
+        return await reader.ReadAsync(ct) && !reader.IsDBNull(0)
             ? new HeldRun(reader.GetGuid(0), ActiveStatus, reader.GetFieldValue<DateTimeOffset>(1))
             : null;
     }
@@ -124,27 +137,66 @@ public sealed class EconomyAccounts(NpgsqlDataSource dataSource, RunsClient runs
     /// </summary>
     public async Task CheckOrphanAsync(Guid playerId, string cardId, long? session, CancellationToken ct)
     {
-        Guid runId;
+        // Every open lock that would refuse this dust (one per run since PR 4b), oldest first, and whether it is an orphan
+        // candidate (unconfirmed and older than OrphanAfter) or a lock whose run may simply have ended a moment ago (review 4b:
+        // a Cancel run, then the same dust, before the run's RunEnded has come through Kafka).
+        var locks = new List<(Guid RunId, bool Orphan)>();
         await using (var select = dataSource.CreateCommand(
             """
-            SELECT l.run_id FROM run_locks l
+            SELECT l.run_id, l.started_seen_at IS NULL AND l.locked_at < clock_timestamp() - $3 FROM run_locks l
             JOIN card_holdings h ON h.player_id = l.player_id AND h.card_id = $2 AND h.acquired_at <= l.locked_at
             JOIN accounts a ON a.player_id = l.player_id AND ($4::bigint IS NULL OR a.account_session = $4)
-            WHERE l.player_id = $1 AND l.ended_at IS NULL AND l.started_seen_at IS NULL AND l.locked_at < clock_timestamp() - $3
+            WHERE l.player_id = $1 AND l.ended_at IS NULL
+            ORDER BY l.locked_at
             """))
         {
             select.Parameters.Add(new NpgsqlParameter { Value = playerId });
             select.Parameters.Add(new NpgsqlParameter { Value = cardId });
             select.Parameters.Add(new NpgsqlParameter { Value = options.Value.OrphanAfter, NpgsqlDbType = NpgsqlDbType.Interval });
             select.Parameters.Add(new NpgsqlParameter { Value = (object?)session ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Bigint });
-            if (await select.ExecuteScalarAsync(ct) is not Guid found)
+            await using var reader = await select.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
             {
-                return;   // no lock, a confirmed or young one, or one that does not hold this card: nothing to ask
+                locks.Add((reader.GetGuid(0), reader.GetBoolean(1)));
             }
-
-            runId = found;
         }
 
+        // None: no lock holds this card (or a stale session's dust, refused 1412 anyway): nothing to ask.
+        foreach (var (runId, orphan) in locks)
+        {
+            if (orphan)
+            {
+                await CheckOneAsync(playerId, runId, ct);
+            }
+            else
+            {
+                await CheckEndedAsync(playerId, runId, ct);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Review 4b (user 2026-12-07): a confirmed or young lock that would refuse the dust is released when Runs says its run has
+    /// ended (a status of <see cref="RunEndedStatuses"/>: its RunEnded is written, and arrives later as a no-op). Anything else,
+    /// Runs unreachable included, keeps it: the dust is then the usual 1403.
+    /// </summary>
+    private async Task CheckEndedAsync(Guid playerId, Guid runId, CancellationToken ct)
+    {
+        var answer = await runs.LookUpAsync(runId, ct);
+        if (answer == RunLookup.Ended && await SetAsync("ended_at", playerId, runId, ct))
+        {
+            metrics.OrphanCheck("released_ended");
+            logger.LogInformation("Run lock of {Player} released early: run {RunId} has ended in Runs (its RunEnded is on its way)",
+                playerId, runId);
+        }
+        else if (answer != RunLookup.Ended)
+        {
+            metrics.OrphanCheck(answer == RunLookup.Unavailable ? "ended_check_unavailable" : "ended_check_kept");
+        }
+    }
+
+    private async Task CheckOneAsync(Guid playerId, Guid runId, CancellationToken ct)
+    {
         var answer = await runs.LookUpAsync(runId, ct);
         switch (answer)
         {
@@ -186,7 +238,7 @@ public sealed class EconomyAccounts(NpgsqlDataSource dataSource, RunsClient runs
 /// <summary>Runs could not say whether a run lock is an orphan (spec economy-split F13): the dust is refused, the safe side.</summary>
 public sealed class RunsUnavailableException(string message) : Exception(message);
 
-public enum RunStartOutcome { Locked, Replayed, SessionReplaced, CharacterLocked, RunIdReused, Superseded }
+public enum RunStartOutcome { Locked, Replayed, SessionReplaced, CharacterLocked, RunIdReused }
 
 /// <summary>A run-start call's outcome: the pool (Locked, Replayed), or the refusal's detail and the current session.</summary>
 public sealed record RunStartResult(RunStartOutcome Outcome, RunStartCheckResponse? Response = null, string? Detail = null,
@@ -209,7 +261,6 @@ public sealed class RunLocks(NpgsqlDataSource dataSource, EconomyMigrations migr
             RunStartOutcome.Replayed => "replayed",
             RunStartOutcome.SessionReplaced => "session_replaced",
             RunStartOutcome.RunIdReused => "run_id_reused",
-            RunStartOutcome.Superseded => "superseded",
             _ => "character_locked",
         }, watch.Elapsed);
         return result;
@@ -223,7 +274,12 @@ public sealed class RunLocks(NpgsqlDataSource dataSource, EconomyMigrations migr
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await Exec(connection, transaction, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ct, "acct:" + playerId.ToString("D"));
         await Exec(connection, transaction,
-            "INSERT INTO accounts (player_id, display_name, created_at) VALUES ($1, $2, $3) ON CONFLICT (player_id) DO NOTHING",
+            // An account a payout or an admin grant made first has no name yet (review): the first run start that knows it fills it.
+            """
+            INSERT INTO accounts (player_id, display_name, created_at) VALUES ($1, $2, $3)
+            ON CONFLICT (player_id) DO UPDATE SET display_name = EXCLUDED.display_name
+              WHERE accounts.display_name = '' AND EXCLUDED.display_name <> ''
+            """,
             ct, playerId, request.DisplayName ?? "", now.ToUniversalTime());
 
         // Idempotent by run id (3.3): a retried call (Runs timed out on the first answer) gets the pool that call locked,
@@ -248,20 +304,6 @@ public sealed class RunLocks(NpgsqlDataSource dataSource, EconomyMigrations migr
             }
         }
 
-        // Spec economy-split E7 (user 2026-12-07): run ids are UUIDv7, made by Runs at the start, so a greater id is a later
-        // start. A call for a run older than the locked one is a late one (Runs timed out on it and the player started again):
-        // it never replaces the newer run's lock. Assumes Runs' hosts keep their clocks within NTP tolerance and one player's
-        // two starts are further apart than that (spec, PR 4a).
-        await using (var newer = Cmd(connection, transaction,
-                         "SELECT run_id FROM run_locks WHERE player_id = $1 AND run_id > $2", playerId, request.RunId))
-        {
-            if (await newer.ExecuteScalarAsync(ct) is Guid holder)
-            {
-                return new RunStartResult(RunStartOutcome.Superseded,
-                    Detail: $"Run {request.RunId:D} is older than run {holder:D}, which already holds the account.");
-            }
-        }
-
         // Spec account-session 2.2: a run start is fenced by the session (no version: it is not a decision on the account's
         // contents), under the account lock and before anything changes.
         if (await CardStore.CheckFenceAsync(connection, transaction, playerId, new AccountFence(request.Session, null), ct, schema)
@@ -276,18 +318,15 @@ public sealed class RunLocks(NpgsqlDataSource dataSource, EconomyMigrations migr
             return new RunStartResult(RunStartOutcome.CharacterLocked, Detail: locked.Detail);
         }
 
-        // One lock per player: the next (later) start replaces it (an orphan from a start Runs never committed goes with it,
-        // F12). The guard repeats the check above inside the statement.
+        // One lock per run (PR 4b, user 2026-12-07): added, never replacing another. The previous run's lock goes with its own
+        // RunEnded (Runs writes it in the new run's start transaction); a start Runs never wrote leaves an orphan for the dust's
+        // check (F12), and the previous run's lock holding. No order between starts is needed (the 4a guard by run id is gone).
         // clock_timestamp(), inside the account lock: a card acquired at or before it is locked (spec card-collection 2.3).
         DateTimeOffset lockedAt;
         await using (var upsert = Cmd(connection, transaction,
                          """
                          INSERT INTO run_locks (player_id, run_id, locked_at, unlocked_characters, card_pool, party)
                          VALUES ($1, $2, clock_timestamp(), $3, $4, $5)
-                         ON CONFLICT (player_id) DO UPDATE SET run_id = EXCLUDED.run_id, locked_at = EXCLUDED.locked_at,
-                           started_seen_at = NULL, ended_at = NULL, unlocked_characters = EXCLUDED.unlocked_characters,
-                           card_pool = EXCLUDED.card_pool, party = EXCLUDED.party
-                         WHERE run_locks.run_id < EXCLUDED.run_id
                          RETURNING locked_at
                          """, playerId, request.RunId, Jsonb(snapshot.Value?.UnlockedCharacterIds), Jsonb(snapshot.Value?.CardPool),
                          Jsonb(Party(request))))

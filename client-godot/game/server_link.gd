@@ -235,27 +235,40 @@ static func bridge_available() -> bool:
 	return Array(DirAccess.get_directories_at(folder)).any(func(name: String) -> bool: return name.begins_with("data_"))
 
 
-## How many times a run start answered 503 (the server is still loading its card catalog) is asked again.
+## The wait key of a run start (GameMain's "Starting the run…"): the connecting pop-up offers Go offline under it.
+const START_WAIT_KEY: StringName = &"start"
+
+## How many times a run start answered 503 is asked before it is given up, when it cannot wait for Go offline (review: Go offline
+## works from the main menu only, so a start from the run-end screen or a dev command would wait with no way out).
 @export var start_unavailable_attempts: int = 5
+## The start's wait text once the server refused it 503 (spec economy-split 3.9): the player sees why it takes long.
+@export var wait_start_retry_text: String = "Starting the run… the server is busy, retrying"
 
 
-## POST /api/v1/runs: data = RunStartResponse {runId, floor, floorSeed, startedAt}. A 503 (review fix: the server refuses run starts
-## for a few seconds after startup, until its card catalog is loaded) is asked again after its Retry-After; nothing was started by
-## it. Any other failure returns at once: a start is not idempotent, so one with no answer is not repeated blindly.
-func start_run(ruleset_version: String, run_structure_id: String, character_ids: Array) -> Dictionary:
+## POST /api/v1/runs: data = RunStartResponse {runId, floor, floorSeed, startedAt}. A 503 (the Economy service unreachable, 1501,
+## spec economy-split E9 and 3.9, or still loading its card catalog) wrote nothing, so it is asked again after its Retry-After (else
+## with backoff) until the server answers otherwise or the player presses Go offline (the link retires and this loop parks);
+## with `wait_out` false (no Go offline offered: not on the main menu), only `start_unavailable_attempts` times. Any other
+## failure returns at once: a start is not idempotent, so one with no answer is not repeated blindly.
+func start_run(ruleset_version: String, run_structure_id: String, character_ids: Array, wait_out: bool = true) -> Dictionary:
 	# Spec account-session 2.2: a run start abandons the active run, so it carries the account session.
 	var fenced := await _fenced()
 	if not fenced.is_empty():
 		return fenced
 	var request := {"rulesetVersion": ruleset_version, "runStructureId": run_structure_id,
 		"characterIds": character_ids.map(func(id) -> String: return str(id)), "session": account_session}
-	var result := {}
-	for attempt in maxi(start_unavailable_attempts, 1):
-		result = _watch_fence(await _request("StartRun", [WireJson.stringify(request)]))
-		if result["ok"] or int(result["error"].get("status", 0)) != 503 or attempt == start_unavailable_attempts - 1:
+	var delay := retry_base_seconds
+	var tries := 0
+	while true:
+		var result := _watch_fence(await _request("StartRun", [WireJson.stringify(request)]))
+		tries += 1
+		if result["ok"] or int(result["error"].get("status", 0)) != 503 or (not wait_out and tries >= maxi(start_unavailable_attempts, 1)):
 			return result
-		await _backoff(result["error"], retry_base_seconds)
-	return result
+		if _waits.has(START_WAIT_KEY):
+			begin_wait(START_WAIT_KEY, wait_start_retry_text)
+		await _backoff(result["error"], delay)
+		delay = minf(delay * 2.0, retry_max_seconds)
+	return {}
 
 
 ## POST /api/v1/runs/{runId}/floors/{floor}, once: data = FloorSeedResponse {runId, floor, floorSeed}. `after_seq`:
@@ -1092,6 +1105,13 @@ func release_cancelled(run_id: String) -> void:
 
 func _linked() -> bool:
 	return _run != null and is_instance_valid(_run) and _run.state != null and _run.state.run_id == _run_id
+
+
+## Spec economy-split E18: the card pool the linked run's start returned while that run is still in play, else null.
+func active_run_card_pool() -> Variant:
+	if not _linked() or _run.state.status != RunState.ACTIVE or not _run.state.card_pool_set:
+		return null
+	return _run.state.card_pool.map(func(id: StringName) -> String: return String(id))
 
 
 ## The server answered (any HTTP status), as opposed to no answer at all or a refusal made here before any call.

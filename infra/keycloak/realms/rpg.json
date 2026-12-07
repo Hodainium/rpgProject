@@ -123,6 +123,14 @@
       {
         "name": "runs-internal",
         "description": "Service role: Runs' internal endpoints (the verifier's step input; spec economy-split E4, E11)"
+      },
+      {
+        "name": "economy-internal",
+        "description": "Service role: Economy's internal calls (Runs' run start and abandon fence; spec economy-split E7, E10, E11)"
+      },
+      {
+        "name": "runs-status",
+        "description": "Service role: Runs' run-status read (Economy's orphan check of a run lock; spec economy-split E8, E11)"
       }
     ]
   },
@@ -216,6 +224,88 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "rpg-runs",
+      "name": "Runs, the API (service to service: Economy's run start and fence; spec economy-split E7, E10, E11)",
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "redirectUris": [],
+      "webOrigins": [],
+      "defaultClientScopes": [
+        "basic",
+        "acr"
+      ],
+      "optionalClientScopes": [],
+      "protocolMappers": [
+        {
+          "name": "audience rpg-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "rpg-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "realm roles as roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "roles",
+            "multivalued": "true",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "rpg-economy",
+      "name": "Economy (service to service: Runs' run status for the orphan check; spec economy-split E8, E11)",
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "redirectUris": [],
+      "webOrigins": [],
+      "defaultClientScopes": [
+        "basic",
+        "acr"
+      ],
+      "optionalClientScopes": [],
+      "protocolMappers": [
+        {
+          "name": "audience rpg-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "rpg-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "realm roles as roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "roles",
+            "multivalued": "true",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
     }
   ],
   "users": [
@@ -225,6 +315,22 @@
       "serviceAccountClientId": "rpg-verifier",
       "realmRoles": [
         "runs-internal"
+      ]
+    },
+    {
+      "username": "service-account-rpg-runs",
+      "enabled": true,
+      "serviceAccountClientId": "rpg-runs",
+      "realmRoles": [
+        "economy-internal"
+      ]
+    },
+    {
+      "username": "service-account-rpg-economy",
+      "enabled": true,
+      "serviceAccountClientId": "rpg-economy",
+      "realmRoles": [
+        "runs-status"
       ]
     }
   ],

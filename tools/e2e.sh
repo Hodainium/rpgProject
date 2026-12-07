@@ -25,6 +25,12 @@
 # on analytics-postgres, the scenario's topic prefix, views refreshed every 2 s); its .analytics-sql lines (selects against
 # that database, each retried until it returns t or 90 s pass) are checked after the script, and the scenario's facts on
 # run.actions, run.facts and run.verified are written to facts.jsonl (the golden stream's capture).
+# Spec economy-split PR 4b: every scenario also runs Rpg.EconomyApi (its own database e2e_<stamp>_<scenario> on economy-postgres,
+# port 5400 + index, the scenario's topic prefix and Redis index; the seed reward rules, and with "#! cards" the demo catalog);
+# the server forwards the economy paths to it and asks it at every run start. "#! env K=V" lines go to both (settlement and
+# monitor settings are Economy's too). Its .economy-sql lines (selects against Economy's database, retried like .sql) and
+# .economy-metrics lines (regexes against Economy's /metrics) are checked after the script; `e2e economy-stop` and
+# `e2e economy-start` stop and start it (spec economy-split F10).
 # Output in build/e2e/<stamp>/<scenario>/; one "ok|FAIL <scenario>" line each. Exit 0 all ok, 1 any failure (incl.
 # infra down), 124 a stalled Godot. Never touches the dev database, Redis index 0 or user://game_main.cfg.
 set -uo pipefail
@@ -62,7 +68,7 @@ validate() {  # <scenario>
 		fi
 	done < "$file"
 	local sql_file
-	for sql_file in "$scenarios_dir/$name.sql" "$scenarios_dir/$name.analytics-sql"; do
+	for sql_file in "$scenarios_dir/$name.sql" "$scenarios_dir/$name.economy-sql" "$scenarios_dir/$name.analytics-sql"; do
 		[[ -f $sql_file ]] || continue
 		while IFS= read -r line || [[ -n $line ]]; do
 			line=${line%$'\r'}
@@ -119,6 +125,8 @@ mkdir -p "$out"
 echo "e2e.sh: building the server, the verifier worker and the Godot C# assembly"
 "$root/tools/watch.sh" --name e2e-build --timeout 600 --log "$out/build.log" -- \
 	dotnet build "$root/src/Rpg.GameServerApi/Rpg.GameServerApi.csproj" -v q \
+	&& "$root/tools/watch.sh" --name e2e-build-economy --timeout 600 --log "$out/build-economy.log" -- \
+		dotnet build "$root/src/Rpg.EconomyApi/Rpg.EconomyApi.csproj" -v q \
 	&& "$root/tools/watch.sh" --name e2e-build-worker --timeout 600 --log "$out/build-worker.log" -- \
 		dotnet build "$root/src/Rpg.VerifierWorker/Rpg.VerifierWorker.csproj" -v q \
 	&& "$root/tools/watch.sh" --name e2e-build-godot --timeout 600 --log "$out/build-godot.log" -- \
@@ -127,6 +135,12 @@ echo "e2e.sh: building the server, the verifier worker and the Godot C# assembly
 server_dir="$root/src/Rpg.GameServerApi/bin/Debug/net10.0"
 worker_dir="$root/src/Rpg.VerifierWorker/bin/Debug/net10.0"
 analytics_dir="$root/src/Rpg.Analytics/bin/Debug/net10.0"
+economy_dir="$root/src/Rpg.EconomyApi/bin/Debug/net10.0"
+# Spec economy-split PR 4b: every scenario needs economy-postgres (compose profile economy) and the service.
+epsql() { "${compose[@]}" exec -T economy-postgres psql -U economy -v ON_ERROR_STOP=1 -tA "$@" < /dev/null; }
+[[ -n ${ECONOMY_POSTGRES_PASSWORD:-} ]] || { echo "e2e.sh: ECONOMY_POSTGRES_PASSWORD is not in infra/.env (see .env.example)"; exit 1; }
+epsql -d rpg_economy -c "SELECT 1" > /dev/null 2>&1 \
+	|| { echo "e2e.sh: economy-postgres is not running: cd infra && docker compose --profile economy up -d economy-postgres"; exit 1; }
 # Spec game-analytics 6.4: a scenario with "#! analytics" needs analytics-postgres (compose profile analytics) and the service.
 apsql() { "${compose[@]}" exec -T analytics-postgres psql -U analytics -v ON_ERROR_STOP=1 -tA "$@" < /dev/null; }
 if grep -lqE '^#! analytics' $(for name in "${picked[@]}"; do echo "$scenarios_dir/$name.txt"; done) 2> /dev/null; then
@@ -175,6 +189,7 @@ run_scenario() {  # <name> <index 1-15>
 	local manual_worker=0 kill_first=0 killed_first=0
 	local content_root="res://tests/fixtures/" cards=0
 	local analytics=0 aport=$((5300 + $2)) analytics_pid_file="$dir/analytics.pid"
+	local eport=$((5400 + $2)) economy_pid_file="$dir/economy.pid"
 	mkdir -p "$control"
 	local -a env=(ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=http://127.0.0.1:$port"
 		"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$db;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"
@@ -183,19 +198,30 @@ run_scenario() {  # <name> <index 1-15>
 		Kafka__FactPartitions=2 Kafka__FactDeadLetterPartitions=1   # the dev broker (1 GB) runs out of partitions at -j 4 with 12 / 4
 		"Seeds__Secret=$seed_secret" "Auth__Authority=$authority" Auth__RequireHttpsMetadata=false Ruleset__AcceptAny=false
 		"Ruleset__Accepted__0=$ruleset"
-		"Cards__Enabled=${CARDS_ENABLED:-false}")   # spec card-collection: existing scenarios run on fixture content with no catalog
-	# Spec economy-rewards: what a boss pays is a server-owned rule. Every scenario starts with the fixtures' three bosses at
+		# Spec economy-split E2, E7, E11: Economy is the scenario's own, asked with rpg-runs' token from the test realm.
+		"Economy__BaseUrl=http://127.0.0.1:$eport" "Economy__TokenEndpoint=$authority/protocol/openid-connect/token"
+		Economy__ClientSecret=rpg-runs-secret-not-for-production)
+	# Spec economy-split PR 4b: the Economy service of the scenario (its own database; the server for its orphan check).
+	local -a economy_env=(ASPNETCORE_ENVIRONMENT=Development "Urls=http://127.0.0.1:$eport"
+		"ConnectionStrings__Economy=Host=127.0.0.1;Port=5434;Database=$db;Username=economy;Password=$ECONOMY_POSTGRES_PASSWORD"
+		"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false,defaultDatabase=$index"
+		Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2 Kafka__VerdictPartitions=4
+		Kafka__FactPartitions=2 Kafka__FactDeadLetterPartitions=1
+		"Auth__Authority=$authority" Auth__RequireHttpsMetadata=false
+		"Runs__BaseUrl=http://127.0.0.1:$port" "Runs__TokenEndpoint=$authority/protocol/openid-connect/token" Runs__ClientId=rpg-economy
+		Runs__ClientSecret=rpg-economy-secret-not-for-production)
+	# Spec economy-rewards: what a boss pays is a rule of Economy's. Every scenario starts with the fixtures' three bosses at
 	# 10 gems (the old flat amount); a scenario changes them through the admin path (the console's `server reward boss <boss> <amounts>`).
 	local boss_n=0 boss
 	for boss in fixture.enemy.chief fixture.enemy.lich fixture.enemy.mirror; do
-		env+=("Economy__SeedRules__${boss_n}__ChallengeId=boss/$boss"
+		economy_env+=("Economy__SeedRules__${boss_n}__ChallengeId=boss/$boss"
 			"Economy__SeedRules__${boss_n}__Currency=gems" "Economy__SeedRules__${boss_n}__Amount=10")
 		boss_n=$((boss_n + 1))
 	done
 	local line
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
-		[[ $line == "#! env "* ]] && env+=("${line#\#! env }")
+		[[ $line == "#! env "* ]] && { env+=("${line#\#! env }"); economy_env+=("${line#\#! env }"); }
 		[[ $line == "#! worker" ]] && want_worker=1
 		[[ $line != "#"* && $line == *"e2e worker-start"* ]] && manual_worker=1   # a script line, not a comment that mentions it
 		[[ $line != "#"* && $line == *"e2e worker-stop"* ]] && kill_first=1
@@ -221,11 +247,22 @@ run_scenario() {  # <name> <index 1-15>
 		return 1
 	}
 	stop_analytics() { [[ -s $analytics_pid_file ]] && kill_tree "$(cat "$analytics_pid_file")"; : > "$analytics_pid_file"; }
-	# Spec card-collection: "#! cards" turns the card system on with the real catalog and seed files (use it with "#! content real":
-	# the catalog is the demo content's). The later entries win over the Cards__Enabled=false default above.
+	# Spec card-collection: "#! cards" gives Economy the real catalog and seed files (use it with "#! content real": the catalog is
+	# the demo content's). Without it Economy has no catalog: a run start gets no pool (fixture content, as before the split).
 	if (( cards )); then
-		env+=(Cards__Enabled=true "Cards__CatalogFile=$(win "$root/infra/economy/card_catalog.json")" "Cards__SeedFile=$(win "$root/infra/economy/card_economy.json")")
+		economy_env+=("Cards__CatalogFile=$(win "$root/infra/economy/card_catalog.json")" "Cards__SeedFile=$(win "$root/infra/economy/card_economy.json")")
 	fi
+	start_economy() {
+		(cd "$economy_dir" && exec env "${economy_env[@]}" dotnet Rpg.EconomyApi.dll >> "$dir/economy.log" 2>&1) &
+		echo $! > "$economy_pid_file"
+		local tries
+		for tries in $(seq 1 120); do
+			curl -sf -m 2 "http://127.0.0.1:$eport/health/ready" > /dev/null 2>&1 && return 0
+			sleep 0.5
+		done
+		return 1
+	}
+	stop_economy() { [[ -s $economy_pid_file ]] && kill_tree "$(cat "$economy_pid_file")"; : > "$economy_pid_file"; }
 	# Spec run-verify 2.6: the stairs wait for the floor just played to be verified, so a run past floor 0 needs the verifier.
 	# Every scenario starts the worker with the server, unless its script controls the worker itself (`e2e worker-start`).
 	(( manual_worker )) || want_worker=1
@@ -277,7 +314,7 @@ run_scenario() {  # <name> <index 1-15>
 	wait_seed_rules() {
 		local tries n
 		for tries in $(seq 1 120); do
-			n=$(psql -d "$db" -c "SELECT count(*) FROM reward_rules" 2> /dev/null | tr -d '
+			n=$(epsql -d "$db" -c "SELECT count(*) FROM reward_rules" 2> /dev/null | tr -d '
 ')
 			[[ $n == "$boss_n" ]] && return 0
 			sleep 0.5
@@ -289,7 +326,7 @@ run_scenario() {  # <name> <index 1-15>
 	wait_seed_cards() {
 		local tries n
 		for tries in $(seq 1 120); do
-			n=$(psql -d "$db" -c "SELECT (SELECT count(*) FROM cards) > 0 AND (SELECT count(*) FROM pack_types) > 0" 2> /dev/null | tr -d '\r')
+			n=$(epsql -d "$db" -c "SELECT (SELECT count(*) FROM cards) > 0 AND (SELECT count(*) FROM pack_types) > 0" 2> /dev/null | tr -d '\r')
 			[[ $n == t ]] && return 0
 			sleep 0.5
 		done
@@ -322,6 +359,8 @@ run_scenario() {  # <name> <index 1-15>
 						else start_worker || answer="worker not ready"; fi ;;
 					analytics-stop) stop_analytics ;;   # spec game-analytics F6: runs go on, their facts wait on the topics
 					analytics-start) start_analytics || answer="analytics not live" ;;
+					economy-stop) stop_economy ;;   # spec economy-split F10: run starts are refused 503 1501, runs in play go on
+					economy-start) start_economy || answer="economy not ready" ;;
 					worker-stop)  # the kill came at the first busy slot, in worker-start (start_worker_kill_first)
 						(( killed_first )) || answer="no job was in flight to interrupt" ;;
 					kafka-stop)  # the container itself: compose stop would also stop its dependents (the workers profile's verifier)
@@ -383,14 +422,17 @@ run_scenario() {  # <name> <index 1-15>
 	{
 		# A failed setup still falls through to the cleanup below (the database may exist already).
 		# The topics are created by the server and the worker at startup (auto-create is off on the broker).
-		if ! psql -c "CREATE DATABASE $db" > /dev/null || ! redis -n "$index" FLUSHDB > /dev/null; then
+		if ! psql -c "CREATE DATABASE $db" > /dev/null || ! epsql -d rpg_economy -c "CREATE DATABASE $db" > /dev/null \
+			|| ! redis -n "$index" FLUSHDB > /dev/null; then
 			echo "setup failed (database or Redis)" > "$result"
-		elif ! start_server; then
+		elif ! start_server; then   # first: it creates the scenario's topics, which Economy's consumers then find at once
 			echo "server never ready: $(tail -40 "$dir/server.log" | tr '\n' ' ')" > "$result"
+		elif ! start_economy; then
+			echo "economy never ready: $(tail -40 "$dir/economy.log" | tr '\n' ' ')" > "$result"
 		elif ! wait_seed_rules; then
-			echo "the seed reward rules never appeared (the server's RewardRuleSeeder runs in the background)" > "$result"
+			echo "the seed reward rules never appeared (Economy's RewardRuleSeeder runs in the background)" > "$result"
 		elif (( cards )) && ! wait_seed_cards; then
-			echo "the card catalog and packs never appeared (the server's CardSeeder runs in the background)" > "$result"
+			echo "the card catalog and packs never appeared (Economy's CardSeeder runs in the background)" > "$result"
 		elif (( want_worker )) && ! start_worker; then
 			echo "worker never ready: $(tail -40 "$dir/worker.log" | tr '\n' ' ')" > "$result"
 		elif (( analytics )) && ! apsql -d rpg_analytics -c "CREATE DATABASE $db" > /dev/null; then
@@ -422,6 +464,19 @@ run_scenario() {  # <name> <index 1-15>
 					[[ $value == t ]] || failures+=("sql: $line → $value")
 				done < "$scenarios_dir/$name.sql"
 			fi
+			if [[ -f $scenarios_dir/$name.economy-sql ]]; then   # spec economy-split PR 4b: the same, against Economy's database
+				while IFS= read -r line || [[ -n $line ]]; do
+					line=${line%$'\r'}; [[ -z $line ]] && continue
+					local value sql_until=$((SECONDS + 30))
+					while true; do
+						value=$(epsql -d "$db" -c "$line" 2>&1 | tr -d '\r')
+						[[ $value == t ]] || (( SECONDS >= sql_until )) && break
+						sleep 1
+					done
+					echo "$value | $line" >> "$dir/economy-sql.txt"
+					[[ $value == t ]] || failures+=("economy sql: $line → $value")
+				done < "$scenarios_dir/$name.economy-sql"
+			fi
 			if [[ -f $scenarios_dir/$name.metrics ]]; then
 				[[ -s $pid_file ]] || start_server > /dev/null
 				curl -s -m 5 "http://127.0.0.1:$port/metrics" > "$dir/metrics.txt" 2>&1
@@ -433,6 +488,18 @@ run_scenario() {  # <name> <index 1-15>
 						grep -qE "$line" "$dir/metrics.txt" || failures+=("metrics: no match for $line")
 					fi
 				done < "$scenarios_dir/$name.metrics"
+			fi
+			if [[ -f $scenarios_dir/$name.economy-metrics ]]; then
+				[[ -s $economy_pid_file ]] || start_economy > /dev/null
+				curl -s -m 5 "http://127.0.0.1:$eport/metrics" > "$dir/economy-metrics.txt" 2>&1
+				while IFS= read -r line || [[ -n $line ]]; do
+					line=${line%$'\r'}; [[ -z $line ]] && continue
+					if [[ $line == '! '* ]]; then
+						grep -qE "${line:2}" "$dir/economy-metrics.txt" && failures+=("economy metrics: unexpected match for ${line:2}")
+					else
+						grep -qE "$line" "$dir/economy-metrics.txt" || failures+=("economy metrics: no match for $line")
+					fi
+				done < "$scenarios_dir/$name.economy-metrics"
 			fi
 			if [[ -f $scenarios_dir/$name.worker-metrics ]]; then
 				curl -s -m 5 "http://127.0.0.1:$wport/metrics" > "$dir/worker-metrics.txt" 2>&1
@@ -466,6 +533,8 @@ run_scenario() {  # <name> <index 1-15>
 		stop_analytics
 		stop_worker
 		stop_server
+		stop_economy
+		(( keep )) || epsql -d rpg_economy -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
 		if (( analytics )); then
 			(( keep )) || apsql -d rpg_analytics -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
 			rpk group delete "${prefix}rpg-analytics" > /dev/null 2>&1
@@ -488,7 +557,8 @@ run_scenario() {  # <name> <index 1-15>
 		# A killed static member stays in its group until the session timeout (10 s): retry the delete past it.
 		local gone=0 group_tries
 		for group_tries in $(seq 1 30); do
-			local out; out=$(rpk group delete "${prefix}rpg-verifier" "${prefix}rpg-verifier-retry" "${prefix}rpg-runs-verdicts" 2>&1) \
+			local out; out=$(rpk group delete "${prefix}rpg-verifier" "${prefix}rpg-verifier-retry" "${prefix}rpg-runs-verdicts" \
+				"${prefix}rpg-economy-runs" "${prefix}rpg-economy-locks" 2>&1) \
 				&& ! grep -qiE "NON_EMPTY|not empty|error" <<< "$out" && { gone=1; break; }
 			sleep 1
 		done
@@ -502,7 +572,10 @@ pids=()
 cleanup() {
 	for pid in "${pids[@]}"; do kill_tree "$pid"; done
 	if (( ! keep )); then
-		for name in "${picked[@]}"; do psql -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1; done
+		for name in "${picked[@]}"; do
+			psql -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1
+			epsql -d rpg_economy -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1
+		done
 	fi
 }
 trap 'echo "e2e.sh: interrupted"; cleanup; exit 130' INT TERM

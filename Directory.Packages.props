@@ -9,6 +9,8 @@
     <PackageVersion Include="StackExchange.Redis" Version="3.4.5" />
     <!-- Spec kafka-jobs K1: the verification jobs on the Kafka API (Redpanda locally). -->
     <PackageVersion Include="Confluent.Kafka" Version="2.16.0" />
+    <!-- Spec economy-split E2: the API forwards the economy paths to the Economy service. -->
+    <PackageVersion Include="Yarp.ReverseProxy" Version="2.3.0" />
     <!-- Spec player-auth A9: bearer tokens from the Keycloak realm (RS256, keys from its JWKS). -->
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.13" />
     <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.20.0" />

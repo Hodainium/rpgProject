@@ -1,0 +1,3 @@
+rpg_economy_call_seconds_count\{[^}]*call="run_start"[^}]*outcome="ok"[^}]*\} 1
+rpg_proxy_requests_total\{[^}]*route="economy"[^}]*status_class="2xx"[^}]*\} [1-9]
+rpg_run_starts_total\{[^}]*result="created"[^}]*\} 1

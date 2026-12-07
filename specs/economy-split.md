@@ -30,7 +30,7 @@ them on 2026-12-06 (section 8).
 | E5 | Applying verdicts | **Runs consumes `verify.verdicts` (group `rpg-runs-verdicts`, keyed by run id) and applies each in one transaction**: the guarded step update (`WHERE status = 'Pending'`), the battle verdicts, the genesis or verified snapshot, `RunAggregator`, the run facts, then the Redis invalidations; idempotent by step (the guard) | Verdicts change run state (the stairs gate 1107, rollback epochs, a win becoming Won) and only Runs may decide those (target-architecture 4). Keyed by run so one run's verdicts are applied by one consumer at a time; order still does not matter (the aggregator accepts any order). |
 | E6 | Exactly once, worker side | **⚠ deviation (spec `kafka-jobs` committed offsets after a Postgres commit; the worker no longer has one). Kafka transactions** (user, 2026-12-06). The stateless worker is consume → produce: **after** Godot finishes it begins a transaction, produces the result to `verify.verdicts` (or the job to its next retry topic, or to `verify.steps.dlq` with the dead-letter result), adds the job's offset with `SendOffsetsToTransaction` and the consumer's group metadata, and commits. `RetryRelay` (retry topics → `verify.steps`) does the same. One transactional producer per worker process, `transactional.id` = `verifier-{workerId}`; finished slots commit one after another through it. **Every consumer of these topics reads `isolation.level = read_committed`** (pinned in config, not left to the default). **Runs keeps its step guard** | The textbook case for Kafka's exactly-once: read from Kafka, write to Kafka, commit the input offset in the same transaction, so a crash between publish and commit can no longer show a verdict twice, and a zombie worker of an older group generation is fenced by the coordinator. The transaction is short (opened after the replay, milliseconds against seconds of Godot). It covers Kafka to Kafka only: Runs writes the verdict into Postgres, which no Kafka transaction can include, so the guard (`WHERE status = 'Pending'`) stays as the idempotent-consumer pattern at that boundary. One pattern per boundary: the outbox for Postgres → Kafka, transactions for Kafka → Kafka, idempotent consumers for Kafka → Postgres. **Dead-letter copies (user 2026-12-07, PR 3 review):** a fact consumer (`FactConsumerHost`: Analytics, Runs' verdicts, Economy's payouts) parks a message in its own table in the same transaction as its offset handling and also copies it to its `.dlq` topic directly, not through the outbox. That is not a publication: the parked row is the record, the copy is for inspection only and may be lost or duplicated, and every redrive and every alert reads the parked tables (`parked_events`, `parked_verdicts`, `economy_parked_events`, open dead-lettered `run_steps`), never a `.dlq` topic. **Spike first (PR 2):** prove on the pinned Redpanda and `Confluent.Kafka` versions that offsets sent with group metadata commit and abort with the transaction and that a fenced producer is refused; if not, the worker falls back to at-least-once with the guard, which is already correct. |
 | E7 | Run start | **Synchronous: Economy is a hard dependency of starting a server run** (user, 2026-12-06). Runs calls `POST /internal/v1/accounts/{playerId}/run-start` with the new run id, the session and the party **before it inserts the run**. In one Economy transaction under its account lock: the session fence (1412), the ownership check (1409), the card pool snapshot, and **the run lock** (`run_locks`, E8). Runs then commits its run with that pool. Timeout 3 s, behind a circuit breaker | Target-architecture 5: a synchronous call when the answer decides the request. Ownership is a **precondition** of the run (it decides the party, the item pool the floors are generated from and the pool the verifier replays against), not a consequence, so it is answered before the run exists; the consequences (payouts) stay asynchronous. **Considered and dropped the same day: an optimistic start confirmed later by Economy** (no dependency, but a client-claimed pool, confirm and refuse facts back to Runs, final facts held until confirmation, end-before-start tombstones and runs rejected several floors in). |
-| E8 | The dust lock | **⚠ deviation (target-architecture 7 offered a fact-driven view or a call per dust). Taken by the run-start call (E7) in its transaction, released by that run's `RunEnded`** from `run.facts` (only when the run id matches). A dust of a card acquired at or before the lock's time is refused 1403 naming the run, as today. **Orphans:** if Runs fails after Economy answered, the lock names a run that does not exist. It is replaced by the player's next start (one lock per player), and a lock whose `RunStarted` has not arrived within 10 minutes is **checked on demand** when a dust meets it: `GET /internal/v1/runs/{runId}` on Runs, 404 → the lock is dropped and the dust goes on; Runs unreachable → the dust is refused (the safe side) | Economy orders one account's actions under its account lock, so a dust and a start are ordered there: dust first → the card leaves the pool; start first → the card is locked. **No window at the start.** A late `RunEnded` only keeps the lock longer (the safe direction). The on-demand check replaces the first draft's background sweeper: the rare case is handled where it matters, with no periodic calls. |
+| E8 | The dust lock | **⚠ deviation (target-architecture 7 offered a fact-driven view or a call per dust). Taken by the run-start call (E7) in its transaction, released by that run's `RunEnded`** from `run.facts` (only when the run id matches). A dust of a card acquired at or before the lock's time is refused 1403 naming the run, as today. **Orphans:** if Runs fails after Economy answered, the lock names a run that does not exist. **One lock per run** (user 2026-12-07, PR 4b; was one per player): a start adds its run's lock and never replaces another, so a start Runs never wrote leaves the previous run's lock holding; a card acquired at or before any open lock is held (the newest open lock is the run named). A lock whose `RunStarted` has not arrived within **2 minutes** (`Runs:OrphanAfter`; 10 until user 2026-12-07) is **checked on demand** when a dust meets it: `GET /internal/v1/runs/{runId}` on Runs, 404 → the lock is dropped and the dust goes on; Runs unreachable → the dust is refused 503 1501 (the safe side: a 1403 would name a run that may not exist). Younger, it holds (1403): its run may still be committing. The grace is safe by construction: **Runs bounds its start transaction** by `Economy:RunWriteTimeout` (20 s) once Economy has answered; past it the transaction is cancelled, nothing is written and the start is 503 1501, so no run can commit after its lock is dropped. Only *unconfirmed* locks are dropped on a 404 (a confirmed lock's run exists). **A run that just ended** (user 2026-12-07, PR 4b): every other open lock that would refuse a dust is asked about the same way and released early only when Runs reports a status of `RunEndedStatuses` (the one list Runs writes `RunEnded` from, in `Rpg.Contracts`), so Cancel run then the same dust goes through before the run's `RunEnded` has come through Kafka; that late fact is then a no-op (the lock's run id matches, it is already released); Runs unreachable keeps the lock (the usual 1403); counted in `rpg_economy_orphan_checks_total` as `released_ended` / `ended_check_kept` / `ended_check_unavailable` | Economy orders one account's actions under its account lock, so a dust and a start are ordered there: dust first → the card leaves the pool; start first → the card is locked. **No window at the start.** A late `RunEnded` only keeps the lock longer (the safe direction). **Accepted (4b):** after a start Runs never wrote, the orphan lock is the newest, so for up to 2 minutes the collection names a run Runs does not have (a cancel of it is 404) and the cards stay locked until a dust's check drops it: over-locking, never under-locking. Released rows are kept (pruning with 7b). The on-demand check replaces the first draft's background sweeper: the rare case is handled where it matters, with no periodic calls. |
 | E9 | Economy down | **Server run starts are refused: 503, `errorCode` 1501, `Retry-After: 5`**, fast once the circuit breaker is open. **Runs already in progress keep playing, uploading and verifying**; their payouts wait and catch up. The game offers its existing **Go offline** (a local run, nothing rewarded). Card, pack and wallet screens answer 503 1501 (E2) | The user's choice. The outage cost is stated plainly: new server runs wait for Economy; play in progress does not. A core-classes-only run was considered (target-architecture 11) and not chosen: a second pool rule and client mode for an outage case. |
 | E10 | Run abandon's session fence | **Runs calls `POST /internal/v1/accounts/{playerId}/fence` (session only) before it abandons.** Economy down → 503 1501. **Known race, documented:** the check and the abandon are two transactions in two services, so a session replaced in that window (milliseconds) lets the stale device's abandon through; nothing is paid or lost | The session belongs to Economy (account-session). Runs never reads Economy's facts, so the dependency stays one-way: Runs calls Economy, Economy reads Runs' facts. Today one lock closes the window; closing it across services would need a lease or 2PC, not worth it for this case. |
 | E11 | Service-to-service auth | **Keycloak client credentials.** Confidential clients `rpg-runs` (role `economy-internal`), `rpg-economy` (role `runs-internal`, E8's check) and `rpg-verifier` (role `runs-internal`, E4) in realm `rpg`; `/internal/**` requires the role; the proxy never forwards `/internal/**` | Tokens checked locally against the JWKS, as for players (4f). No shared secrets in config besides each client's own. |
@@ -137,14 +137,14 @@ Client → API  POST /api/v1/runs {session, party, ruleset, structure}          
 Runs          runId = UUIDv7 ; if Cards:Enabled:
               POST economy /internal/v1/accounts/{playerId}/run-start {runId, session, characterIds}   (rpg-runs token)
                 Economy tx: account advisory lock acct:<id> → fence (1412) → ownership (1409) → pool snapshot
-                            → UPSERT run_locks(player_id, run_id, locked_at = now) → commit
+                            → INSERT run_locks(player_id, run_id, locked_at = now) (one per run, E8) → commit
                 200 RunPool │ 409 1412 │ 400 1409 │ unreachable / 5xx / 3 s timeout / breaker open → 503 1501, Retry-After 5
               Runs tx (unchanged otherwise): player row lock, abandon the previous Active run, insert run with the pool,
                 floor 0, genesis step and job, RunEnded (previous) + RunStarted facts → commit → 201 with the pool
 ```
-Dust (`POST /api/v1/cards/{id}/dust` through the proxy): Economy reads the player's `run_locks` row under its account
-lock: a card acquired at or before `locked_at` is refused with 1403 naming the run, as today; an orphan is handled as E8.
-The collection's `LockedByRun` reads the same row. The client blocks the dust before it is sent (E18).
+Dust (`POST /api/v1/cards/{id}/dust` through the proxy): Economy reads the player's open `run_locks` rows under its account
+lock: a card acquired at or before the newest open `locked_at` is refused with 1403 naming the run, as today; an orphan is handled as E8.
+The collection's `LockedByRun` reads the same (newest open) row. The client blocks the dust before it is sent (E18).
 
 ### 2.4 Abandon (PR 4)
 Runs calls `POST /internal/v1/accounts/{playerId}/fence {session}` first (204 or 409 1412; unreachable → 503 1501), then
@@ -255,8 +255,8 @@ Every payload is v1, pinned by a golden; JSON Schemas committed with the registr
   `reward_cycle_resets`, `catalog_versions`, `cards`, `card_holdings`, `card_ledger`, `card_rates`, `pack_types`,
   `pack_pity`, `pack_openings`, `pack_inventory`, `pack_ledger`, `account_requests`.
 - **New:** `accounts (player_id PK, display_name, account_session bigint, created_at)` (from `players`, E13);
-  `run_locks (player_id PK, run_id, locked_at, started_seen_at NULL, ended_at NULL)` (E8: one row per player, replaced
-  by the next start; a lock is open while `ended_at` is NULL); `economy_processed_events (event_id PK, group_name,
+  `run_locks (player_id, run_id, locked_at, started_seen_at NULL, ended_at NULL, PK (player_id, run_id))` (E8: one row per
+  run since 4b's migration 0002, never replaced; a lock is open while `ended_at` is NULL); `economy_processed_events (event_id PK, group_name,
   processed_at)` and `economy_parked_events` (the shared host's tables; Challenges' grant consumer reuses them);
   `economy_outbox` (the shared outbox shape, PR 5); `economy_cutover (id = 1, copied_at, source_counts jsonb)`.
 - **Dropped in the copy:** `wallet_ledger` rows with `status = 'pending'` (E3: their battles are paid by `ActionVerified`
@@ -291,8 +291,9 @@ No locks: the step guard and Postgres advisory locks decide, as today.
 
 ### 3.9 Godot client (PR 4)
 - Collection screen (`game/cards/`): a card in the active run's pool (the pool the run start returned, kept in the run
-  record) shows the existing "in a run" lock and its Dust button is disabled; the existing cancel-run pop-up is offered
-  (E18). Test: `test_card_collection` gains the block, offline included.
+  record) shows the existing "in a run" lock; its Dust button opens the existing cancel-run pop-up (user 2026-12-07: kept
+  rather than disabled, since the pop-up is what offers Cancel run) (E18). Test: `test_card_ui`'s collection model gains the
+  block (offline, the detail's Dust already needs a server).
 - A 1501 on the run start is handled like any unreachable server: the existing wait with **Go offline**. Test: the
   start's 503 path in `test_account_session` (fake bridge).
 
@@ -835,7 +836,7 @@ What was built (the API unchanged and still serving everything; Economy not depl
 - **Runs (API):** `GET /internal/v1/runs/{runId}` (role `runs-status`, else 403 1305; `InternalStepEndpoints.cs`).
 - **The orphan check (E8):** before a dust takes the account lock (review: never inside its transaction, so no row lock and no
   payout batch waits on Runs), `EconomyAccounts.CheckOrphanAsync` looks for a lock with no `RunStarted` after
-  `Runs:OrphanAfter` (10 min) that would hold the card. Runs' own 404, or the run found ended (Won, Lost, Abandoned, Rejected:
+  `Runs:OrphanAfter` (2 min since 4b, was 10) that would hold the card. Runs' own 404, or the run found ended (Won, Lost, Abandoned, Rejected:
   its `RunEnded` is only late), releases it; the run found in progress sets `started_seen_at` (asked once); anything else (a bare
   404, a 200 for another run, 5xx, timeout, token failure) refuses the dust 503 1501. Each write is one autocommit statement
   guarded by the run id. Inside the dust's transaction the lock is only read; one still unconfirmed there simply holds
@@ -873,6 +874,137 @@ Decisions made while building (for review):
   `run_locks.party`, sorted), else 409 1407; the orphan check counts a misconfigured client or an unexpected body as Runs
   unavailable (503, never 500) and `Runs:TokenEndpoint` must be empty or absolute; the API's 503 1501 carries its Retry-After.
 - Review round 3's late-start finding: decided (user 2026-12-07) and built in 4a, Economy only, by UUIDv7 order (above).
+  **Superseded in 4b** by one lock per run (PR 4b record, below): Economy no longer orders starts.
 - Open for 4b: a start Runs refuses because the previous run is still Verifying would leave an orphan lock that unlocks the
-  verifying run's cards early; Runs checks Active/Verifying before calling Economy (2.3's order).
+  verifying run's cards early; Runs checks Active/Verifying before calling Economy (2.3's order). **Closed in 4b** by one lock
+  per run: the verifying run's own lock holds.
 
+
+### PR 4b, the cutover (built 2026-12-07, `feat/economy-split-cutover`; the Godot part below)
+What was built:
+- **Contracts and client:** `AdminGemGrantRequest(RequestKey, Gems, PlayerId?)` / `AdminGemGrantResponse(PlayerId, Gems,
+  Replayed)` in `Economy/Wallet.cs`; `GameServerClient.GrantGemsAsync`.
+- **Runs (API), `Economy/EconomyLink.cs`:** `EconomyOptions` (section `Economy`: `BaseUrl`, `Timeout` 3 s, `BreakerFailures` 5,
+  `BreakerOpenFor` 10 s, `TokenEndpoint`, `ClientId` `rpg-runs`, `ClientSecret`, `ProxyTimeout` 30 s), `EconomyTokens`
+  (client credentials, forgotten on a 401/403), `EconomyBreaker` (consecutive failures, open window, one half-open trial; a
+  trial whose caller went away is released; open = refusing now, so the gauge closes past the window), `EconomyClient`
+  (`run-start`, `fence`; 409 1412 with `currentSession` and 400 1409 are refusals; Economy's own quick 503 is unavailable
+  but no breaker failure; anything else, a timeout or a token failure is unavailable and a breaker failure).
+- **Run start (2.3, E7):** validation and the ruleset, then Runs' own pre-check (a Verifying previous run is 409 1101 without
+  asking for a lock; a replaced session still hears 1412 first, from the fence), then the run id (`Guid.CreateVersion7`),
+  Economy's run-start (refusals passed on; unavailable or breaker open 503 1501 with Retry-After 5, nothing written), then
+  Runs' transaction with Economy's pool. **Review:** under the player row lock, a stored run of the player with a greater id
+  makes this start 409 1414 (`StartOutcome.Superseded`): the older start must not abandon the newer run (the lock it added in
+  Economy is an orphan the dust's check drops; kept after per-run locks, user 2026-12-07). `RunStore` lost the `acct:` lock, the fence and the snapshot (Economy's now).
+- **Abandon (2.4, E10):** Runs' status first (404 for another player's or a missing run, 204 for a retried cancel, 409 1410
+  for a Verifying run, 409 1101 for an ended one, none of them asking Economy), then Economy's fence (1412 passed on,
+  unavailable 503 1501), then Runs' transaction. Once Economy has accepted a start, Runs' transaction is not cancelled by the
+  client going away (review round 2).
+- **The proxy (E2, `Economy/EconomyProxy.cs`):** YARP direct forwarding (`IHttpForwarder`), one endpoint per economy path, so the
+  API's auth and the per-player `actions` rate limit apply before forwarding: GET `/wallet`, `/cards/catalog`,
+  `/cards/collection`, `/packs`; POST `/account/session`, `/packs/refunds`, `/packs/{packId}/buy|open`,
+  `/cards/{cardId}/dust|craft`; the admin `/admin/reward-rules`, `/admin/reward-cycles/reset`, `/admin/pack-types`,
+  `/admin/card-rates`, `/admin/economy-runs/redrive`, `/admin/gems/grant` (roles checked by Economy). `/internal/**` is never
+  routed (F24). Unreachable or too slow: 503 1501 with Retry-After; a client that went away is not counted.
+- **Removed from the API:** the card, pack, wallet, reward-rule and refund endpoints, the catalog cache and seeders, the payout
+  consumer (`RunPayouts`) and its settlement options, the economy metrics (`rpg.completion_marks` and
+  `rpg.reward_rule_lookups` too), the economy-runs redrive (forwarded to Economy now), `Cards:*` and `Economy:Seed*`; the
+  reference to `Rpg.Economy`. The Runs database keeps its economy tables (no migration drops them in 4b); nothing reads them.
+- **Metrics:** `rpg_economy_call_seconds{call,outcome}`, `rpg_economy_breaker_open`, `rpg_proxy_requests_total{route,status_class}`
+  on the API; `rpg_economy_payouts_paused` on Economy (the lag alert's excuse).
+- **Economy:** `GemGrants.cs`, `POST /api/v1/admin/gems/grant`, mapped only in Development, role `economy-admin` (else 403 1302):
+  one transaction under the key's then the account's advisory lock, ledger row `admin_grant` keyed `admin-grant:{key}`, the
+  wallet and its account version; a replay answers `Replayed: true`, the key for another player or amount 409 1408.
+  `SettlementRegistration.AddSettlementOptions` (the clock-offset rule, shared with the worker suite's harness).
+- **Keycloak:** `rpg-runs` (role `economy-internal`) and `rpg-economy` (role `runs-status`) in both realms, shaped as
+  `rpg-verifier`; the test realm's fixed secrets `rpg-runs-secret-not-for-production` / `rpg-economy-secret-not-for-production`,
+  the player realm none. Each service role has exactly one holder (`RealmFileTests`).
+- **Infra:** compose `economy-postgres` (:5434) and `economy` (:5400, profile `economy`, `infra/economy/Dockerfile` with the seed
+  files); `ECONOMY_POSTGRES_PASSWORD`; Prometheus scrapes `rpg-economy`; alerts `EconomyPayoutsLagging` (now Economy's lag, excused
+  while `rpg_economy_payouts_paused`), `EconomyRunLocksLagging` (never excused), `EconomyUnreachable` (breaker open 1 min,
+  critical; fires on calls that fail without any success too, review round 2) and `EconomyDown` (`up{job="rpg-economy"}`); the
+  verification dashboard's payout panel reads Economy's two lag groups. `dev_stack.sh` starts Economy before the API (always: the API needs it), with the seed files; the services'
+  Development settings name the test realm's token endpoint and secrets. `e2e.sh`: every scenario runs its own Economy (port
+  5400 + index, its own database on economy-postgres, the scenario's prefix); `#! env` lines go to both; `.economy-sql` and
+  `.economy-metrics` checks; `e2e economy-stop` / `economy-start`. The scenarios' economy checks moved to those files (one
+  translation: `players.account_session` is `accounts.account_session`).
+- **Tests:** `EconomyLinkTests` (API, Economy faked by `FakeEconomy` behind the named HttpClient): F10 (down, breaker open, fast
+  fail, half-open, the gauge), the pool stored, 1412 / 1409 / 1414 passed on, Economy's own 503, the Verifying pre-check and
+  1412 precedence, the older start superseded, F16 (the fence: replaced, down, retried cancel, not found), the proxy (forwarding,
+  passing through, 503 1501, rate limits), F24. The API's card, session, wallet, reward-rule and pack-drawer tests moved to
+  `tests/Rpg.EconomyApi.Tests` (the run start played by `RunCalls`: the internal call with Runs' token; assertions on Runs' rows
+  became `run_locks`); the Runs-only ones stayed (migration 0004 in `MigrationTests`, the outbox trace parent in `OutboxTests`,
+  the abandon's own answers in `EconomyLinkTests`); `RunStart_WithCardsOff` was dropped with the API's switch. Economy's
+  `GemGrantTests` (grant, replay, key reuse incl. two players at once, role, validation, 404 outside Development; the wallet's
+  voided rows). The worker suite pays through Economy's `RunFactsHandler` into a second database per harness (accounts made as
+  the run start would; `SettlementTests.CrashBeforeTheCommit` now fails inside Runs' verdict transaction: one transaction over
+  both databases no longer exists, a payout failing after Runs' commit is redelivery's, covered by the consumer tests;
+  `PayoutTests.Pending_Superseded` copies the migrated Runs database with the production `CopyCommand`).
+
+Decisions made while building (for review):
+- **Runs always asks Economy at a run start;** the API's `Cards:Enabled` is gone (2.3 says "if `Cards:Enabled`"): Economy decides
+  the pool (none without a catalog), and the session fence stays on.
+- The proxy's admin routes are the paths that exist (`/admin/pack-types`, `/admin/card-rates`, ...), not E2's `/admin/cards/**`;
+  the breaker guards the internal calls only (the proxy answers 503 per request).
+- 1414 is Runs' own answer now (a start older than a stored run); Economy no longer orders starts (per-run locks, below).
+- Five e2e checks are now true by construction (Economy's ledger holds no `pending` and, for these scenarios, no voided rows):
+  `verify_tampered`, `verify_fabricated_conditions` (two), `outbox_kafka_down` (two halves); kept.
+- An account a payout or the grant made first has no display name; the first run start fills an empty one (review round 2).
+- Review round 3: the run-start call to Economy is bounded by `Economy:Timeout` only (never the client's cancellation), as
+  Runs' write after it; only the half-open trial reopens the breaker (a call in flight from before it opened fails late without
+  letting a second trial out); `Economy:TokenEndpoint` and `ClientSecret` are required in Production and Staging (the API
+  suite's factory answers tokens from a stand-in endpoint); `EconomyUnreachable`'s failure clause needs five failed calls in
+  5 minutes; the API starts before Economy in `dev_stack.sh` and `e2e.sh` (it creates the topics Economy's consumers read, a
+  fresh prefix's too); the compose container's environment is `${ECONOMY_ENVIRONMENT:-Development}` (a deployment sets
+  Production: no gem grant, no clock offset).
+- **One lock per run (review rounds 1-3, decided by the user 2026-12-07):** Economy used to move the player's single lock to
+  the new run before Runs' transaction, so a start Runs then never wrote (the previous run turned Verifying in between, a
+  database error) left the run in play unlocked. Now each run has its own lock (migration 0002, PK `(player_id, run_id)`):
+  the start inserts, each lock is released only by its own run's `RunEnded` or the orphan check (which now checks every
+  unconfirmed old lock that holds the card), and the 4a guard by UUIDv7 order (Economy's 1414) is gone, since a late start
+  only adds an orphan. Tests: `Lock_AStartRunsNeverWrote_LeavesThePreviousRunsLockHolding`,
+  `Lock_ALateStartOfAnOlderRun_AddsAnOrphan_AndBsLockHolds`, `Lock_ANormalStart_ReleasesThePreviousLock_ByItsRunEnded`
+  (replacing `Lock_Orphan_ReplacedByNextStart` and `Lock_LateStartOfAnOlderRun_IsSuperseded`). Review (4b, Godot round): the
+  run Economy **names** (the collection's `activeRunId`, the 1403's run) is the newest *confirmed* open lock (its `RunStarted`
+  arrived), an unconfirmed one only when none is confirmed; the hold time stays the newest open lock's. So an orphan is never
+  shown as the player's run; for the seconds before a new run's `RunStarted` the previous run is named. Runs' superseded
+  check (1414) counts only runs still in progress, so an ended run with a greater id (a host clock that stepped back) never
+  blocks a start.
+- **The dust right after Cancel run (e2e `card_ui_run_lock`, decided by the user 2026-12-07):** the lock is released by the run's
+  `RunEnded` over Kafka, so the same dust sent at once used to be refused 1403. Economy now asks Runs about any open lock that
+  would refuse a dust (E8) and releases it when the run has ended. Tests: `Dust_RightAfterTheRunEnded_GoesThrough_BeforeItsRunEnded`
+  (the late `RunEnded` changes nothing), `Dust_ALockWhoseRunIsInPlay_OrRunsDown_Is1403`; no client retry.
+- **A refused start's lock after a grace (decided by the user 2026-12-07; was the 4b open item "release call on Runs'
+  refusals"):** no new endpoint. Runs' start transaction is bounded by `Economy:RunWriteTimeout` (20 s, `RunEndpoints`):
+  held up past it, it is cancelled, nothing is written, the start answers 503 1501 with a Retry-After and counts
+  `rpg_run_starts_total{result="write_timeout"}`. Economy's `Runs:OrphanAfter` drops from 10 minutes to 2, well above that
+  bound, so a lock whose run Runs does not know (404) is dropped at the next dust once it is 2 minutes old, and never while its
+  run could still commit. Tests: `EconomyLinkTests.RunStart_AWriteHeldUpPastTheLimit_Is503_AndWritesNothing` (the player's
+  row held by another transaction), `RunLockTests.Lock_ARefusedStartsLock_HoldsWithinTheGrace_AndIsDroppedPastIt`,
+  `Lock_ARunCommittedDuringTheGrace_KeepsItsLock`, and the existing `Lock_OrphanCheck_RunsDown_Refuses` (503).
+- **Alert unit tests (user 2026-12-07):** `infra/prometheus/alerts.test.yml` (promtool `test rules`) checks
+  `EconomyUnreachable` (fires on the open breaker and clears; fires on calls that only fail; not while other calls succeed; not
+  on one slow start), `VerifyDeadLetters` and `RunsAwaitingFinalFact` (fire and clear), and both Economy lag alerts
+  (`EconomyPayoutsLagging` silent while settlement is paused, `EconomyRunLocksLagging` alerting either way). Each expected
+  alert carries the rule's own annotations. Run by `Rpg.Hosting.Tests.AlertRuleTests` in the Prometheus image of
+  `docker-compose.yml` (a Docker suite; `Rpg.Contracts.Tests` stays Docker-free).
+
+Godot part (2026-12-07, the user's OK for the two `presentation/` lines):
+- **The start's 503 path (3.9):** `ServerLink.start_run` asks a 503 again (its Retry-After, else backoff to
+  `retry_max_seconds`) until the server answers otherwise, when started from the main menu; elsewhere (Play again on the run-end
+  screen, where Go offline is not offered) it gives up after `start_unavailable_attempts` (5) and shows the 1501 (review).
+  The wait key is `ServerLink.START_WAIT_KEY`; the connecting pop-up (`presentation/demo/ui/connecting_popup.gd`) offers
+  Go offline under it, which retires the link (its retry loop parks). Tests: `test_account_session`
+  `test_a_run_start_economy_refuses_503_waits_and_starts_once_it_answers`, `..._offers_go_offline` and
+  `test_a_run_start_away_from_the_menu_gives_up_on_503`.
+- **The dust block (E18):** `CollectionModel.entries(..., run_pool)` locks an owned card in the active run's pool even when the
+  collection does not say so; `ServerLink.active_run_card_pool()` / `GameMain.active_run_card_pool()` give the linked run's
+  pool while it is Active; `presentation/demo/ui/cards/collection.gd` passes it. Test:
+  `test_card_ui.test_collection_model_locks_the_active_run_s_pool`.
+- **The gem grant from the console:** `server gems <amount> [player=me|<id>]` (a new request key per call) through
+  `ServerBridge.GrantGems` (debug builds only). Test: `test_e2e_tools.test_server_gems_command`.
+- **e2e:** `economy_split` (the titan's won run paid by Economy, read through the proxy; Runs' own economy tables stay empty;
+  one lock, confirmed and released) and `economy_down` (Economy stopped mid-run: the run is still verified; a start meanwhile
+  waits under the pop-up and goes through once Economy is back; the payouts and the first run's lock release follow).
+  `card_pack` and `card_ui_run_lock` get their 100 gems from `server gems` (roadmap 2026-12-06: no win needed;
+  `card_pack` still replays its pooled run and accepts Won or Lost).

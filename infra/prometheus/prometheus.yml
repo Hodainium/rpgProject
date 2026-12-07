@@ -21,6 +21,11 @@ scrape_configs:
     static_configs:
       - targets: ['host.docker.internal:5200']
 
+  # Spec economy-split PR 4b: the Economy service (on the host during dev, port from its launchSettings.json).
+  - job_name: 'rpg-economy'
+    static_configs:
+      - targets: ['host.docker.internal:5400']
+
   # Spec player-auth 5: Keycloak's own metrics (keycloak_user_events_total by event, error and realm), management port.
   - job_name: 'keycloak'
     static_configs:

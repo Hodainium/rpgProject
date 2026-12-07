@@ -1,0 +1,22 @@
+# Spec economy-split F10 and F11 on the real stack. A run starts (Economy up), then the Economy service is stopped: the run
+# plays on, its steps upload and are verified (nothing in a run in progress needs Economy). A second start while Economy is
+# down (from the main menu) is refused 503 1501 and the game waits under the connecting pop-up ("…the server is busy, retrying",
+# with Go offline), asking
+# again; once Economy is back the start goes through, and the first run's payouts and lock release arrive from Kafka.
+#! worker
+#! env Monitors__Interval=00:00:01
+new fixture.character.titan run=fixture.run.two_floors
+wait run
+e2e economy-stop
+autorun policy=smart
+wait floor 1 120
+autorun policy=smart
+wait ended 60
+wait verdict all 240
+ui press Menu
+new fixture.character.titan run=fixture.run.two_floors
+wait popup retrying 60
+e2e economy-start
+wait run 120
+wait gems 10 120
+server wallet

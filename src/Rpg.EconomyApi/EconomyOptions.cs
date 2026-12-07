@@ -96,8 +96,12 @@ public sealed class RunsOptions
     /// <summary>How long the orphan check may take; past it, Runs counts as unreachable and the dust is refused (F13).</summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(3);
 
-    /// <summary>A lock whose <c>RunStarted</c> has not arrived for this long is checked with Runs when a dust meets it (E8).</summary>
-    public TimeSpan OrphanAfter { get; set; } = TimeSpan.FromMinutes(10);
+    /// <summary>
+    /// A lock whose <c>RunStarted</c> has not arrived for this long is checked with Runs when a dust meets it, and dropped on Runs'
+    /// 404 (E8). 2 minutes since PR 4b (user 2026-12-07; was 10): it must stay well above Runs' <c>Economy:RunWriteTimeout</c>
+    /// (20 s), the most Runs' start transaction may take, so a run that is still being written never loses its lock.
+    /// </summary>
+    public TimeSpan OrphanAfter { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>The realm's token endpoint. Empty = no token is sent (tests with a stand-in Runs).</summary>
     public string TokenEndpoint { get; set; } = "";
@@ -126,4 +130,25 @@ public sealed class EconomyMigrations(NpgsqlDataSource dataSource, ILogger<Econo
 
     public static IReadOnlyList<(string Name, string Sql)> Scripts { get; } =
         LoadScripts(typeof(EconomyMigrations).Assembly, "Rpg.EconomyApi.Migrations.");
+}
+
+/// <summary>The settlement options' registration, shared with the worker suite's payout harness (one rule, tested once).</summary>
+public static class SettlementRegistration
+{
+    /// <summary><c>Settlement</c> bound; spec economy-challenges 1.2: the clock offset is a Development tool, ignored (loudly) anywhere else.</summary>
+    public static IServiceCollection AddSettlementOptions(this IServiceCollection services)
+    {
+        services.AddOptions<SettlementOptions>().BindConfiguration(SettlementOptions.Section);
+        services.AddOptions<SettlementOptions>().PostConfigure<IHostEnvironment, ILoggerFactory>((options, environment, logs) =>
+        {
+            if (options.CycleClockOffset != TimeSpan.Zero && !environment.IsDevelopment())
+            {
+                logs.CreateLogger("Settlement").LogWarning(
+                    "Settlement:CycleClockOffset ({Offset}) is ignored outside Development (environment: {Environment})",
+                    options.CycleClockOffset, environment.EnvironmentName);
+                options.CycleClockOffset = TimeSpan.Zero;
+            }
+        });
+        return services;
+    }
 }

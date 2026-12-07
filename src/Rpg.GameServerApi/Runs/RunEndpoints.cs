@@ -1,9 +1,10 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Options;
 using Rpg.Contracts.Api.V1;
+using Rpg.Contracts.Internal;
 using Rpg.Contracts.Runs;
-using Rpg.Economy;
 using Rpg.GameServerApi.Auth;
+using Rpg.GameServerApi.Economy;
 using Rpg.GameServerApi.Observability;
 using Rpg.GameServerApi.RateLimiting;
 
@@ -32,8 +33,8 @@ public static class RunEndpoints
     }
 
     private static async Task<IResult> StartRunAsync(HttpContext context, RunStartRequest? request, RunStore store,
-        RunSummaryCache cache, RulesetPolicy ruleset, RpgMetrics metrics, TimeProvider clock,
-        Rpg.GameServerApi.Cards.CardSeedState cardSeed, IOptions<Rpg.GameServerApi.Cards.CardOptions> cards, CancellationToken ct)
+        RunSummaryCache cache, RulesetPolicy ruleset, RpgMetrics metrics, TimeProvider clock, EconomyClient economy,
+        IOptions<EconomyOptions> economyOptions, CancellationToken ct)
     {
         var player = context.User.Player();
         if (Invalid(request) is { } problem)
@@ -48,38 +49,80 @@ public static class RunEndpoints
                 $"Ruleset version '{request.RulesetVersion}' is not accepted by this server.");
         }
 
-        if (cards.Value.Enabled && !cardSeed.Ready)
+        Activity.Current?.SetTag("rpg.account_session", request.Session);
+        // Spec economy-split 4a (open item): a previous run still waiting for its verdict refuses the start before Economy is
+        // asked, so its run lock is never replaced by a start that cannot happen.
+        if (await store.InProgressAsync(player.Id, ct) is { Status: RunStatus.Verifying } verifying)
         {
-            // Review fix: the card catalog is still being seeded (a few seconds after startup): a run started now would hold
-            // no card pool and skip the character check for good.
-            metrics.RunStart("catalog_seeding");
-            context.Response.Headers.RetryAfter = "5";
-            return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Card catalog loading",
-                detail: "The server is still loading the card catalog; try again in a few seconds.");
+            // A replaced session still hears 1412 first, as before the split (review): the fence only checks, it writes nothing.
+            if (await economy.FenceAsync(player.Id, request.Session!.Value, ct) is { Outcome: EconomyCallOutcome.SessionReplaced } fenced)
+            {
+                metrics.RunStart("session_replaced");
+                metrics.CardActionRefused("start_run", "SessionReplaced");
+                return Conflict(ApiErrors.AccountSessionReplaced, "Account session replaced", fenced.Detail ?? "",
+                    new Dictionary<string, object?> { ["currentSession"] = fenced.CurrentSession });
+            }
+
+            metrics.RunStart("rejected");
+            return PreviousVerifying(verifying.RunId);
         }
 
-        Activity.Current?.SetTag("rpg.account_session", request.Session);
-        var result = await store.StartAsync(player, request, clock.GetUtcNow(), ct);
-        if (result.Outcome == StartOutcome.SessionReplaced)
+        // Spec economy-split E7: Economy answers before the run exists, in one transaction under the account lock: the session
+        // fence (1412), the party's ownership (1409), the card pool and the run lock. The run id is made here (UUIDv7: Economy
+        // orders one player's starts by it).
+        var now = clock.GetUtcNow();
+        var runId = Guid.CreateVersion7(now);
+        // Bounded by Economy:Timeout only, never by the client going away (review round 3): Economy may commit the lock, and the
+        // run must then be written below.
+        var call = await economy.StartRunAsync(player.Id,
+            new RunStartCheckRequest(runId, request.Session!.Value, request.CharacterIds, player.Name), CancellationToken.None);
+        switch (call.Outcome)
         {
-            metrics.RunStart("session_replaced");
-            metrics.CardActionRefused("start_run", nameof(StartOutcome.SessionReplaced));
-            return Conflict(ApiErrors.AccountSessionReplaced, "Account session replaced", result.Detail ?? "",
-                new Dictionary<string, object?> { ["currentSession"] = result.CurrentSession });
+            case EconomyCallOutcome.SessionReplaced:
+                metrics.RunStart("session_replaced");
+                metrics.CardActionRefused("start_run", "SessionReplaced");
+                return Conflict(ApiErrors.AccountSessionReplaced, "Account session replaced", call.Detail ?? "",
+                    new Dictionary<string, object?> { ["currentSession"] = call.CurrentSession });
+            case EconomyCallOutcome.CharacterLocked:
+                metrics.RunStart("character_locked");
+                return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Character not unlocked",
+                    detail: call.Detail, extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.CharacterLocked });
+            case EconomyCallOutcome.Unavailable:
+                metrics.RunStart("economy_unavailable");
+                return EconomyUnavailable(context);
+        }
+
+        // Runs' own transaction. Should it fail, Economy holds an orphan lock: replaced by the next start, or dropped by a dust's
+        // on-demand check (E8, F12).
+        // Not cancelled by the client going away (review): Economy has already locked this run id, so the run is written whatever
+        // the connection does; the client finds it as the current run. Bounded by Economy:RunWriteTimeout instead (E8, user
+        // 2026-12-07): past it nothing is written, and Economy may treat the lock as an orphan once it is older than its grace.
+        StartResult result;
+        using (var writeLimit = new CancellationTokenSource(economyOptions.Value.RunWriteTimeout))
+        {
+            try
+            {
+                result = await store.StartAsync(player, request, runId, call.Pool, now, writeLimit.Token);
+            }
+            catch (OperationCanceledException) when (writeLimit.IsCancellationRequested)
+            {
+                metrics.RunStart("write_timeout");
+                return EconomyUnavailable(context);   // 503 1501 with a Retry-After: nothing was written, the start may be asked again
+            }
         }
 
         if (result.Outcome == StartOutcome.PreviousVerifying)
         {
             metrics.RunStart("rejected");
-            return Conflict(ApiErrors.RunNotActive, "A run is being verified",
-                $"Run {result.RunId:D} is waiting for its verdict and can't be abandoned.");
+            return PreviousVerifying(result.RunId);
         }
 
-        if (result.Outcome == StartOutcome.CharacterLocked)
+        if (result.Outcome == StartOutcome.Superseded)
         {
-            metrics.RunStart("character_locked");
-            return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Character not unlocked",
-                detail: result.Detail, extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.CharacterLocked });
+            // A newer start committed first (review): this one is stale and must not abandon the newer run. Economy keeps one lock
+            // per run (E8), so the lock this call added is an orphan the dust's check drops.
+            metrics.RunStart("superseded");
+            return Conflict(ApiErrors.RunStartSuperseded, "Run start superseded", "A newer run start of this player came first.");
         }
 
         var keys = new List<string> { RunSummaryCache.CurrentKey(player.Id) };
@@ -98,12 +141,26 @@ public static class RunEndpoints
         return Results.Created($"/api/v1/runs/{response.RunId}", response);
     }
 
+    private static IResult PreviousVerifying(Guid runId) => Conflict(ApiErrors.RunNotActive, "A run is being verified",
+        $"Run {runId:D} is waiting for its verdict and can't be abandoned.");
+
+    /// <summary>Spec economy-split E9, E10: Economy unreachable, too slow, or its breaker open: 503 1501, try again shortly.</summary>
+    private static IResult EconomyUnavailable(HttpContext context)
+    {
+        context.Response.Headers.RetryAfter = EconomyProxy.RetryAfterSeconds;
+        return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Economy unavailable",
+            detail: "The economy service is unavailable; try again shortly.",
+            extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.ServiceUnavailable });
+    }
+
     /// <summary>
     /// Spec card-collection 2.3: cancels the Active run (abandoned, not a death). A Verifying run answers 409 1410. Spec
     /// account-session 2.2: the body carries the player's account session; an older one answers 409 1412 and nothing changes.
+    /// Spec economy-split E10: the session is Economy's, so it is fenced by Economy's call first (503 1501 when it is down); a
+    /// missing run and a retried cancel are answered before that, as they were (a retry is a success whatever the session now).
     /// </summary>
     private static async Task<IResult> AbandonAsync(HttpContext context, Guid runId, RunAbandonRequest? request, RunStore store,
-        RunSummaryCache cache, RpgMetrics metrics, TimeProvider clock, CancellationToken ct)
+        RunSummaryCache cache, RpgMetrics metrics, TimeProvider clock, EconomyClient economy, CancellationToken ct)
     {
         if (request?.Session is not { } session || session < 1)
         {
@@ -112,13 +169,33 @@ public static class RunEndpoints
 
         var player = context.User.Player();
         Activity.Current?.SetTag("rpg.account_session", session);
-        var result = await store.AbandonAsync(player.Id, runId, session, clock.GetUtcNow(), ct);
+        switch (await store.StatusOfAsync(player.Id, runId, ct))
+        {
+            case null:
+                return NotFound(runId);
+            case RunStatus.Abandoned:
+                return Results.NoContent();   // a retried cancel: nothing changed, nothing to count
+            case RunStatus.Verifying:         // review: Runs' own answers come before Economy is asked (a 503 would ask for a retry)
+                return Conflict(ApiErrors.RunVerifying, "A run is being verified",
+                    $"Run {runId:D} is waiting for its verdict and can't be cancelled.");
+            case not RunStatus.Active:
+                return Conflict(ApiErrors.RunNotActive, "Run not active", $"Run {runId:D} has ended.");
+        }
+
+        var fence = await economy.FenceAsync(player.Id, session, ct);
+        switch (fence.Outcome)
+        {
+            case EconomyCallOutcome.SessionReplaced:
+                metrics.CardActionRefused("abandon_run", "SessionReplaced");
+                return Conflict(ApiErrors.AccountSessionReplaced, "Account session replaced", fence.Detail ?? "",
+                    new Dictionary<string, object?> { ["currentSession"] = fence.CurrentSession });
+            case not EconomyCallOutcome.Ok:
+                return EconomyUnavailable(context);
+        }
+
+        var result = await store.AbandonAsync(player.Id, runId, clock.GetUtcNow(), ct);
         switch (result.Outcome)
         {
-            case AbandonOutcome.SessionReplaced:
-                metrics.CardActionRefused("abandon_run", nameof(AbandonOutcome.SessionReplaced));
-                return Conflict(ApiErrors.AccountSessionReplaced, "Account session replaced", result.Detail ?? "",
-                    new Dictionary<string, object?> { ["currentSession"] = result.CurrentSession });
             case AbandonOutcome.NotFound:
                 return NotFound(runId);
             case AbandonOutcome.Verifying:

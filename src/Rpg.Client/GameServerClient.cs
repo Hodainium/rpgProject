@@ -91,6 +91,11 @@ public sealed class GameServerClient(HttpClient http, string? accessToken = null
         RequiredAsync<RewardRuleResponse>(HttpMethod.Put, "api/v1/admin/reward-rules",
             JsonContent.Create(request, options: RpgJson.Options), ct);
 
+    /// <summary>POST /api/v1/admin/gems/grant (economy-admin, Development servers only; spec economy-split PR 4b): gems for a test.</summary>
+    public Task<AdminGemGrantResponse> GrantGemsAsync(AdminGemGrantRequest request, CancellationToken ct = default) =>
+        RequiredAsync<AdminGemGrantResponse>(HttpMethod.Post, "api/v1/admin/gems/grant",
+            JsonContent.Create(request, options: RpgJson.Options), ct);
+
     /// <summary>GET /api/v1/admin/reward-rules (economy-admin): the latest version per source.</summary>
     public Task<RewardRuleListResponse> ListRewardRulesAsync(CancellationToken ct = default) =>
         RequiredAsync<RewardRuleListResponse>(HttpMethod.Get, "api/v1/admin/reward-rules", null, ct);

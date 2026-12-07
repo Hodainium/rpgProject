@@ -396,6 +396,13 @@ public partial class ServerBridge : Node
 
     /// <summary>GET /api/v1/admin/card-rates (economy-admin); completes with a CardRateListResponse.</summary>
     public long ListCardRates() => Start(client => client.ListCardRatesAsync());
+
+    /// <summary>
+    /// POST /api/v1/admin/gems/grant with an AdminGemGrantRequest (economy-admin; spec economy-split PR 4b: the Economy service maps it
+    /// in Development only, elsewhere 404); completes with an AdminGemGrantResponse.
+    /// </summary>
+    public long GrantGems(string requestJson) =>
+        Start(client => client.GrantGemsAsync(Parse<AdminGemGrantRequest>(requestJson)));
 #endif
 
     /// <summary>POST /api/v1/presence with a PresenceRequest; completes with "null" (204).</summary>

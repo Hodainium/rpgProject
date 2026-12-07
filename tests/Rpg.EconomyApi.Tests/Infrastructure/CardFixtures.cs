@@ -1,14 +1,13 @@
 using Microsoft.Extensions.DependencyInjection;
-using Npgsql;
 using Rpg.Contracts.Cards;
 using Rpg.Economy.Cards;
-using Rpg.GameServerApi.Tests.Infrastructure;
 
-namespace Rpg.GameServerApi.Tests;
+namespace Rpg.EconomyApi.Tests.Infrastructure;
 
 /// <summary>
-/// The card fixtures of the server tests (spec card-collection 6): a small catalog with a core set and one expansion, every
-/// rarity, and the seed economy of spec 3.4b. Never the demo's content: the tests do not depend on the user's design.
+/// The API suite's card fixtures (spec card-collection 6), as they are, over Economy's own tables (spec economy-split 4b: the API's
+/// card tests moved here with their fixtures): a small catalog with a core set and one expansion, every rarity, the seed economy
+/// of spec 3.4b and the Blood Moon set. <see cref="EconomyFixtures"/> stays the smaller set of the 4a tests. Never the demo's content.
 /// </summary>
 public static class CardFixtures
 {
@@ -92,42 +91,37 @@ public static class CardFixtures
     public static PackTypeRequest CommonsOnly(string id, int price = 10, int count = 5) =>
         Pack(id, price, count, new Dictionary<string, int> { [CardRarities.Common] = 10_000 });
 
-    public static async Task SeedAsync(ApiFactory factory, CardCatalogFile? catalog = null)
+    public static async Task SeedAsync(EconomyFactory factory, CardCatalogFile? catalog = null)
     {
         var store = factory.Services.GetRequiredService<CardStore>();
         var ct = TestContext.Current.CancellationToken;
-        await factory.Services.GetRequiredService<Rpg.GameServerApi.Migrations.MigrationRunner>().EnsureMigratedAsync(ct);
+        await factory.MigrateAsync();
         await store.SeedCatalogAsync(catalog ?? Catalog(), DateTimeOffset.UtcNow, ct);
         await store.SeedEconomyAsync(Economy(), 100_000, 100_000, DateTimeOffset.UtcNow, ct);
     }
 
-    /// <summary>Sets a player's gems and dust straight in the table (the wallet's own writers are other slices).</summary>
-    public static async Task GrantAsync(ApiFactory factory, string playerId, int gems = 0, int dust = 0)
+    /// <summary>Sets a player's gems and dust straight in Economy's tables (the account row made if missing).</summary>
+    public static async Task GrantAsync(EconomyFactory factory, Guid playerId, int gems = 0, int dust = 0)
     {
-        var source = factory.Services.GetRequiredService<NpgsqlDataSource>();
-        var ct = TestContext.Current.CancellationToken;
-        await using (var player = source.CreateCommand(
-            $"INSERT INTO players (player_id, display_name, created_at) VALUES ('{playerId}', 'p-{playerId[..8]}', now()) ON CONFLICT DO NOTHING"))
-        {
-            await player.ExecuteNonQueryAsync(ct);
-        }
-
-        await using var wallet = source.CreateCommand(
-            $"INSERT INTO wallets (player_id, gems, dust) VALUES ('{playerId}', {gems}, {dust}) ON CONFLICT (player_id) DO UPDATE SET gems = {gems}, dust = {dust}");
-        await wallet.ExecuteNonQueryAsync(ct);
+        await factory.MigrateAsync();
+        await factory.ExecuteAsync(
+            "INSERT INTO accounts (player_id, display_name, created_at) VALUES ($1, 'p', now()) ON CONFLICT DO NOTHING", playerId);
+        await factory.ExecuteAsync(
+            "INSERT INTO wallets (player_id, gems, dust) VALUES ($1, $2, $3) ON CONFLICT (player_id) DO UPDATE SET gems = $2, dust = $3",
+            playerId, (long)gems, (long)dust);
     }
 
-    /// <summary>Gives a player a card directly (acquired now), as a pack would.</summary>
-    public static async Task OwnAsync(ApiFactory factory, string playerId, string cardId, DateTimeOffset? at = null)
+    /// <summary>Gives a player a card directly, acquired at <paramref name="at"/> (now by default), as a pack would.</summary>
+    public static async Task OwnAsync(EconomyFactory factory, Guid playerId, string cardId, DateTimeOffset? at = null)
     {
-        var source = factory.Services.GetRequiredService<NpgsqlDataSource>();
-        var ct = TestContext.Current.CancellationToken;
-        await using var command = source.CreateCommand(
-            $"""
-            INSERT INTO players (player_id, display_name, created_at) VALUES ('{playerId}', 'p-{playerId[..8]}', now()) ON CONFLICT DO NOTHING;
-            INSERT INTO card_holdings (player_id, card_id, acquired_at, source) VALUES ('{playerId}', '{cardId}', '{(at ?? DateTimeOffset.UtcNow):O}', 'pack');
-            INSERT INTO card_ledger (player_id, card_id, delta, reason, idempotency_key) VALUES ('{playerId}', '{cardId}', 1, 'pack', 'own:{playerId}:{cardId}');
-            """);
-        await command.ExecuteNonQueryAsync(ct);
+        await factory.MigrateAsync();
+        await factory.ExecuteAsync(
+            "INSERT INTO accounts (player_id, display_name, created_at) VALUES ($1, 'p', now()) ON CONFLICT DO NOTHING", playerId);
+        await factory.ExecuteAsync(
+            "INSERT INTO card_holdings (player_id, card_id, acquired_at, source) VALUES ($1, $2, $3, 'pack')",
+            playerId, cardId, (at ?? DateTimeOffset.UtcNow).ToUniversalTime());
+        await factory.ExecuteAsync(
+            "INSERT INTO card_ledger (player_id, card_id, delta, reason, idempotency_key) VALUES ($1, $2, 1, 'pack', $3)",
+            playerId, cardId, $"own:{playerId}:{cardId}");
     }
 }

@@ -1,0 +1,15 @@
+# Spec economy-split PR 4b, the cutover on the real stack: the API is Runs only, the Economy service owns every wallet, card
+# and lock. Runs asks Economy at the run start (the lock and the pool, E7), the run is played, verified and won, and its
+# payouts are made by Economy's consumer from run.verified; the game reads the wallet back through the API's proxy (E2).
+# Runs' own economy tables stay empty. The party is the fixtures' titan, which no fixture enemy can beat: the win is certain.
+#! worker
+#! env Monitors__Interval=00:00:01
+new fixture.character.titan run=fixture.run.two_floors
+wait run
+autorun policy=smart
+wait floor 1 120
+autorun policy=smart
+wait ended 60
+wait verdict all 240
+wait gems 10 120
+server wallet

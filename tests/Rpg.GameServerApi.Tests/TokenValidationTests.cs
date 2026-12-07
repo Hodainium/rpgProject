@@ -80,16 +80,20 @@ public class TokenValidationTests(StackFixture stack)
     public async Task AdminEndpoint_NeedsTheRealmRole()
     {
         await using var factory = await ApiFactory.RunsAsync(stack);
-        var player = new GameServerClient(factory.CreateClient(), TestTokens.Issue("val-player").AccessToken);
-        var admin = new GameServerClient(factory.CreateClient(),
-            TestTokens.Issue("val-admin", [PlayerAuth.EconomyAdminRole]).AccessToken);
+        // Runs' own ops-admin read (the economy admin is Economy's since spec economy-split PR 4, behind the proxy).
+        async Task<HttpStatusCode> AdminReadAsync(string token)
+        {
+            using var http = factory.CreateClient();
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await http.GetAsync("/api/v1/admin/runs/awaiting-final-fact", Ct);
+            return response.StatusCode;
+        }
 
-        var refused = await Assert.ThrowsAsync<GameServerApiException>(() => player.ListRewardRulesAsync(Ct));
-        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
-        await admin.ListRewardRulesAsync(Ct);
+        Assert.Equal(HttpStatusCode.Forbidden, await AdminReadAsync(TestTokens.Issue("val-player").AccessToken));
+        Assert.Equal(HttpStatusCode.OK, await AdminReadAsync(TestTokens.Issue("val-admin", [PlayerAuth.OpsAdminRole]).AccessToken));
 
         var metrics = await MetricsAsync(factory, "rpg_auth_forbidden_total");
-        Assert.Contains("role=\"economy-admin\"", metrics);
+        Assert.Contains("role=\"ops-admin\"", metrics);
     }
 
     /// <summary>5: each 401 is counted with its reason (a fixed, small label set).</summary>

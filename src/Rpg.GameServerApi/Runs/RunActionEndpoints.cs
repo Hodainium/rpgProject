@@ -4,7 +4,6 @@ using Microsoft.Extensions.Options;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Battle;
 using Rpg.Contracts.Runs;
-using Rpg.Economy;
 using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Battle;
 using Rpg.GameServerApi.Observability;
@@ -113,9 +112,9 @@ public static class RunActionEndpoints
 
         if (result.Aggregate is { Changed: true })
         {
-            // Releasing gems or verifying floors on this path (steps verified before the anchor arrived) leaves these stale.
-            await cache.InvalidateAsync(VerifyPolicy.WalletKey(player.Id), RunSummaryCache.SummaryKey(runId),
-                RunSummaryCache.CurrentKey(player.Id));
+            // Verifying floors on this path (steps verified before the anchor arrived) leaves these stale. (The wallet is Economy's
+            // since spec economy-split PR 4: a payout clears its own cache.)
+            await cache.InvalidateAsync(RunSummaryCache.SummaryKey(runId), RunSummaryCache.CurrentKey(player.Id));
         }
 
         if (result.Aggregate?.VoidedBattleSeqs is { Count: > 0 } voided)

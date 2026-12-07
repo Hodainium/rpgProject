@@ -20,8 +20,6 @@ public sealed partial class RpgMetrics : IFactConsumerMetrics
     private Counter<long> _fanin = null!;
     private Counter<long> _floorsVerified = null!;
     private Counter<long> _runVerdicts = null!;
-    private Counter<long> _marks = null!;
-    private Counter<long> _ruleLookups = null!;
     // The verdict consumer (the shared host's instruments, spec economy-split E14).
     private Counter<long> _verdictEvents = null!;
     private Histogram<double> _verdictProcess = null!;
@@ -52,8 +50,6 @@ public sealed partial class RpgMetrics : IFactConsumerMetrics
         _fanin = meter.CreateCounter<long>("rpg.fanin", description: "Aggregator runs by result.");
         _floorsVerified = meter.CreateCounter<long>("rpg.floor_verified", description: "Floors whose log became verified.");
         _runVerdicts = meter.CreateCounter<long>("rpg.run_verdicts", description: "Runs the verifier decided, by result (won | rejected).");
-        _marks = meter.CreateCounter<long>("rpg.completion_marks", description: "Completion marks a payout touched, by result (spec economy-challenges 5).");
-        _ruleLookups = meter.CreateCounter<long>("rpg.reward_rule_lookups", description: "Reward-rule lookups per beaten boss, by result (spec economy-rewards 5).");
 
         _verdictEvents = meter.CreateCounter<long>("rpg.verdict_consumer_events",
             description: "Results the verdict consumer handled, by kind and result (spec economy-split E5).");
@@ -102,24 +98,6 @@ public sealed partial class RpgMetrics : IFactConsumerMetrics
 
     /// <summary>result: won | rejected.</summary>
     public void RunVerdict(string result) => _runVerdicts.Add(1, new KeyValuePair<string, object?>("result", result));
-
-    /// <summary>result: new | existing.</summary>
-    public void CompletionMarks(string result, int count)
-    {
-        if (count > 0)
-        {
-            _marks.Add(count, new KeyValuePair<string, object?>("result", result));
-        }
-    }
-
-    /// <summary>result: found | missing | retired | expired.</summary>
-    public void RewardRuleLookups(string result, int count)
-    {
-        if (count > 0)
-        {
-            _ruleLookups.Add(count, new KeyValuePair<string, object?>("result", result));
-        }
-    }
 
     // ---- IFactConsumerMetrics: the verdict consumer --------------------------------------------------------------------
 

@@ -2,14 +2,15 @@ using System.Diagnostics.Metrics;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using Confluent.Kafka;
 using Confluent.Kafka.Admin;
 using Rpg.Contracts.Battle;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
-using Rpg.GameServerApi.Economy;
 using Rpg.GameServerApi.Infrastructure;
 using Rpg.GameServerApi.Migrations;
 using Rpg.GameServerApi.Observability;
@@ -18,6 +19,14 @@ using Rpg.GameServerApi.Runs.Steps;
 using Rpg.Hosting.Facts;
 using Rpg.Verification;
 using StackExchange.Redis;
+// Economy's side (spec economy-split PR 4b): the payout handler and what it needs, by name (both web projects are referenced).
+using EconomyMetrics = Rpg.EconomyApi.EconomyMetrics;
+using EconomyMigrations = Rpg.EconomyApi.EconomyMigrations;
+using EconomyRedis = Rpg.EconomyApi.EconomyRedis;
+using EconomyRunsOptions = Rpg.EconomyApi.EconomyRunsOptions;
+using RunFactsHandler = Rpg.EconomyApi.RunFactsHandler;
+using SettlementOptions = Rpg.EconomyApi.SettlementOptions;
+using WalletCache = Rpg.EconomyApi.WalletCache;
 
 namespace Rpg.VerifierWorker.Tests.Infrastructure;
 
@@ -107,43 +116,57 @@ public sealed record SeededBattle(string BattleId, Guid RunId, Guid PlayerId, in
 /// <see cref="LocalStepInputSource"/> (the HTTP path has its own tests). Each connection can be pointed somewhere unreachable
 /// to test the fail-open paths. Two harnesses given the same <c>Kafka:TopicPrefix</c> (and <c>postgres</c>) are two workers of
 /// one group.
+/// <para>Economy (spec economy-split PR 4b: the payouts left the API) lives in a second container, <see cref="EconomyServices"/>,
+/// over a database of its own (<see cref="Economy"/>, migrated by <see cref="EconomyMigrations"/>) on the same Postgres server:
+/// Economy's production payout handler (<see cref="RunFactsHandler"/>) with what it needs, and its consumer host on this
+/// harness's topics. The two containers share the configuration, Redis and the broker, never a database.</para>
 /// </summary>
 public sealed class WorkerHarness : IAsyncDisposable
 {
     private readonly Stack _stack;
 
-    private WorkerHarness(Stack stack, ServiceProvider services, string postgres, FakeGodotProcess runner)
+    private WorkerHarness(Stack stack, ServiceProvider services, ServiceProvider economy, string postgres)
     {
         _stack = stack;
         Services = services;
+        EconomyServices = economy;
         Postgres = postgres;
+        Economy = new SqlDatabase(economy.GetRequiredService<NpgsqlDataSource>());
     }
 
     public ServiceProvider Services { get; }
 
+    /// <summary>Economy's services: the payout handler and its consumer host over Economy's own database.</summary>
+    public ServiceProvider EconomyServices { get; }
+
     public string Postgres { get; }
+
+    /// <summary>Economy's database: wallets, the wallet ledger, completion marks, reward rules and resets, accounts.</summary>
+    public SqlDatabase Economy { get; }
+
+    public NpgsqlDataSource EconomyData => EconomyServices.GetRequiredService<NpgsqlDataSource>();
 
     public FakeReplayRunner Runner { get; } = new();
 
     private BattleSettler? _settler;
 
     /// <summary>Settles a seeded battle through the production settlement code (see BattleSettler).</summary>
-    public BattleSettler Processor => _settler ??= new BattleSettler(Services, Runner);
+    public BattleSettler Processor => _settler ??= new BattleSettler(Services, EconomyServices, Runner);
 
     /// <summary>A job through the worker's processor and, for what it publishes, Runs' applier: the pipeline in one call.</summary>
     public StepPipeline Steps => _steps ??= new StepPipeline(Services, ct => AutoPay && SettlementOn ? DrainPayoutsAsync(ct) : Task.CompletedTask);
 
     /// <summary>Settlement switched off pauses the payout consumer (user 2026-12-07): the drain waits, as the consumer would.</summary>
-    private bool SettlementOn =>
-        Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<SettlementOptions>>().Value.Enabled;
+    private bool SettlementOn => EconomyServices.GetRequiredService<IOptions<SettlementOptions>>().Value.Enabled;
 
     /// <summary>Off: <see cref="Steps"/> leaves the facts in the outbox (a test that feeds the payout consumer through Kafka).</summary>
     public bool AutoPay { get; set; } = true;
 
-    /// <summary>The payout consumer (spec economy-split E3) on this harness's topics; started by the tests that need a broker.</summary>
-    public FactConsumerHost<RunPayouts> PayoutConsumer => Services.GetRequiredService<FactConsumerHost<RunPayouts>>();
+    /// <summary>Economy's payout consumer (spec economy-split E3) on this harness's topics; started by the tests that need a broker.</summary>
+    public FactConsumerHost<RunFactsHandler> PayoutConsumer => EconomyServices.GetRequiredService<FactConsumerHost<RunFactsHandler>>();
 
-    public RunPayouts Payouts => Services.GetRequiredService<RunPayouts>();
+    /// <summary>Economy's payout handler (the consumer's, group <c>rpg-economy-runs</c>).</summary>
+    public RunFactsHandler Payouts => EconomyServices.GetRequiredService<RunFactsHandler>();
 
     private StepPipeline? _steps;
 
@@ -172,15 +195,23 @@ public sealed class WorkerHarness : IAsyncDisposable
     /// <summary>The prefix was made for this harness alone (a test that shares one between workers keeps its topics).</summary>
     private bool OwnsTopics { get; init; }
 
+    /// <param name="economy">Economy's database (default: a new one, migrated, with the harness's rules).</param>
     public static async Task<WorkerHarness> CreateAsync(Stack stack, Dictionary<string, string?>? settings = null,
-        string? postgres = null, string? redis = null, FakeGodotProcess? runner = null, string environment = "Development")
+        string? postgres = null, string? redis = null, FakeGodotProcess? runner = null, string environment = "Development",
+        string? economy = null)
     {
         var database = await stack.NewDatabaseAsync();
         await using (var data = NpgsqlDataSource.Create(database))
         {
             await new MigrationRunner(data, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(CancellationToken.None);
-            // Spec economy-rewards: what a boss pays is a rule in the table. These tests' bosses pay 10 unless a test says otherwise.
-            // In force long before any seeded battle: settlement reads the rule as it stood at the battle (C10).
+        }
+
+        var economyDatabase = await stack.NewDatabaseAsync();
+        await using (var data = NpgsqlDataSource.Create(economyDatabase))
+        {
+            await new EconomyMigrations(data, NullLogger<EconomyMigrations>.Instance).EnsureMigratedAsync(CancellationToken.None);
+            // Spec economy-rewards: what a boss pays is a rule in the table (Economy's). These tests' bosses pay 10 unless a test
+            // says otherwise. In force long before any seeded battle: settlement reads the rule as it stood at the battle (C10).
             await using var rules = data.CreateCommand(
                 $"""
                 INSERT INTO reward_rules (challenge_id, currency, amount, version, effective_from, created_by)
@@ -193,6 +224,7 @@ public sealed class WorkerHarness : IAsyncDisposable
         var values = new Dictionary<string, string?>
         {
             ["ConnectionStrings:Postgres"] = postgres ?? database,
+            ["ConnectionStrings:Economy"] = economy ?? economyDatabase,   // Economy's container only
             ["ConnectionStrings:Redis"] = redis ?? stack.RedisConnectionString,
             ["Kafka:BootstrapServers"] = stack.KafkaBootstrap,
             ["Kafka:TopicPrefix"] = $"w{Guid.NewGuid():N}.",
@@ -209,10 +241,11 @@ public sealed class WorkerHarness : IAsyncDisposable
             values[key] = value;
         }
 
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddMetrics();
-        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(values).Build());
+        services.AddSingleton<IConfiguration>(configuration);
         services.AddSingleton<Microsoft.Extensions.Hosting.IHostEnvironment>(new StubEnvironment(environment));
         services.AddVerifierWorker();
         services.AddSingleton<IGodotProcess>(runner);
@@ -226,14 +259,46 @@ public sealed class WorkerHarness : IAsyncDisposable
         services.AddSingleton<RpgMetrics>();
         services.AddStepVerification();
         services.AddSingleton<RunSummaryCache>();
-        services.AddRunPayouts();   // spec economy-split E3: driven by DrainPayoutsAsync, never started on a broker here
         services.AddSingleton<IStepInputSource, LocalStepInputSource>();
         var provider = services.BuildServiceProvider();
         await provider.GetRequiredService<RedisConnection>().StartAsync(CancellationToken.None);
         await provider.GetRequiredService<VerdictRedisConnection>().StartAsync(CancellationToken.None);   // hosted in the API
-        var harness = new WorkerHarness(stack, provider, database, runner) { OwnsTopics = settings?.ContainsKey("Kafka:TopicPrefix") != true };
-        harness.Metrics = new MetricsProbe(provider.GetRequiredService<IMeterFactory>());
+        var economyProvider = await EconomyServicesAsync(configuration, environment);
+        var harness = new WorkerHarness(stack, provider, economyProvider, database)
+        {
+            OwnsTopics = settings?.ContainsKey("Kafka:TopicPrefix") != true,
+        };
+        harness.Metrics = new MetricsProbe(provider.GetRequiredService<IMeterFactory>(), economyProvider.GetRequiredService<IMeterFactory>());
         return harness;
+    }
+
+    /// <summary>
+    /// Economy's side of the payouts, registered as <c>Rpg.EconomyApi</c>'s Program registers it (spec economy-split E3, E14, E17):
+    /// its database, migrations and metrics, the settlement and run-facts options (with Program's Development-only clock offset),
+    /// Redis and the wallet cache, the payout handler and its consumer host (driven by <see cref="DrainPayoutsAsync"/>; started
+    /// on a broker only by the tests that need one).
+    /// </summary>
+    private static async Task<ServiceProvider> EconomyServicesAsync(IConfiguration configuration, string environment)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddMetrics();
+        services.AddSingleton(configuration);
+        services.AddSingleton<Microsoft.Extensions.Hosting.IHostEnvironment>(new StubEnvironment(environment));
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(_ => NpgsqlDataSource.Create(configuration.GetConnectionString("Economy")!));
+        services.AddSingleton<EconomyMigrations>();
+        services.AddOptions<KafkaOptions>().BindConfiguration(KafkaOptions.Section);
+        Rpg.EconomyApi.SettlementRegistration.AddSettlementOptions(services);   // production's registration, the clock-offset rule included
+        services.AddOptions<EconomyRunsOptions>().BindConfiguration(EconomyRunsOptions.Section);
+        services.AddSingleton<EconomyMetrics>();
+        services.AddSingleton<EconomyRedis>();
+        services.AddSingleton<WalletCache>();
+        services.AddSingleton<RunFactsHandler>();
+        services.AddFactConsumer(RunFactsHandler.Settings);
+        var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<EconomyRedis>().StartAsync(CancellationToken.None);   // hosted in Economy
+        return provider;
     }
 
     /// <summary>One run owned by a new player, with a Submitted battle at seq 2.</summary>
@@ -250,6 +315,7 @@ public sealed class WorkerHarness : IAsyncDisposable
             new string('a', 64));
         await ExecuteAsync(
             "INSERT INTO players (player_id, display_name, created_at) VALUES ($1, 'p', now()) ON CONFLICT DO NOTHING", playerId);
+        await EconomyAccountAsync(playerId);
         await ExecuteAsync(
             """
             INSERT INTO runs (run_id, player_id, ruleset_version, run_structure_id, character_ids, status, current_floor,
@@ -279,6 +345,13 @@ public sealed class WorkerHarness : IAsyncDisposable
     }
 
     /// <summary>
+    /// The player's account in Economy (spec economy-split E13), which Economy's run-start call makes before any run can be
+    /// played: the wallet, the ledger and the marks hang on it.
+    /// </summary>
+    private Task EconomyAccountAsync(Guid playerId) => Economy.ExecuteAsync(
+        "INSERT INTO accounts (player_id, display_name) VALUES ($1, 'p') ON CONFLICT DO NOTHING", playerId);
+
+    /// <summary>
     /// When the harness's rule versions take effect unless a test says otherwise: long before any battle a test seeds, so a
     /// version is in force for the battles that follow it in the test. Settlement reads the rule as it stood at the battle's
     /// submit time (spec economy-challenges C10), so a test about the order of a rule and a battle passes its own time.
@@ -289,12 +362,12 @@ public sealed class WorkerHarness : IAsyncDisposable
     public Task PutRuleAsync(string boss, int amount, int version, DateTimeOffset? effectiveFrom = null) =>
         PutChallengeAsync("boss/" + boss, version, amount, Rpg.Contracts.Economy.RewardCycles.Once, null, effectiveFrom);
 
-    /// <summary>A new version of a challenge's reward (an amount of 0 retires it).</summary>
+    /// <summary>A new version of a challenge's reward (an amount of 0 retires it), in Economy's database.</summary>
     public Task PutChallengeAsync(string challengeId, int version, int amount) =>
         PutChallengeAsync(challengeId, version, amount, Rpg.Contracts.Economy.RewardCycles.Once, null);
 
     public Task PutChallengeAsync(string challengeId, int version, int amount, string cycle, DateTimeOffset? endsAt,
-        DateTimeOffset? effectiveFrom = null) => ExecuteAsync(
+        DateTimeOffset? effectiveFrom = null) => Economy.ExecuteAsync(
         """
         INSERT INTO reward_rules (challenge_id, currency, amount, cycle, ends_at, version, effective_from, created_by)
         VALUES ($1, 'gems', $2, $3, $4, $5, $6, 'test')
@@ -314,6 +387,7 @@ public sealed class WorkerHarness : IAsyncDisposable
         var playerId = player ?? Guid.NewGuid();
         await ExecuteAsync(
             "INSERT INTO players (player_id, display_name, created_at) VALUES ($1, 'p', now()) ON CONFLICT DO NOTHING", playerId);
+        await EconomyAccountAsync(playerId);
         await ExecuteAsync(
             """
             INSERT INTO runs (run_id, player_id, ruleset_version, run_structure_id, character_ids, status, current_floor,
@@ -388,8 +462,8 @@ public sealed class WorkerHarness : IAsyncDisposable
     /// <summary>
     /// Pays what the verified prefix has reached so far (spec economy-split E3), standing in for the relay, the broker and the
     /// payout consumer: every <c>ActionVerified</c> outbox row written since the last call is split into one message per fact,
-    /// with the headers the Kafka sink gives it, and handed to the production consumer (<see cref="RunPayouts"/>) as one batch.
-    /// The real path through Redpanda has its own tests (API suite, <c>PayoutTests</c>).
+    /// with the headers the Kafka sink gives it, and handed to Economy's production consumer (<see cref="RunFactsHandler"/>) as
+    /// one batch. The real path through Redpanda has its own tests (<c>PayoutConsumer_KilledAfterCommit</c>, Economy's suite).
     /// </summary>
     public async Task<IReadOnlyList<string>> DrainPayoutsAsync(CancellationToken ct)
     {
@@ -406,7 +480,7 @@ public sealed class WorkerHarness : IAsyncDisposable
             }
         }
 
-        return messages.Count == 0 ? [] : await Services.GetRequiredService<RunPayouts>().HandleBatchAsync(messages, ct);
+        return messages.Count == 0 ? [] : await Payouts.HandleBatchAsync(messages, ct);
     }
 
     /// <summary>One outbox row of facts as the Kafka sink publishes it: one message per envelope, with its headers.</summary>
@@ -445,47 +519,23 @@ public sealed class WorkerHarness : IAsyncDisposable
         return (reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3));
     }
 
-    public async Task<T?> ScalarAsync<T>(string sql, params object[] values)
-    {
-        await using var command = Command(sql, values);
-        var result = await command.ExecuteScalarAsync();
-        return result is null or DBNull ? default : (T)result;
-    }
+    // Runs' database. Economy's tables are read through Economy (SqlDatabase).
+
+    private SqlDatabase Runs => _runs ??= new SqlDatabase(Data);
+
+    private SqlDatabase? _runs;
+
+    public Task<T?> ScalarAsync<T>(string sql, params object[] values) => Runs.ScalarAsync<T>(sql, values);
 
     /// <summary>The first column of every row, as a number.</summary>
-    public async Task<List<int>> IntsAsync(string sql, params object[] values) =>
-        [.. (await StringsAsync(sql, values)).Select(int.Parse)];
+    public Task<List<int>> IntsAsync(string sql, params object[] values) => Runs.IntsAsync(sql, values);
 
     /// <summary>The first column of every row, as text.</summary>
-    public async Task<List<string>> StringsAsync(string sql, params object[] values)
-    {
-        await using var command = Command(sql, values);
-        await using var reader = await command.ExecuteReaderAsync();
-        var rows = new List<string>();
-        while (await reader.ReadAsync())
-        {
-            rows.Add(reader.GetValue(0).ToString()!);
-        }
+    public Task<List<string>> StringsAsync(string sql, params object[] values) => Runs.StringsAsync(sql, values);
 
-        return rows;
-    }
+    public Task ExecuteAsync(string sql, params object[] values) => Runs.ExecuteAsync(sql, values);
 
-    public async Task ExecuteAsync(string sql, params object[] values)
-    {
-        await using var command = Command(sql, values);
-        await command.ExecuteNonQueryAsync();
-    }
-
-    private NpgsqlCommand Command(string sql, object[] values)
-    {
-        var command = Data.CreateCommand(sql);
-        foreach (var value in values)
-        {
-            command.Parameters.Add(new NpgsqlParameter { Value = value });
-        }
-
-        return command;
-    }
+    private NpgsqlCommand Command(string sql, object[] values) => SqlDatabase.Command(Data, sql, values);
 
     public async Task<IDatabase> RedisAsync() =>
         (await ConnectionMultiplexer.ConnectAsync(_stack.RedisConnectionString)).GetDatabase();
@@ -547,6 +597,7 @@ public sealed class WorkerHarness : IAsyncDisposable
 
         var prefix = TopicPrefix;
         await Services.DisposeAsync();
+        await EconomyServices.DisposeAsync();
         if (OwnsTopics)
         {
             await DeleteTopicsAsync(_stack.KafkaBootstrap, prefix);   // the shared broker caps partitions by memory
@@ -573,19 +624,22 @@ public sealed class WorkerHarness : IAsyncDisposable
     }
 }
 
-/// <summary>Collects the worker's counters for one harness (the meters of its own IMeterFactory only).</summary>
+/// <summary>Collects the counters for one harness (the meters of its own IMeterFactories only).</summary>
 public sealed class MetricsProbe : IDisposable
 {
     private readonly MeterListener _listener = new();
     private readonly Dictionary<string, long> _counts = [];
     private readonly Dictionary<string, List<double>> _values = [];
 
-    public MetricsProbe(IMeterFactory factory)
+    /// <param name="factory">The worker's and Runs' container.</param>
+    /// <param name="economy">Economy's container (the payouts, spec economy-split PR 4b).</param>
+    public MetricsProbe(IMeterFactory factory, IMeterFactory economy)
     {
         _listener.InstrumentPublished = (instrument, listener) =>
         {
-            // The worker's and, since spec economy-split E5, Runs' (the verdict applier's) instruments.
-            if (instrument.Meter.Name is WorkerMetrics.MeterName or RpgMetrics.MeterName && ReferenceEquals(instrument.Meter.Scope, factory))
+            // The worker's and, since spec economy-split E5, Runs' (the verdict applier's) instruments; Economy's (the payouts).
+            if ((instrument.Meter.Name is WorkerMetrics.MeterName or RpgMetrics.MeterName && ReferenceEquals(instrument.Meter.Scope, factory))
+                || (instrument.Meter.Name == EconomyMetrics.MeterName && ReferenceEquals(instrument.Meter.Scope, economy)))
             {
                 listener.EnableMeasurementEvents(instrument);
             }
@@ -807,6 +861,54 @@ public sealed class KafkaTools : IDisposable
 public sealed record VerifyBattleJob(string BattleId, Guid RunId, int RunSeq, string RulesetVersion, DateTimeOffset SubmittedAt);
 
 public sealed record SeededRun(Guid RunId, Guid PlayerId);
+
+/// <summary>Plain SQL against one database (Runs' or Economy's), parameters by position.</summary>
+public sealed class SqlDatabase(NpgsqlDataSource data)
+{
+    public NpgsqlDataSource Data => data;
+
+    public async Task<T?> ScalarAsync<T>(string sql, params object[] values)
+    {
+        await using var command = Command(data, sql, values);
+        var result = await command.ExecuteScalarAsync();
+        return result is null or DBNull ? default : (T)result;
+    }
+
+    /// <summary>The first column of every row, as a number.</summary>
+    public async Task<List<int>> IntsAsync(string sql, params object[] values) =>
+        [.. (await StringsAsync(sql, values)).Select(int.Parse)];
+
+    /// <summary>The first column of every row, as text.</summary>
+    public async Task<List<string>> StringsAsync(string sql, params object[] values)
+    {
+        await using var command = Command(data, sql, values);
+        await using var reader = await command.ExecuteReaderAsync();
+        var rows = new List<string>();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(reader.GetValue(0).ToString()!);
+        }
+
+        return rows;
+    }
+
+    public async Task ExecuteAsync(string sql, params object[] values)
+    {
+        await using var command = Command(data, sql, values);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    public static NpgsqlCommand Command(NpgsqlDataSource data, string sql, object[] values)
+    {
+        var command = data.CreateCommand(sql);
+        foreach (var value in values)
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = value });
+        }
+
+        return command;
+    }
+}
 
 internal sealed class StubEnvironment(string name) : Microsoft.Extensions.Hosting.IHostEnvironment
 {

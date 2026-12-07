@@ -20,8 +20,7 @@ public static class RunFacts
     /// <summary>The schema version every fact type is written at (v1 for all, G11).</summary>
     public const int SchemaVersion = 1;
 
-    private static readonly HashSet<string> Terminal = [nameof(RunStatus.Won), nameof(RunStatus.Lost),
-        nameof(RunStatus.Abandoned), nameof(RunStatus.Rejected)];
+    private static readonly HashSet<string> Terminal = [.. RunEndedStatuses.All.Select(status => status.ToString())];
 
     // ---- run.actions ----------------------------------------------------------------------------------------------
 

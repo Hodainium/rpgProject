@@ -11,15 +11,38 @@ groups:
         annotations:
           summary: "A verified boss win found no reward rule"
           description: "rpg_reward_rule_lookups_total{result=missing} rose in the last 10 minutes: a boss has no rule (or the seed file lacks it). Wins over it paid nothing. Add the rule, then list them with tools/check_reward_seed.sh."
-      # Spec economy-split 5 (PR 3): the payout consumer (group rpg-economy-runs on run.verified, hosted by the API for now).
+      # Spec economy-split 5 (PR 3; PR 4b: the Economy service on :5400): the payout consumer, group rpg-economy-runs on
+      # run.verified. Its backlog is excused while settlement pauses it (rpg_economy_payouts_paused == 1): it grows by design then.
       - alert: EconomyPayoutsLagging
-        expr: histogram_quantile(0.99, sum by (le) (rate(rpg_economy_payout_delay_seconds_bucket[5m]))) > 60 or (rpg_verify_consumer_lag{topic="economy-runs"} > 0 and deriv(rpg_verify_consumer_lag{topic="economy-runs"}[10m]) > 0)
+        expr: (histogram_quantile(0.99, sum by (le) (rate(rpg_economy_payout_delay_seconds_bucket[5m]))) > 60 or (rpg_economy_consumer_lag{group="rpg-economy-runs"} > 0 and deriv(rpg_economy_consumer_lag{group="rpg-economy-runs"}[10m]) > 0)) unless on() (max(rpg_economy_payouts_paused) == 1)
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "Verified battles are paid late"
-          description: "The p99 delay from a battle's ActionVerified to its payout is above 60 s, or the rpg-economy-runs backlog on run.verified keeps growing. Players see their gems late (nothing is lost: the facts wait on the topic). Check the API's logs (payout.apply spans) and Postgres."
+          description: "The p99 delay from a battle's ActionVerified to its payout is above 60 s, or the rpg-economy-runs backlog on run.verified keeps growing. Players see their gems late (nothing is lost: the facts wait on the topic). Check Economy's logs (payout.apply spans) and its Postgres."
+      # Spec economy-split PR 4b: the run-lock consumer (group rpg-economy-locks on run.facts) is never paused, so any growing
+      # backlog alerts: cards of ended runs stay locked (and an orphan check may drop a lock its RunStarted would have kept).
+      - alert: EconomyRunLocksLagging
+        expr: rpg_economy_consumer_lag{group="rpg-economy-locks"} > 0 and deriv(rpg_economy_consumer_lag{group="rpg-economy-locks"}[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Economy is behind on the run facts that free cards"
+          description: "The rpg-economy-locks backlog on run.facts keeps growing: cards of ended runs stay locked for their players. Check Rpg.EconomyApi (/health/ready, its logs: run_lock.apply spans) and its Postgres."
+      # Spec economy-split E9, F10: Runs' breaker on its calls to Economy. Open, every run start (and abandon) is refused 503 1501.
+      # Review: the breaker reads closed between its trials, and Economy's own quick 503s (its Postgres down) never open it, so
+      # the alert also fires on calls that only fail (five at least, as the breaker counts: one slow start is no outage); EconomyDown
+      # covers the service itself.
+      - alert: EconomyUnreachable
+        expr: max_over_time(max(rpg_economy_breaker_open)[2m:15s]) == 1 or (sum(increase(rpg_economy_call_seconds_count{outcome=~"unavailable|breaker_open"}[5m])) >= 5 unless sum(rate(rpg_economy_call_seconds_count{outcome=~"ok|refused"}[5m])) > 0)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Runs cannot reach Economy: no run can start"
+          description: "Every Runs call to Economy fails (or the API's breaker keeps opening) for a minute (5 failures in a row; tried again every 10 s). Run starts and abandons are refused 503 1501, and the card, pack and wallet paths answer 503. Runs in play go on. Check Rpg.EconomyApi (:5400 /health/ready), its Postgres and the rpg-runs token (rpg_economy_call_seconds by outcome)."
       - alert: EconomyPayoutsParked
         expr: rpg_economy_runs_parked > 0
         for: 0m
@@ -27,7 +50,7 @@ groups:
           severity: warning
         annotations:
           summary: "A verified battle's fact could not be paid"
-          description: "The payout consumer parked a run fact (economy_parked_events, copy on economy-runs.dlq): its battle is unpaid. Fix the cause, then POST /api/v1/admin/economy-runs/redrive (ops-admin); a fact paid since is a duplicate."
+          description: "The payout consumer parked a run fact (economy_parked_events, copy on economy-runs.dlq): its battle is unpaid. Fix the cause, then POST /api/v1/admin/economy-runs/redrive (ops-admin; the API forwards it to Economy); a fact paid since is a duplicate."
       # Spec economy-split PR 3 (review): a verified battle's stored verdict whose facts do not read goes out without Facts
       # and is not paid. Runbook: spec economy-split, PR 3, "Unreadable verdict facts".
       - alert: VerdictFactsUnreadable
@@ -111,6 +134,15 @@ groups:
         annotations:
           summary: "A verification job topic or a fact topic is missing"
           description: "A job topic that existed at startup is gone (deleted by hand). The API never recreates it (spec kafka-jobs F15): its jobs wait in the outbox and verification stops. Recreate it with the configured partitions and retention (rpk topic create, or restart the API, which creates missing topics at startup); the waiting jobs then go out, and the stale-step sweeper rewrites jobs that were in the deleted topic. A fact topic (run.actions, run.facts, run.verified; spec game-analytics F14): after 10 s missing its rows park in the outbox; recreate it with retention.ms=-1, then redrive the outbox (POST /api/v1/admin/outbox/redrive); the history it held is gone, so analytics rebuilds need the backfill (G12). analytics.dlq is only written by the Analytics service: recreate it (30 days retention) and that service parks again."
+
+      - alert: EconomyDown
+        expr: up{job="rpg-economy"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The Economy service is down"
+          description: "Prometheus cannot scrape Rpg.EconomyApi (:5400). Run starts and abandons are refused 503 1501 and the card, pack and wallet paths answer 503; runs in play go on, payouts wait on run.verified. Check the service and its Postgres."
 
   # Spec game-analytics 5.2: the Analytics service (consumer of the run fact topics, its own database).
   - name: analytics

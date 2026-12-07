@@ -43,10 +43,8 @@ public sealed class BattleVerifyMonitor(RunStore store, KafkaConnection kafka, R
             metrics.SetStepsPending(steps, oldestStep is null ? 0 : (clock.GetUtcNow() - oldestStep.Value).TotalSeconds);
             metrics.SetDlqMessages(await store.DeadLetteredStepsAsync(ct));
             metrics.SetRunsAwaitingFinalFact(await store.AwaitingFinalFactCountAsync(ct));   // F26: for the operator reject
-            // The parked tables (the host only sets the gauges on a redrive): what VerdictsParked and EconomyPayoutsParked read.
-            var (verdicts, payouts) = await store.ParkedAsync(ct);
-            ((IFactConsumerMetrics)metrics).SetParked(verdicts);
-            metrics.EconomyRuns.SetParked(payouts);
+            // The parked table (the host only sets the gauge on a redrive): what VerdictsParked reads.
+            ((IFactConsumerMetrics)metrics).SetParked(await store.ParkedVerdictsAsync(ct));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -86,7 +84,6 @@ public sealed class BattleVerifyMonitor(RunStore store, KafkaConnection kafka, R
             }
 
             await ReadAsync("verdicts", VerifyTopics.Verdicts, VerifyTopics.VerdictsGroup);
-            await ReadAsync("economy-runs", Rpg.Contracts.Facts.FactTopics.RunVerified, Rpg.Contracts.Facts.EconomyRunFacts.Group);   // the payouts (PR 3)
 
             // Review (user 2026-12-06): these topics are written in Kafka transactions (the workers, the retry relay), and a
             // commit marker takes an offset no consumer offset ever passes, so a partition's lag read 1 or 2 for ever once

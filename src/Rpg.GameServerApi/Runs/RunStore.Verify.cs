@@ -102,16 +102,13 @@ public sealed partial class RunStore
         return runs;
     }
 
-    /// <summary>Rows parked by Runs' two consumers: verification results (<c>parked_verdicts</c>) and payout facts
-    /// (<c>economy_parked_events</c>, spec economy-split E3), for the parked gauges and their alerts.</summary>
-    public async Task<(long Verdicts, long Payouts)> ParkedAsync(CancellationToken ct)
+    /// <summary>Rows parked by Runs' verdict consumer (<c>parked_verdicts</c>), for the parked gauge and its alert. (The payout
+    /// consumer's <c>economy_parked_events</c> is Economy's since spec economy-split PR 4.)</summary>
+    public async Task<long> ParkedVerdictsAsync(CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
-        await using var command = dataSource.CreateCommand(
-            "SELECT (SELECT count(*) FROM parked_verdicts), (SELECT count(*) FROM economy_parked_events)");
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        await reader.ReadAsync(ct);
-        return (reader.GetInt64(0), reader.GetInt64(1));
+        await using var command = dataSource.CreateCommand("SELECT count(*) FROM parked_verdicts");
+        return (long)(await command.ExecuteScalarAsync(ct))!;
     }
 
     /// <summary>The verified digest of a floor (spec run-verify 2.7) and the run's owner; null until the floor's digest is written.</summary>

@@ -289,7 +289,7 @@
     {
       "id": 17,
       "type": "timeseries",
-      "title": "Payout delay (ActionVerified to paid, p50/p99, s), lag of rpg-economy-runs and parked facts",
+      "title": "Payout delay (ActionVerified to paid, p50/p99, s), lag of Economy's two groups and parked facts",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -306,8 +306,12 @@
           "legendFormat": "p99"
         },
         {
-          "expr": "rpg_verify_consumer_lag{topic=\"economy-runs\"}",
-          "legendFormat": "lag (facts)"
+          "expr": "rpg_economy_consumer_lag{group=\"rpg-economy-runs\"}",
+          "legendFormat": "lag (payout facts)"
+        },
+        {
+          "expr": "rpg_economy_consumer_lag{group=\"rpg-economy-locks\"}",
+          "legendFormat": "lag (run-lock facts)"
         },
         {
           "expr": "rpg_economy_runs_parked",
