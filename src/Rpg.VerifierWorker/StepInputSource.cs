@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using Rpg.Contracts.Internal;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
+using Rpg.Hosting.Auth;
 
 namespace Rpg.VerifierWorker;
 
@@ -140,70 +141,11 @@ public sealed class HttpStepInputSource(IHttpClientFactory clients, ServiceToken
     private sealed record KindOnly([property: JsonPropertyName("kind")] StepKind? Kind);
 }
 
-/// <summary>A service token could not be had (Keycloak down, a wrong secret).</summary>
-public sealed class TokenException(string message) : Exception(message);
-
 /// <summary>
 /// The worker's service token (spec economy-split E11): Keycloak client credentials (<c>rpg-verifier</c>), cached until shortly
-/// before it expires. No token endpoint configured = no token (a stand-in Runs in tests).
+/// before it expires (the shared <see cref="ClientCredentialsTokens"/>). No token endpoint configured = no token (a stand-in
+/// Runs in tests).
 /// </summary>
 public sealed class ServiceTokens(IHttpClientFactory clients, IOptions<RunsOptions> options, TimeProvider clock)
-{
-    private static readonly TimeSpan Margin = TimeSpan.FromSeconds(30);
-    private readonly SemaphoreSlim _gate = new(1, 1);
-    private volatile CachedToken? _cached;   // one reference: never read half written by another slot
-
-    public const string HttpClientName = "keycloak";
-
-    public async Task<string?> GetAsync(CancellationToken ct)
-    {
-        var settings = options.Value;
-        if (string.IsNullOrWhiteSpace(settings.TokenEndpoint))
-        {
-            return null;
-        }
-
-        if (_cached is { } cached && cached.Until > clock.GetUtcNow())
-        {
-            return cached.Token;
-        }
-
-        await _gate.WaitAsync(ct);
-        try
-        {
-            if (_cached is { } again && again.Until > clock.GetUtcNow())
-            {
-                return again.Token;
-            }
-
-            using var response = await clients.CreateClient(HttpClientName).PostAsync(settings.TokenEndpoint,
-                new FormUrlEncodedContent([
-                    new("grant_type", "client_credentials"), new("client_id", settings.ClientId),
-                    new("client_secret", settings.ClientSecret),
-                ]), ct);
-            if (response.StatusCode != HttpStatusCode.OK)
-            {
-                throw new TokenException($"the token endpoint answered {(int)response.StatusCode}");
-            }
-
-            var token = await response.Content.ReadFromJsonAsync<TokenResponse>(ct)
-                        ?? throw new TokenException("the token endpoint answered no token");
-            var lifetime = TimeSpan.FromSeconds(Math.Max(0, token.ExpiresIn));
-            _cached = new CachedToken(token.AccessToken, clock.GetUtcNow() + (lifetime > Margin * 2 ? lifetime - Margin : lifetime / 2));
-            return token.AccessToken;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
-
-    /// <summary>Drops the cached token (Runs refused it).</summary>
-    public void Forget() => _cached = null;
-
-    private sealed record CachedToken(string Token, DateTimeOffset Until);
-
-    private sealed record TokenResponse(
-        [property: JsonPropertyName("access_token")] string AccessToken,
-        [property: JsonPropertyName("expires_in")] int ExpiresIn);
-}
+    : ClientCredentialsTokens(clients, () => new ClientCredentials(options.Value.TokenEndpoint, options.Value.ClientId,
+        options.Value.ClientSecret), clock);

@@ -101,6 +101,14 @@ public static class PlayerAuth
     /// (the verifier's <c>rpg-verifier</c>), never by a player.
     /// </summary>
     public const string RunsInternalRole = "runs-internal";
+    /// <summary>
+    /// Spec economy-split E8, E11 (review, 4a): Runs' run-status read (<c>GET /internal/v1/runs/{runId}</c>) only, held by
+    /// Economy's <c>rpg-economy</c> for the orphan check. Not <see cref="RunsInternalRole"/>: Economy has no business reading
+    /// step inputs (each read counts a verify attempt).
+    /// </summary>
+    public const string RunsStatusRole = "runs-status";
+    /// <summary>Spec economy-split E11: Economy's internal endpoints (the run-start and fence calls), held by Runs' <c>rpg-runs</c>.</summary>
+    public const string EconomyInternalRole = "economy-internal";
 
     /// <summary>
     /// JWT bearer validation against the realm (spec player-auth A9), with the 401 reasons counted (5) through the
@@ -203,6 +211,12 @@ public static class PlayerAuth
 
     /// <summary>Spec economy-split E11: the runs-internal realm role (a service account's).</summary>
     public static bool IsRunsInternal(this ClaimsPrincipal user) => user.HasRealmRole(RunsInternalRole);
+
+    /// <summary>Spec economy-split E8, E11: the runs-status realm role (Economy's service account).</summary>
+    public static bool IsRunsStatusReader(this ClaimsPrincipal user) => user.HasRealmRole(RunsStatusRole);
+
+    /// <summary>Spec economy-split E11: the economy-internal realm role (Runs' service account).</summary>
+    public static bool IsEconomyInternal(this ClaimsPrincipal user) => user.HasRealmRole(EconomyInternalRole);
 
     private static bool HasRealmRole(this ClaimsPrincipal user, string role) =>
         user.FindAll(RoleClaim).Any(c => c.Value == role);

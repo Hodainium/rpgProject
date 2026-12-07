@@ -1,5 +1,8 @@
+using Npgsql;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Internal;
+using Rpg.Contracts.Runs;
+using Rpg.GameServerApi.Migrations;
 using Rpg.GameServerApi.Observability;
 using Rpg.Hosting.Auth;
 
@@ -14,6 +17,9 @@ namespace Rpg.GameServerApi.Runs.Steps;
 /// built it, so the replay reads what it read when the worker built it), 425 not ready (step 1 before the genesis snapshot),
 /// 409 <c>StepInputConflict</c> (decided, voided, dead-lettered, or a job older than the step's last redrive), 404 unknown (with a <c>StepInputConflict</c> body, so the
 /// worker can tell it from a route that does not exist).</item>
+/// <item><c>GET /internal/v1/runs/{runId}</c> (spec economy-split E8, Economy's orphan check of a run lock, client <c>rpg-economy</c>):
+/// 200 <c>RunStatusResponse</c>, 404 a problem whose <c>runId</c> names the run asked about (so Economy can tell Runs' "no such
+/// run" from a route that does not exist, which must never drop a lock).</item>
 /// </list>
 /// </summary>
 public static class InternalStepEndpoints
@@ -42,6 +48,34 @@ public static class InternalStepEndpoints
                 _ => Results.Json(new StepInputConflict("Unknown", StepInputReasons.UnknownStep),
                     statusCode: StatusCodes.Status404NotFound),
             };
+        }).RequireAuthorization();
+
+        app.MapGet("/internal/v1/runs/{runId:guid}", async (HttpContext context, Guid runId, NpgsqlDataSource data,
+            MigrationRunner migrations, RpgMetrics metrics, CancellationToken ct) =>
+        {
+            if (!context.User.IsRunsStatusReader())
+            {
+                // Its own role (review, 4a): Economy reads run status, never step inputs; the verifier the other way round.
+                metrics.AuthForbidden(PlayerAuth.RunsStatusRole);
+                return Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Service role required",
+                    detail: "This endpoint needs the runs-status role.",
+                    extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.RunsInternalRequired });
+            }
+
+            await migrations.EnsureMigratedAsync(ct);
+            await using var command = data.CreateCommand(
+                "SELECT player_id, status, started_at, ended_at FROM runs WHERE run_id = $1");
+            command.Parameters.Add(new NpgsqlParameter { Value = runId });
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            if (!await reader.ReadAsync(ct))
+            {
+                return Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "Run not found",
+                    detail: "Runs has no run with this id.",
+                    extensions: new Dictionary<string, object?> { ["runId"] = runId });
+            }
+
+            return Results.Ok(new RunStatusResponse(runId, reader.GetGuid(0), Enum.Parse<RunStatus>(reader.GetString(1)),
+                reader.GetFieldValue<DateTimeOffset>(2), reader.IsDBNull(3) ? null : reader.GetFieldValue<DateTimeOffset>(3)));
         }).RequireAuthorization();
     }
 }

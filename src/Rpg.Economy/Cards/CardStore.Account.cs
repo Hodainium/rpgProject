@@ -18,7 +18,7 @@ public sealed partial class CardStore
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await LockAccountAsync(connection, transaction, playerId, ct);
-        await EnsurePlayerAsync(connection, transaction, playerId, playerName, now, ct);
+        await EnsurePlayerAsync(connection, transaction, _schema, playerId, playerName, now, ct);
 
         // A count below 1 (or missing, which reads as 0) is malformed before anything else: no stored answer can match it.
         if (count < 1)
@@ -41,7 +41,7 @@ public sealed partial class CardStore
 
         // Spec account-session 2.2: after the replay (a committed buy is answered whatever the session or version now) and the
         // malformed count (a 400 never turns into a refetch).
-        if (await FenceAsync(connection, transaction, playerId, fence, ct) is { } fenced)
+        if (await FenceAsync(connection, transaction, _schema, playerId, fence, ct) is { } fenced)
         {
             return CardResult<PackBuyResponse>.Fail(fenced);
         }
@@ -130,7 +130,7 @@ public sealed partial class CardStore
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await LockAccountAsync(connection, transaction, playerId, ct);
-        await EnsurePlayerAsync(connection, transaction, playerId, playerName, now, ct);
+        await EnsurePlayerAsync(connection, transaction, _schema, playerId, playerName, now, ct);
 
         var hash = Hash("pack", packId);
         if (await ReplayAsync<PackOpenResponse>(connection, transaction, playerId, key, "pack", hash, ct) is { } replay)
@@ -138,7 +138,7 @@ public sealed partial class CardStore
             return replay;
         }
 
-        if (await FenceAsync(connection, transaction, playerId, fence, ct) is { } fenced)
+        if (await FenceAsync(connection, transaction, _schema, playerId, fence, ct) is { } fenced)
         {
             return CardResult<PackOpenResponse>.Fail(fenced);
         }
@@ -274,7 +274,7 @@ public sealed partial class CardStore
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await LockAccountAsync(connection, transaction, playerId, ct);
-        await EnsurePlayerAsync(connection, transaction, playerId, playerName, now, ct);
+        await EnsurePlayerAsync(connection, transaction, _schema, playerId, playerName, now, ct);
 
         var hash = Hash("dust", cardId);
         if (await ReplayAsync<DustResponse>(connection, transaction, playerId, key, "dust", hash, ct) is { } replay)
@@ -282,7 +282,7 @@ public sealed partial class CardStore
             return replay;
         }
 
-        if (await FenceAsync(connection, transaction, playerId, fence, ct) is { } fenced)
+        if (await FenceAsync(connection, transaction, _schema, playerId, fence, ct) is { } fenced)
         {
             return CardResult<DustResponse>.Fail(fenced);
         }
@@ -307,8 +307,11 @@ public sealed partial class CardStore
             acquired = reader.GetFieldValue<DateTimeOffset>(0);
         }
 
-        // The run lock (spec 2.3): a card held when the active run started is part of what the run was built from.
-        if (await ActiveRunAsync(connection, transaction, playerId, ct) is { } run && acquired <= run.StartedAt)
+        // The run lock (spec 2.3): a card held when the active run started is part of what the run was built from. Spec
+        // economy-split E8: Economy checks an unconfirmed old lock with Runs before it calls here (outside this transaction).
+        var run = await _schema.HeldRunAsync(connection, transaction, playerId, ct);
+
+        if (run is not null && acquired <= run.LockedAt)
         {
             return CardResult<DustResponse>.Fail(CardFailure.CardLockedByRun,
                 $"'{cardId}' was owned when run {run.RunId:D} started; it cannot be dusted until the run ends.",
@@ -343,7 +346,7 @@ public sealed partial class CardStore
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await LockAccountAsync(connection, transaction, playerId, ct);
-        await EnsurePlayerAsync(connection, transaction, playerId, playerName, now, ct);
+        await EnsurePlayerAsync(connection, transaction, _schema, playerId, playerName, now, ct);
 
         var hash = Hash("craft", cardId);
         if (await ReplayAsync<CraftResponse>(connection, transaction, playerId, key, "craft", hash, ct) is { } replay)
@@ -351,7 +354,7 @@ public sealed partial class CardStore
             return replay;
         }
 
-        if (await FenceAsync(connection, transaction, playerId, fence, ct) is { } fenced)
+        if (await FenceAsync(connection, transaction, _schema, playerId, fence, ct) is { } fenced)
         {
             return CardResult<CraftResponse>.Fail(fenced);
         }

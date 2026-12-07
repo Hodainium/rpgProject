@@ -64,7 +64,7 @@ public class RunContractTests
             .Select(field => (int)field.GetRawConstantValue()!)
             .ToList();
 
-        Assert.Equal(28, codes.Count);   // spec card-collection 3.1 adds 1401–1410, spec pack-shop 3.1 adds 1411, spec account-session 1412–1413, spec economy-split E11 1304-1305, E19 1109
+        Assert.Equal(31, codes.Count);   // spec card-collection 3.1 adds 1401–1410, spec pack-shop 3.1 adds 1411, spec account-session 1412–1413, spec economy-split E11 1304-1306, E19 1109, E2/E9/E10 1501, E7 1414
         Assert.Equal(codes.Count, codes.Distinct().Count());
         Assert.DoesNotContain(ReplayErrors.ReplayMismatchCode, codes);
     }
@@ -72,6 +72,10 @@ public class RunContractTests
     /// <summary>Spec economy-split E19: the operator reject's 409 code is a wire value; clients and runbooks name it.</summary>
     [Fact]
     public void RunAlreadyFinal_Is1109() => Assert.Equal(1109, ApiErrors.RunAlreadyFinal);
+
+    /// <summary>Spec economy-split E2, E9, E10: a service the request needs is down (503 + Retry-After); the client switches on it.</summary>
+    [Fact]
+    public void ServiceUnavailable_Is1501() => Assert.Equal(1501, ApiErrors.ServiceUnavailable);
 
     private static string ReadGolden(string name) =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "golden", name));

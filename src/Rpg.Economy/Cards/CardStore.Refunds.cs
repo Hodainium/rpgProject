@@ -42,7 +42,7 @@ public sealed partial class CardStore
         await using (var connection = await dataSource.OpenConnectionAsync(ct))
         await using (var transaction = await connection.BeginTransactionAsync(ct))
         {
-            if (await FenceAsync(connection, transaction, playerId, fence, ct) is { } fenced)
+            if (await FenceAsync(connection, transaction, _schema, playerId, fence, ct) is { } fenced)
             {
                 return new PackRefundPass([], [], [], fenced);
             }
@@ -112,7 +112,7 @@ public sealed partial class CardStore
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await LockAccountAsync(connection, transaction, playerId, ct);
-        if (await FenceAsync(connection, transaction, playerId, fence, ct) is { } fenced)
+        if (await FenceAsync(connection, transaction, _schema, playerId, fence, ct) is { } fenced)
         {
             return (null, 0, fenced);
         }

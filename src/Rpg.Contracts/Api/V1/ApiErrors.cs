@@ -17,7 +17,8 @@ public static class ApiErrors
     public const int RunAlreadyFinal = 1109;          // 409, extension `finalFact`: an operator reject of a run that has its final fact already (spec economy-split E19)
     public const int RewardRuleInvalid = 1301;        // 400: unknown kind or currency, amount out of range, bad id
     public const int AdminRequired = 1302;            // 403: the economy-admin role is missing
-    public const int RunsInternalRequired = 1305;     // 403: an /internal/** endpoint without the runs-internal role (spec economy-split E11)
+    public const int RunsInternalRequired = 1305;     // 403: a Runs /internal/** endpoint without its service role, runs-internal or runs-status (spec economy-split E11)
+    public const int EconomyInternalRequired = 1306;  // 403: an Economy /internal/** endpoint without the economy-internal role (spec economy-split E11)
     public const int ServiceAccountNotAPlayer = 1304; // 403: a service account's token (runs-internal) outside /internal/** (spec economy-split E11)
     public const int RewardTargetUnknown = 1303;      // 404: a cycle reset for a challenge with no rule, or a player that does not exist
     // Spec card-collection 3.1: card economy (plain request errors, not verdicts).
@@ -35,5 +36,7 @@ public static class ApiErrors
     // Spec account-session 3.1: the fence on every account-changing call.
     public const int AccountSessionReplaced = 1412;   // 409, extension `currentSession`: the request's session is not the player's current one
     public const int AccountVersionStale = 1413;      // 409, extension `currentAccountVersion`: the account changed since the screen read it
+    public const int RunStartSuperseded = 1414;       // 409: a run-start call for a run older than the player's locked one (spec economy-split E7; Runs treats it as a stale start)
     public const int RateLimited = 1201;              // 429 + Retry-After
+    public const int ServiceUnavailable = 1501;       // 503 + Retry-After: a service the request needs is down (spec economy-split E2, E9, E10)
 }

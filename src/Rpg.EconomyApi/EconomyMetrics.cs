@@ -1,0 +1,313 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+
+namespace Rpg.EconomyApi;
+
+/// <summary>
+/// Economy's instruments (spec economy-split 5). The account, card, reward and payout instruments keep the names they had in the
+/// API (<c>rpg_packs_opened</c>, <c>rpg_economy_payouts</c>, …), so a dashboard reads them from whichever service serves them; the
+/// new ones are the run locks and their orphan checks. Labels are small fixed sets: never a player, card, boss or challenge id
+/// (<c>pack</c> is a configured pack type).
+/// </summary>
+public sealed class EconomyMetrics : IAuthMetrics
+{
+    public const string MeterName = "Rpg.EconomyApi";
+
+    private readonly ConcurrentDictionary<string, HealthStatus> _dependencyHealth = new();
+    private readonly Counter<long> _cacheErrors;
+    private readonly Counter<long> _authRejected;
+    private readonly Counter<long> _authForbidden;
+    private readonly Counter<long> _ruleChanges;
+    private readonly Counter<long> _cycleResets;
+    private readonly Counter<long> _walletReads;
+    private readonly Counter<long> _redrives;
+    private readonly Counter<long> _packsOpened;
+    private readonly Counter<long> _packsBought;
+    private readonly Counter<long> _packsRefunded;
+    private readonly Counter<long> _packRefundGems;
+    private readonly Counter<long> _packRefundFailures;
+    private readonly Counter<long> _packCards;
+    private readonly Counter<long> _packPity;
+    private readonly Counter<long> _cardsDusted;
+    private readonly Counter<long> _cardsCrafted;
+    private readonly Counter<long> _gemsSpent;
+    private readonly Counter<long> _dustMoved;
+    private readonly Counter<long> _cardRefusals;
+    private readonly Counter<long> _accountReplays;
+    private readonly Counter<long> _accountSessions;
+    private readonly Histogram<double> _cardActionDuration;
+    private readonly Counter<long> _cardCatalogReads;
+    private readonly Counter<long> _cardRuleChanges;
+    private readonly Counter<long> _rewardRuleLookups;
+    private readonly Counter<long> _completionMarks;
+    private readonly Counter<long> _payouts;
+    private readonly Counter<long> _gemsPaid;
+    private readonly Histogram<double> _payoutDelay;
+    private readonly Counter<long> _runStartChecks;
+    private readonly Histogram<double> _runStartDuration;
+    private readonly Counter<long> _fences;
+    private readonly Counter<long> _orphanChecks;
+    private readonly Counter<long> _runLockFacts;
+    private long _packsOwned = -1;
+    private long _cardsOwned = -1;
+    private long _runLocks = -1;
+
+    public EconomyMetrics(IMeterFactory meterFactory)
+    {
+        var meter = meterFactory.Create(MeterName);
+        meter.CreateObservableGauge("rpg.dependency_health",
+            () => _dependencyHealth.Select(kv => new Measurement<double>(
+                kv.Value switch { HealthStatus.Healthy => 1.0, HealthStatus.Degraded => 0.5, _ => 0.0 },
+                new KeyValuePair<string, object?>("dependency", kv.Key))),
+            description: "1 healthy, 0.5 degraded, 0 unhealthy. Updated by the health-check publisher.");
+        _cacheErrors = meter.CreateCounter<long>("rpg.cache_errors", description: "Redis operations that failed and were treated as a miss, by operation.");
+        _authRejected = meter.CreateCounter<long>("rpg.auth_rejected", description: "Requests refused 401, by reason (spec player-auth 5).");
+        _authForbidden = meter.CreateCounter<long>("rpg.auth_forbidden", description: "Requests refused 403 by the role they lacked.");
+        _ruleChanges = meter.CreateCounter<long>("rpg.reward_rule_changes", description: "Reward-rule admin writes, by result.");
+        _cycleResets = meter.CreateCounter<long>("rpg.reward_cycle_resets", description: "Reward cycle resets, by result (spec economy-challenges 5).");
+        _walletReads = meter.CreateCounter<long>("rpg.wallet_reads", description: "Wallet reads by where the answer came from.");
+        _redrives = meter.CreateCounter<long>("rpg.redrives", description: "Parked rows put back to work by an operator, by target.");
+        _packsOpened = meter.CreateCounter<long>("rpg.packs_opened", description: "Packs opened, by pack type.");
+        _packsBought = meter.CreateCounter<long>("rpg.packs_bought", description: "Packs bought, by pack type (spec pack-shop 5).");
+        _packsRefunded = meter.CreateCounter<long>("rpg.packs_refunded",
+            description: "Unopened packs paid back in gems when their type was retired with a refund, by pack type (spec pack-shop 2.5).");
+        _packRefundGems = meter.CreateCounter<long>("rpg.pack_refund_gems", description: "Gems paid back for refunded packs.");
+        _packRefundFailures = meter.CreateCounter<long>("rpg.pack_refund_failures",
+            description: "Refunds not paid, by pack type and reason: held (packs no buy row prices, waiting for a support check) or error.");
+        meter.CreateObservableGauge("rpg.packs_owned",
+            () => Interlocked.Read(ref _packsOwned) is var count and >= 0 ? [new Measurement<long>(count)] : Array.Empty<Measurement<long>>(),
+            description: "Unopened packs across all players (SUM of pack_inventory.count), recomputed every Monitors:Interval.");
+        _packCards = meter.CreateCounter<long>("rpg.pack_cards", description: "Cards drawn from packs, by rarity and whether they were duplicates.");
+        _packPity = meter.CreateCounter<long>("rpg.pack_pity_triggers", description: "Cards forced by a pity timer, by rarity.");
+        _cardsDusted = meter.CreateCounter<long>("rpg.cards_dusted", description: "Cards dusted.");
+        _cardsCrafted = meter.CreateCounter<long>("rpg.cards_crafted", description: "Cards crafted.");
+        _gemsSpent = meter.CreateCounter<long>("rpg.gems_spent", description: "Gems spent, by reason.");
+        _dustMoved = meter.CreateCounter<long>("rpg.dust", description: "Dust moved: direction in (faucet) or out (sink), by reason.");
+        _cardRefusals = meter.CreateCounter<long>("rpg.card_actions_refused", description: "Account actions refused, by action and reason.");
+        _accountReplays = meter.CreateCounter<long>("rpg.account_request_replays", description: "Account requests answered from the request log, by action.");
+        _accountSessions = meter.CreateCounter<long>("rpg.account_sessions_started",
+            description: "Account sessions started (spec account-session: each login fences the older ones).");
+        _cardActionDuration = meter.CreateHistogram<double>("rpg.account_action_duration", unit: "s",
+            description: "The whole transaction of one account action.");
+        _cardCatalogReads = meter.CreateCounter<long>("rpg.card_catalog_reads", description: "Catalog reads by where the answer came from.");
+        _cardRuleChanges = meter.CreateCounter<long>("rpg.card_rule_changes", description: "Pack-type and card-rate admin writes, by kind.");
+        meter.CreateObservableGauge("rpg.cards_owned",
+            () => Interlocked.Read(ref _cardsOwned) is var count and >= 0 ? [new Measurement<long>(count)] : Array.Empty<Measurement<long>>(),
+            description: "Card holdings across all players (rows of card_holdings), recomputed every Monitors:Interval.");
+        _rewardRuleLookups = meter.CreateCounter<long>("rpg.reward_rule_lookups",
+            description: "Reward-rule lookups of the payouts, by result (found | missing | retired | expired).");
+        _completionMarks = meter.CreateCounter<long>("rpg.completion_marks", description: "Completion marks claimed by the payouts, by result (new | existing).");
+        _payouts = meter.CreateCounter<long>("rpg.economy_payouts",
+            description: "Verified battles the payout consumer looked at, by result (granted | already_marked | no_rule | retired | expired | bad_id | no_facts | no_reward).");
+        _gemsPaid = meter.CreateCounter<long>("rpg.economy_gems_paid", description: "Gems paid for verified battles.");
+        _payoutDelay = meter.CreateHistogram<double>("rpg.economy_payout_delay", unit: "s",
+            description: "From a battle's ActionVerified (its occurred-at) to its payout committed.",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 300] });
+        _runStartChecks = meter.CreateCounter<long>("rpg.economy_run_starts",
+            description: "Run-start calls from Runs, by result (locked | replayed | session_replaced | character_locked) (spec economy-split E7).");
+        _runStartDuration = meter.CreateHistogram<double>("rpg.economy_run_start_duration", unit: "s",
+            description: "The run-start call's transaction (fence, ownership, pool, lock).");
+        _fences = meter.CreateCounter<long>("rpg.economy_fences", description: "Session fence calls from Runs, by result (ok | session_replaced) (spec economy-split E10).");
+        _orphanChecks = meter.CreateCounter<long>("rpg.economy_orphan_checks",
+            description: "Run locks checked with Runs because their RunStarted never arrived, by outcome (kept | dropped | runs_unavailable) (spec economy-split E8).");
+        _runLockFacts = meter.CreateCounter<long>("rpg.economy_run_lock_facts",
+            description: "Run facts applied to the run locks, by type and result (seen | released | no_lock).");
+        meter.CreateObservableGauge("rpg.economy_run_locks",
+            () => Interlocked.Read(ref _runLocks) is var count and >= 0 ? [new Measurement<long>(count)] : Array.Empty<Measurement<long>>(),
+            description: "Open run locks (a run that holds its player's cards), recomputed every Monitors:Interval.");
+        meter.CreateObservableGauge("rpg.economy_consumer_lag",
+            () => _consumerLag.Select(kv => new Measurement<long>(kv.Value, new KeyValuePair<string, object?>("group", kv.Key))),
+            description: "End offset minus the group's committed offset, summed over the topic's partitions, per consumer group (rpg-economy-runs on run.verified, rpg-economy-locks on run.facts).");
+        RunFacts = new RunFactsConsumerMetrics(meter);
+    }
+
+    private readonly ConcurrentDictionary<string, long> _consumerLag = new();
+
+    /// <param name="group">The unprefixed group name (two values): never an id.</param>
+    public void SetConsumerLag(string group, long messages) => _consumerLag[group] = messages;
+
+    /// <summary>The run-facts consumer's shared-host instruments (spec economy-split E14), <c>rpg_economy_consumer_*</c>.</summary>
+    public IFactConsumerMetrics RunFacts { get; }
+
+    public void SetDependencyHealth(string dependency, HealthStatus status) => _dependencyHealth[dependency] = status;
+
+    /// <summary>operation: get | set | delete.</summary>
+    public void CacheError(string operation) => _cacheErrors.Add(1, new KeyValuePair<string, object?>("operation", operation));
+
+    public void AuthRejected(string reason) => _authRejected.Add(1, new KeyValuePair<string, object?>("reason", reason));
+
+    public void AuthForbidden(string role) => _authForbidden.Add(1, new KeyValuePair<string, object?>("role", role));
+
+    /// <summary>result: ok | invalid | forbidden.</summary>
+    public void RewardRuleChange(string result) => _ruleChanges.Add(1, new KeyValuePair<string, object?>("result", result));
+
+    /// <summary>result: ok | unknown | forbidden | invalid.</summary>
+    public void RewardCycleReset(string result) => _cycleResets.Add(1, new KeyValuePair<string, object?>("result", result));
+
+    /// <summary>source: redis | postgres.</summary>
+    public void WalletRead(string source) => _walletReads.Add(1, new KeyValuePair<string, object?>("source", source));
+
+    public void Redriven(string target, long rows) => _redrives.Add(rows, new KeyValuePair<string, object?>("target", target));
+
+    public void PackOpened(string pack) => _packsOpened.Add(1, new KeyValuePair<string, object?>("pack", pack));
+
+    public void PacksBought(string pack, int count, int gems)
+    {
+        _packsBought.Add(count, new KeyValuePair<string, object?>("pack", pack));
+        _gemsSpent.Add(gems, new KeyValuePair<string, object?>("reason", "pack"));
+    }
+
+    public void SetPacksOwned(long count) => Interlocked.Exchange(ref _packsOwned, count);
+
+    /// <summary>reason: held | error.</summary>
+    public void PackRefundFailed(string pack, string reason) => _packRefundFailures.Add(1,
+        new KeyValuePair<string, object?>("pack", pack), new KeyValuePair<string, object?>("reason", reason));
+
+    public void PacksRefunded(string pack, int count, int gems)
+    {
+        _packsRefunded.Add(count, new KeyValuePair<string, object?>("pack", pack));
+        _packRefundGems.Add(gems);
+    }
+
+    public void PackCard(string rarity, bool duplicate, bool pity, int dust)
+    {
+        _packCards.Add(1, new KeyValuePair<string, object?>("rarity", rarity),
+            new KeyValuePair<string, object?>("duplicate", duplicate ? "true" : "false"));
+        if (pity)
+        {
+            _packPity.Add(1, new KeyValuePair<string, object?>("rarity", rarity));
+        }
+
+        if (dust > 0)
+        {
+            _dustMoved.Add(dust, new KeyValuePair<string, object?>("direction", "in"), new KeyValuePair<string, object?>("reason", "duplicate"));
+        }
+    }
+
+    public void CardDusted(int dust)
+    {
+        _cardsDusted.Add(1);
+        _dustMoved.Add(dust, new KeyValuePair<string, object?>("direction", "in"), new KeyValuePair<string, object?>("reason", "dust"));
+    }
+
+    public void CardCrafted(int dust)
+    {
+        _cardsCrafted.Add(1);
+        _dustMoved.Add(dust, new KeyValuePair<string, object?>("direction", "out"), new KeyValuePair<string, object?>("reason", "craft"));
+    }
+
+    public void CardActionRefused(string action, string reason) => _cardRefusals.Add(1,
+        new KeyValuePair<string, object?>("action", action), new KeyValuePair<string, object?>("reason", reason));
+
+    public void AccountReplay(string action) => _accountReplays.Add(1, new KeyValuePair<string, object?>("action", action));
+
+    public void AccountSessionStarted() => _accountSessions.Add(1);
+
+    public void CardActionDuration(string action, TimeSpan duration) => _cardActionDuration.Record(duration.TotalSeconds,
+        new KeyValuePair<string, object?>("action", action));
+
+    public void CardCatalogRead(string source) => _cardCatalogReads.Add(1, new KeyValuePair<string, object?>("source", source));
+
+    public void CardRuleChange(string kind) => _cardRuleChanges.Add(1, new KeyValuePair<string, object?>("kind", kind));
+
+    public void SetCardsOwned(long count) => Interlocked.Exchange(ref _cardsOwned, count);
+
+    /// <summary>result: found | missing | retired | expired.</summary>
+    public void RewardRuleLookups(string result, int count)
+    {
+        if (count > 0)
+        {
+            _rewardRuleLookups.Add(count, new KeyValuePair<string, object?>("result", result));
+        }
+    }
+
+    /// <summary>result: new | existing.</summary>
+    public void CompletionMarks(string result, int count)
+    {
+        if (count > 0)
+        {
+            _completionMarks.Add(count, new KeyValuePair<string, object?>("result", result));
+        }
+    }
+
+    /// <param name="result">granted | already_marked | no_rule | retired | expired | bad_id | no_facts | no_reward.</param>
+    public void Payout(string result, long gems, TimeSpan? delay)
+    {
+        _payouts.Add(1, new KeyValuePair<string, object?>("result", result));
+        if (gems > 0)
+        {
+            _gemsPaid.Add(gems);
+        }
+
+        if (delay is { } elapsed)
+        {
+            _payoutDelay.Record(Math.Max(0, elapsed.TotalSeconds));
+        }
+    }
+
+    /// <param name="result">locked | replayed | session_replaced | character_locked.</param>
+    public void RunStartCheck(string result, TimeSpan elapsed)
+    {
+        _runStartChecks.Add(1, new KeyValuePair<string, object?>("result", result));
+        _runStartDuration.Record(elapsed.TotalSeconds);
+    }
+
+    /// <param name="result">ok | session_replaced.</param>
+    public void Fence(string result) => _fences.Add(1, new KeyValuePair<string, object?>("result", result));
+
+    /// <param name="outcome">kept | dropped | runs_unavailable.</param>
+    public void OrphanCheck(string outcome) => _orphanChecks.Add(1, new KeyValuePair<string, object?>("outcome", outcome));
+
+    /// <param name="type">RunStarted | RunEnded.</param>
+    /// <param name="result">seen | released | no_lock.</param>
+    public void RunLockFact(string type, string result) => _runLockFacts.Add(1,
+        new KeyValuePair<string, object?>("type", type), new KeyValuePair<string, object?>("result", result));
+
+    public void SetRunLocks(long count) => Interlocked.Exchange(ref _runLocks, count);
+
+    private sealed class RunFactsConsumerMetrics : IFactConsumerMetrics
+    {
+        private readonly Counter<long> _events;
+        private readonly Histogram<double> _process;
+        private readonly Histogram<int> _batch;
+        private readonly Histogram<double> _delay;
+        private readonly Counter<long> _commitFailures;
+        private readonly Counter<long> _dlqFailures;
+        private long _parked = -1;
+
+        public RunFactsConsumerMetrics(Meter meter)
+        {
+            _events = meter.CreateCounter<long>("rpg.economy_consumer_events",
+                description: "Run facts the consumer handled, by topic, type and result.");
+            _process = meter.CreateHistogram<double>("rpg.economy_consumer_process", unit: "s",
+                description: "One handled batch of run facts, by mode (batch | single).");
+            _batch = meter.CreateHistogram<int>("rpg.economy_consumer_batch_size", description: "Run facts per handled batch.");
+            _delay = meter.CreateHistogram<double>("rpg.economy_consumer_delay", unit: "s",
+                description: "From a run fact's change to its handling by the consumer.");
+            _commitFailures = meter.CreateCounter<long>("rpg.economy_consumer_commit_failures",
+                description: "Offset commits of the consumer that failed.");
+            _dlqFailures = meter.CreateCounter<long>("rpg.economy_consumer_dlq_failures",
+                description: "Parked run facts whose copy on economy-runs.dlq was not produced (economy_parked_events holds them).");
+            meter.CreateObservableGauge("rpg.economy_runs_parked",
+                () => Interlocked.Read(ref _parked) is var rows and >= 0 ? [new Measurement<long>(rows)] : Array.Empty<Measurement<long>>(),
+                description: "Rows in economy_parked_events (run facts waiting for a redrive).");
+        }
+
+        public void Event(string topic, string type, string result) => _events.Add(1, new KeyValuePair<string, object?>("topic", topic),
+            new KeyValuePair<string, object?>("type", type), new KeyValuePair<string, object?>("result", result));
+
+        public void Process(string mode, TimeSpan elapsed) => _process.Record(elapsed.TotalSeconds,
+            new KeyValuePair<string, object?>("mode", mode));
+
+        public void BatchSize(int messages) => _batch.Record(messages);
+
+        public void EndToEnd(string topic, TimeSpan delay) => _delay.Record(Math.Max(0, delay.TotalSeconds));
+
+        public void CommitFailure() => _commitFailures.Add(1);
+
+        public void DlqFailure() => _dlqFailures.Add(1);
+
+        public void SetParked(long rows) => Interlocked.Exchange(ref _parked, rows);
+    }
+}

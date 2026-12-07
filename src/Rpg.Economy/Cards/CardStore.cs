@@ -17,8 +17,11 @@ public sealed record RunPool(IReadOnlyList<string> UnlockedCharacterIds, IReadOn
 /// action is ONE transaction under the player's account lock with its ledger rows, its request row and its outbox event.
 /// No game logic: the server never reads what a card does, only its id, rarity, set and pools.
 /// </summary>
-public sealed partial class CardStore(NpgsqlDataSource dataSource)
+/// <param name="schema">Where the account row and the run lock live (spec economy-split PR 4): the monolith's tables when null.</param>
+public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema? schema = null)
 {
+    private readonly AccountSchema _schema = schema ?? AccountSchema.RunsDatabase;
+
     // ---- catalog (2.1) ---------------------------------------------------------------------------------------------
 
     /// <summary>
@@ -213,7 +216,7 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource)
         // Review fix (spec pack-shop 2.3): one snapshot for the whole read, so a buy that commits mid-read can never show its
         // packs beside the gems it spent (or an open's cards beside the pack it used).
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
-        var collection = await ReadCollectionAsync(connection, transaction, playerId, ct);
+        var collection = await ReadCollectionAsync(connection, transaction, _schema, playerId, ct);
         await transaction.CommitAsync(ct);
         return collection;
     }
@@ -231,15 +234,15 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource)
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct);
         await LockAccountAsync(connection, transaction, playerId, ct);
-        await EnsurePlayerAsync(connection, transaction, playerId, playerName, now, ct);
+        await EnsurePlayerAsync(connection, transaction, _schema, playerId, playerName, now, ct);
         long session;
         await using (var update = Cmd(connection, transaction,
-            "UPDATE players SET account_session = account_session + 1 WHERE player_id = $1 RETURNING account_session", playerId))
+            $"UPDATE {_schema.AccountsTable} SET account_session = account_session + 1 WHERE player_id = $1 RETURNING account_session", playerId))
         {
             session = (long)(await update.ExecuteScalarAsync(ct))!;
         }
 
-        var collection = await ReadCollectionAsync(connection, transaction, playerId, ct);
+        var collection = await ReadCollectionAsync(connection, transaction, _schema, playerId, ct);
         await transaction.CommitAsync(ct);
         return new AccountSessionResponse(session, collection);
     }
@@ -249,13 +252,13 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource)
     /// itself (the run abandon). Call it after the lock; null when the call may go on.
     /// </summary>
     public static Task<CardProblem?> CheckFenceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
-        AccountFence fence, CancellationToken ct) =>
-        FenceAsync(connection, transaction, playerId, fence, ct);
+        AccountFence fence, CancellationToken ct, AccountSchema? schema = null) =>
+        FenceAsync(connection, transaction, schema ?? AccountSchema.RunsDatabase, playerId, fence, ct);
 
     private static async Task<CollectionResponse> ReadCollectionAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        Guid playerId, CancellationToken ct)
+        AccountSchema schema, Guid playerId, CancellationToken ct)
     {
-        var active = await ActiveRunAsync(connection, transaction, playerId, ct);
+        var active = await schema.HeldRunAsync(connection, transaction, playerId, ct);
         var owned = new List<OwnedCardDto>();
         await using (var select = Cmd(connection, transaction,
             "SELECT card_id, acquired_at, source FROM card_holdings WHERE player_id = $1 ORDER BY card_id COLLATE \"C\"", playerId))
@@ -265,7 +268,7 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource)
             {
                 var acquired = reader.GetFieldValue<DateTimeOffset>(1);
                 owned.Add(new OwnedCardDto(reader.GetString(0), acquired, reader.GetString(2),
-                    active is { } run && acquired <= run.StartedAt ? run.RunId.ToString("D") : null));
+                    active is { } run && acquired <= run.LockedAt ? run.RunId.ToString("D") : null));
             }
         }
 
