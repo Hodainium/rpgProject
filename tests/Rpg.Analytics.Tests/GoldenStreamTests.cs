@@ -54,6 +54,13 @@ public sealed class GoldenStreamTests(StackFixture stack)
         return messages;
     }
 
+    /// <summary>
+    /// The capture's clock: its latest fact. The live tiles are taken as of then (<see cref="ViewSnapshot.TakeAsync"/>), so the
+    /// golden does not fall out of the 48-hour window as the days pass.
+    /// </summary>
+    internal static DateTimeOffset CapturedAt(IReadOnlyList<FactMessage> messages) => messages
+        .Select(m => JsonDocument.Parse(m.Value).RootElement.GetProperty("occurredAt").GetDateTimeOffset()).Max();
+
     private async Task<AnalyticsFactory> ProjectedAsync(IReadOnlyList<FactMessage> messages)
     {
         var factory = await AnalyticsFactory.CreateAsync(stack,
@@ -70,7 +77,8 @@ public sealed class GoldenStreamTests(StackFixture stack)
         var messages = Load();
         Assert.Contains(messages, m => m.Type == FactTypes.RunRolledBack);
         await using var factory = await ProjectedAsync(messages);
-        var views = await ViewSnapshot.TakeAsync(factory.Data);
+        var views = await ViewSnapshot.TakeAsync(factory.Data, liveNow: CapturedAt(messages));
+        Assert.NotEmpty(views[ViewSnapshot.LiveView]);   // the capture's hour is in its own window
 
         var expectedPath = Fixture("stream-1.expected.json");
         if (!File.Exists(expectedPath) && Environment.GetEnvironmentVariable("RPG_WRITE_GOLDENS") == "1")
@@ -89,13 +97,14 @@ public sealed class GoldenStreamTests(StackFixture stack)
     {
         var messages = Load();
         await using var inOrder = await ProjectedAsync(messages);
-        var views = await ViewSnapshot.TakeAsync(inOrder.Data);
+        var capturedAt = CapturedAt(messages);
+        var views = await ViewSnapshot.TakeAsync(inOrder.Data, liveNow: capturedAt);
         foreach (var seed in new[] { 1, 2, 3 })
         {
             var shuffled = messages.OrderBy(_ => 0).ToArray();
             new Random(seed).Shuffle(shuffled);
             await using var other = await ProjectedAsync(shuffled);
-            ViewSnapshot.Equal(views, await ViewSnapshot.TakeAsync(other.Data));
+            ViewSnapshot.Equal(views, await ViewSnapshot.TakeAsync(other.Data, liveNow: capturedAt));
         }
     }
 
