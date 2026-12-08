@@ -78,16 +78,35 @@ public static class ViewSnapshot
 {
     public static readonly string[] Derived = ["action_facts", "run_facts", "verified_runs", "floor_rooms"];
 
-    /// <summary>Every materialized view (refresh first) and the derived views, each as sorted JSON rows.</summary>
-    public static async Task<Dictionary<string, List<string>>> TakeAsync(NpgsqlDataSource data, bool materialized = true)
+    /// <summary>The one view whose rows depend on the clock: the live tiles of the last 48 hours (<c>now()</c> in its SQL).</summary>
+    public const string LiveView = "agg_live_hourly";
+
+    /// <summary>
+    /// Every materialized view (refresh first) and the derived views, each as sorted JSON rows. With <paramref name="liveNow"/>
+    /// the live view is its own SQL (<c>pg_get_viewdef</c>) evaluated with that time for <c>now()</c>: a stored stream keeps the
+    /// same live tiles whatever day the test runs (the refreshed view would lose them 48 hours after the capture).
+    /// </summary>
+    public static async Task<Dictionary<string, List<string>>> TakeAsync(NpgsqlDataSource data, bool materialized = true,
+        DateTimeOffset? liveNow = null)
     {
         var snapshot = new Dictionary<string, List<string>>();
         foreach (var view in (materialized ? ViewRefresher.Views : []).Concat(Derived))
         {
-            snapshot[view] = await RowsAsync(data, $"SELECT row_to_json(v)::text FROM {view} v");
+            snapshot[view] = view == LiveView && liveNow is { } at
+                ? await RowsAsync(data, $"SELECT row_to_json(v)::text FROM ({await LiveSqlAsync(data)}) v", at.ToUniversalTime())
+                : await RowsAsync(data, $"SELECT row_to_json(v)::text FROM {view} v");
         }
 
         return snapshot;
+    }
+
+    /// <summary>The live view's definition with its one <c>now()</c> as the parameter <c>$1</c>.</summary>
+    private static async Task<string> LiveSqlAsync(NpgsqlDataSource data)
+    {
+        var definition = (await RowsAsync(data, $"SELECT pg_get_viewdef('{LiveView}'::regclass, true)")).Single().Trim().TrimEnd(';');
+        var parts = definition.Split("now()");
+        Assert.True(parts.Length == 2, $"{LiveView} should read the clock once (now()); its definition changed: {definition}");
+        return string.Join("$1::timestamptz", parts);
     }
 
     public static async Task<List<string>> RowsAsync(NpgsqlDataSource data, string sql, params object[] values)
