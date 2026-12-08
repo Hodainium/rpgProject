@@ -192,8 +192,8 @@
           "legendFormat": "step pickup p95 (s)"
         },
         {
-          "expr": "sum(rate(rpg_fact_messages_published_total[1m]))",
-          "legendFormat": "fact messages /s"
+          "expr": "sum(rate(rpg_fact_messages_published_total{job=\"rpg-game-server-api\"}[1m]))",
+          "legendFormat": "run fact messages /s"
         }
       ]
     }

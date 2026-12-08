@@ -116,8 +116,8 @@ public sealed class OutboxStore(NpgsqlDataSource dataSource, EmbeddedMigrationRu
                    count(*) FILTER (WHERE published_at IS NULL AND dead_lettered_at IS NULL),
                    min(created_at) FILTER (WHERE published_at IS NULL AND dead_lettered_at IS NULL),
                    count(*) FILTER (WHERE published_at IS NULL AND dead_lettered_at IS NOT NULL)
-            FROM {_table} GROUP BY destination
-            """);
+            FROM {_table} WHERE published_at IS NULL GROUP BY destination
+            """);   // spec economy-split PR 5: the partial index *_stats; a destination with nothing unpublished has no row (callers read 0)
         var stats = new List<OutboxStats>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))

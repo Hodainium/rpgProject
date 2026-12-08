@@ -2,6 +2,8 @@
 # and lock. Runs asks Economy at the run start (the lock and the pool, E7), the run is played, verified and won, and its
 # payouts are made by Economy's consumer from run.verified; the game reads the wallet back through the API's proxy (E2).
 # Runs' own economy tables stay empty. The party is the fixtures' titan, which no fixture enemy can beat: the win is certain.
+# Spec economy-split PR 5: Economy's facts reach economy.facts (.economy-facts): the payout's GemsCredited and the session's
+# PlayerSessionStarted, read with rpk since nothing consumes the topic yet.
 #! worker
 #! env Monitors__Interval=00:00:01
 new fixture.character.titan run=fixture.run.two_floors

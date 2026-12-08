@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Npgsql;
+using Rpg.Contracts.Facts;
 using static Rpg.Economy.Cards.CardSql;
 
 namespace Rpg.Economy.Cards;
@@ -203,12 +204,18 @@ public sealed partial class CardStore
         var key = RefundKey(playerId, packId, pack.Version, refundedBefore);
         await MovePacksAsync(connection, transaction, playerId, packId, -refunded, ct);
         await PackLedgerAsync(connection, transaction, playerId, packId, pack.Version, -refunded, "refund", key, null, ct);
+        // Spec economy-split E15: the packs taken back, and the gems paid for them (reason refund), each named by the refund's key.
+        await FactAsync(connection, transaction, EconomyFactIds.PackRefunded(playerId, key), EconomyFactTypes.PackRefunded, playerId,
+            new PackRefunded(packId, refunded, (int)amount, pack.Version), now, ct);
         if (amount > 0)
         {
+            var ledgerKey = $"pack_refund:{playerId:D}:{packId}:{pack.Version}:{refundedBefore}";
             await WalletRowAsync(connection, transaction, playerId, ct);
-            await LedgerAsync(connection, transaction, playerId, "gems", (int)amount, "pack_refund",
-                $"pack_refund:{playerId:D}:{packId}:{pack.Version}:{refundedBefore}", $"pack:{packId}:{pack.Version}", now, ct);
-            await MoveWalletAsync(connection, transaction, playerId, (int)amount, 0, now, ct);
+            await LedgerAsync(connection, transaction, playerId, "gems", (int)amount, "pack_refund", ledgerKey,
+                $"pack:{packId}:{pack.Version}", now, ct);
+            var (gemsAfter, _, accountVersion) = await MoveWalletAsync(connection, transaction, playerId, (int)amount, 0, now, ct);
+            await FactAsync(connection, transaction, EconomyFactIds.GemsCredited(ledgerKey), EconomyFactTypes.GemsCredited, playerId,
+                new GemsCredited((int)amount, gemsAfter, GemsCreditedReasons.Refund, null, null, null, null, null, accountVersion), now, ct);
         }
         else
         {

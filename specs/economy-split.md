@@ -238,15 +238,19 @@ public static class EconomyFactTopics { public const string EconomyFacts = "econ
 // Envelope: the existing FactEnvelope<T>; RunId = Guid.Empty for facts not about a run. Ids: UUIDv5 of the change's own
 // idempotency key (the ledger row's key, the account request's key), so a retried change writes the same fact once.
 
+// AccountVersion (PR 5 review): wallets.account_version after the change (one up on every wallet change); every *After field is
+// "as of this version", so a consumer drops a fact older than the newest it has seen (a redriven fact arrives after newer ones).
 public sealed record GemsCredited(int Amount, long BalanceAfter, string Reason, string? ChallengeId, string? CharacterId,
-    string? BattleId, string? CycleKey, int? RuleVersion);        // Reason: completion_mark │ challenge_grant (4j) │ refund
-public sealed record PackBought(string PackId, int Count, int PriceEach, long GemsAfter);
-public sealed record PackOpened(string PackId, IReadOnlyList<PackCardFact> Cards, long DustAfter);
+    string? BattleId, string? CycleKey, int? RuleVersion, long AccountVersion);
+    // Reason: completion_mark │ challenge_grant (4j) │ refund │ admin_grant (the Development-only grant, never in a deployment)
+public sealed record PackBought(string PackId, int PackVersion, int Count, int PriceEach, long GemsAfter, long AccountVersion);
+public sealed record PackOpened(Guid OpeningId, string PackId, int PackVersion, IReadOnlyList<PackCardFact> Cards, long DustAfter,
+    long AccountVersion);                                         // OpeningId: its pack_openings row (draw seed, catalog version)
 public sealed record PackCardFact(string CardId, string Rarity, bool AutoDusted, int DustGained, bool Pity);
-public sealed record PackRefunded(string PackId, int Count, int Gems, int PackVersion);
-public sealed record CardDusted(string CardId, string Rarity, int Dust, long DustAfter);
-public sealed record CardCrafted(string CardId, string Rarity, int Cost, long DustAfter);
-public sealed record PlayerSessionStarted(long Session);
+public sealed record PackRefunded(string PackId, int Count, int Gems, int PackVersion);   // no balance: its gems' GemsCredited has it
+public sealed record CardDusted(string CardId, string Rarity, int Dust, long DustAfter, long AccountVersion);
+public sealed record CardCrafted(string CardId, string Rarity, int Cost, long DustAfter, long AccountVersion);
+public sealed record PlayerSessionStarted(long Session);      // ordered by its own Session
 ```
 Every payload is v1, pinned by a golden; JSON Schemas committed with the registry check (G11).
 
@@ -1008,3 +1012,59 @@ Godot part (2026-12-07, the user's OK for the two `presentation/` lines):
   waits under the pop-up and goes through once Economy is back; the payouts and the first run's lock release follow).
   `card_pack` and `card_ui_run_lock` get their 100 gems from `server gems` (roadmap 2026-12-06: no win needed;
   `card_pack` still replays its pooled run and accepts Won or Lost).
+
+### PR 5, economy facts (built 2026-12-07, `feat/economy-split-facts`)
+What was built:
+- **Contracts:** `Facts/EconomyFacts.cs`: `EconomyFactTopics.EconomyFacts` (`economy.facts`), `EconomyFactTypes` (the seven of 3.4),
+  `GemsCreditedReasons`, the seven v1 records of 3.4 unchanged. Goldens `tests/Rpg.Contracts.Tests/golden/economy-fact-*.v1.json`
+  (`EconomyFactContractTests`: byte for byte, round trip, every type, names pinned, no type shared with the run facts) and the
+  schemas `Facts/schemas/<Type>.v1.json` beside the run facts' (one folder: the known-type check reads both lists); the API suite's
+  schema-registry BACKWARD test registers them too.
+- **Writer (`Rpg.Economy/EconomyFactWriter.cs`):** `EconomyFactWriter.WriteAsync` inserts one envelope (v1, `RunId` empty unless the
+  fact is a battle's payout) into `economy_outbox` through the shared `OutboxWriter` with the conflict skip, keyed by the player, in
+  the caller's transaction. `EconomyFactIds`: UUIDv5 in the system namespace of `gems-credited:{ledger key}`,
+  `pack-bought|pack-opened|card-dusted|card-crafted:{player}:{request key}`, `pack-refunded:{player}:{refund key}`,
+  `session-started:{player}:{session}` (Python `uuid5` vectors pinned). A replayed request is answered before any write, so it adds
+  no fact; a redelivered payout finds its marks and writes none.
+- **Where:** `CardStore` (session start, buy, open, dust, craft, refund: `PackRefunded`, plus `GemsCredited` reason `refund` when gems
+  were paid), only when `AccountSchema.FactsOutbox` names a table (Economy's `EconomyAccounts`; the monolith's schema, used by the copy's
+  tests, has none); `RunFactsHandler.PayBattleAsync` one `GemsCredited` (reason `completion_mark`) per grant, `Grant` gaining
+  `CycleKey` and `LedgerKey`; `GemGrants` (see below).
+- **Economy service:** migration `0003_economy_outbox.sql` (Runs' outbox shape, `destination = 'kafka'` only); `EconomyOutbox.cs`
+  (`Routing`: the one fact topic, no jobs; `EconomyKafka`: Economy's idempotent producer and the creator of `economy.facts`,
+  `Kafka:FactPartitions` partitions, kept forever, never recreated once deleted (rows park after the sink's 10 s grace, as F14),
+  disposed as Runs' `KafkaConnection`); the shared `OutboxStore` over `economy_outbox`, `KafkaOutboxSink`, `OutboxRelay` (section
+  `Outbox`); `EconomyMetrics` is the relay's `IOutboxMetrics` (`rpg_outbox_published_total`, `rpg_outbox_publish_duration_seconds`)
+  and `EconomyMonitor` sets `rpg_outbox_pending`, `rpg_outbox_oldest_unpublished_age_seconds`, `rpg_outbox_dead_lettered` (Runs'
+  names; the `job` label tells them apart); meter `Rpg.Facts` exported (`rpg_fact_messages_published_total`); the relay's spans.
+  Readiness does not wait on Kafka (F27).
+- **Grafana and alerts:** the verification dashboard's outbox panels are split by `job`, and the analytics pipeline's F11 panel reads
+  Runs' fact messages only (review: Economy's were summed into Runs'). Alert `EconomyFactsDeadLettered`
+  (`rpg_outbox_dead_lettered{job="rpg-economy"} > 0`, review round 2: a deleted `economy.facts` dead-letters every fact after 10 s and
+  nothing else showed it), unit tested in `alerts.test.yml`.
+- **e2e:** `.economy-facts` files (`<FactType> <n>`: at least n messages on the scenario's `economy.facts`, read with `rpk`, bounded
+  by `timeout 15`, retried for 30 s); `economy_split` expects a `GemsCredited` and a `PlayerSessionStarted`.
+- **Tests:** `EconomyFactTests` (every account action's fact once, a refused action none, a refund's two facts, a payout's fact per
+  grant and none on redelivery, a payout rolled back leaves no fact, the admin grant's, the id vectors, F27 `EconomyOutbox_Drains`:
+  relay off → facts wait, balances right, the gauge shows 2; Economy back → the topic is created and both facts arrive with their
+  headers).
+
+Decisions (agreed with the user 2026-12-07, after review):
+- **`GemsCredited` for the Development-only admin gem grant, reason `admin_grant`** (added to 3.4): every gem credit has its fact, so
+  a consumer that follows balances from the facts stays right on dev and e2e data. Outside Development the grant does not exist
+  (`GemGrantTests.TheGrant_DoesNotExist_OutsideDevelopment`).
+- **Ordering by `AccountVersion`** (3.4): a dead-lettered row does not hold back its player's later facts (the shared relay's rule,
+  Runs' too), so a redriven fact arrives after newer ones. Every fact with a balance carries the account version it is "as of"
+  (the existing `wallets.account_version`, which every wallet change already moved: no second counter); a consumer keeps the newest.
+- **Redrive `POST /api/v1/admin/economy-outbox/redrive`** (ops-admin, forwarded by Runs' proxy; `EconomyOutboxRedriveResponse(Rows)`):
+  puts every dead-lettered, unpublished row back for the relay; counted in `rpg_redrives_total{target="economy_outbox"}`. Its own
+  endpoint beside `economy-runs/redrive`, not Runs' endpoint moved to Rpg.Hosting (that one keeps its RabbitMQ-era clause and metrics).
+- **Pack facts carry their pack version**, and `PackOpened` its opening id, while v1 has no consumer.
+- **Outbox gauges read only unpublished rows** (shared `OutboxStore.StatsAsync`, `WHERE published_at IS NULL`) through a partial index
+  on `(destination, created_at)`: `economy_outbox_stats` (0003) and Runs' `outbox_stats` (migration 0022).
+- **e2e `card_pack_bloodmoon`, `card_ui_replay`** take their gems from the grant (as `card_pack`), no longer from the bot winning its
+  run (they failed when it lost; a win's payout is tested elsewhere).
+- No fact counters of "written" (`rpg_facts_written`) for Economy: the relay's publish counter and the outbox gauges cover it, and
+  nothing is counted before a commit.
+
+Open: `economy_outbox` keeps published rows (no retention, as Runs' outbox: 7b).

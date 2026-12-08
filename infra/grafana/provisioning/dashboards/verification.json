@@ -206,7 +206,7 @@
       "targets": [
         {
           "expr": "rpg_outbox_oldest_unpublished_age_seconds",
-          "legendFormat": "{{destination}}"
+          "legendFormat": "{{job}} {{destination}}"
         }
       ]
     },
@@ -223,11 +223,11 @@
       "targets": [
         {
           "expr": "rpg_outbox_pending",
-          "legendFormat": "pending {{destination}}"
+          "legendFormat": "pending {{job}} {{destination}}"
         },
         {
           "expr": "rpg_outbox_dead_lettered",
-          "legendFormat": "dead-lettered {{destination}}"
+          "legendFormat": "dead-lettered {{job}} {{destination}}"
         }
       ]
     },
@@ -243,8 +243,8 @@
       },
       "targets": [
         {
-          "expr": "sum by (destination, result) (rate(rpg_outbox_published_total[1m]))",
-          "legendFormat": "{{destination}} {{result}}"
+          "expr": "sum by (job, destination, result) (rate(rpg_outbox_published_total[1m]))",
+          "legendFormat": "{{job}} {{destination}} {{result}}"
         }
       ]
     },

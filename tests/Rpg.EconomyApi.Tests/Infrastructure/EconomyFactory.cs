@@ -120,6 +120,7 @@ public sealed class EconomyFactory(string database, string redis, string kafka, 
                 ["Kafka:BootstrapServers"] = kafka,
                 ["Kafka:TopicPrefix"] = prefix,
                 ["Kafka:SessionTimeoutMs"] = "6000",
+                ["Kafka:FactPartitions"] = "2",   // economy.facts, created by every host (spec economy-split PR 5): a small test broker
                 ["Auth:Authority"] = TestTokens.Issuer,
                 ["Runs:BaseUrl"] = "http://runs.test",
                 ["EconomyRuns:Enabled"] = "false",

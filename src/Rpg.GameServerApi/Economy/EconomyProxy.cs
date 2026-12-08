@@ -68,13 +68,14 @@ public static class EconomyProxy
         Forward(api.MapPost("/packs/{packId}/open", ForwardAsync)).RateLimited(RateLimitOptions.Actions);
         Forward(api.MapPost("/cards/{cardId}/dust", ForwardAsync)).RateLimited(RateLimitOptions.Actions);
         Forward(api.MapPost("/cards/{cardId}/craft", ForwardAsync)).RateLimited(RateLimitOptions.Actions);
-        // The economy admin (roles checked by Economy): reward rules and cycles, pack types, card rates, the payout redrive and the
+        // The economy admin (roles checked by Economy): reward rules and cycles, pack types, card rates, the payout and outbox redrives and the
         // Development-only gem grant (Economy maps it only in Development; elsewhere it answers 404 through here).
         Forward(api.MapMethods("/admin/reward-rules", ["GET", "PUT"], ForwardAsync));
         Forward(api.MapPost("/admin/reward-cycles/reset", ForwardAsync));
         Forward(api.MapMethods("/admin/pack-types", ["GET", "PUT"], ForwardAsync));
         Forward(api.MapMethods("/admin/card-rates", ["GET", "PUT"], ForwardAsync));
         Forward(api.MapPost("/admin/economy-runs/redrive", ForwardAsync));
+        Forward(api.MapPost("/admin/economy-outbox/redrive", ForwardAsync));   // spec economy-split PR 5
         Forward(api.MapPost("/admin/gems/grant", ForwardAsync));
     }
 

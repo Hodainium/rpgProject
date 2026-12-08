@@ -5,6 +5,7 @@ using Rpg.Contracts.Cards;
 using Rpg.Contracts.Serialization;
 using Rpg.Economy;
 using Rpg.Economy.Cards;
+using Rpg.Hosting.Outbox;
 
 namespace Rpg.EconomyApi;
 
@@ -174,11 +175,11 @@ public sealed class PackRefunds(CardStore store, EconomyMigrations migrations, W
 }
 
 /// <summary>
-/// Recomputes rpg_cards_owned, rpg_packs_owned, rpg_economy_run_locks and the parked run facts from Postgres every
-/// <c>Monitors:Interval</c>.
+/// Recomputes rpg_cards_owned, rpg_packs_owned, rpg_economy_run_locks, the parked run facts and the outbox gauges
+/// (<c>rpg_outbox_*</c>, spec economy-split F27) from Postgres every <c>Monitors:Interval</c>.
 /// </summary>
 public sealed class EconomyMonitor(NpgsqlDataSource dataSource, EconomyMigrations migrations, EconomyMetrics metrics,
-    IOptions<MonitorOptions> options, ILogger<EconomyMonitor> logger) : BackgroundService
+    OutboxStore outbox, IOptions<MonitorOptions> options, TimeProvider clock, ILogger<EconomyMonitor> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -201,6 +202,11 @@ public sealed class EconomyMonitor(NpgsqlDataSource dataSource, EconomyMigration
                 metrics.SetPacksOwned(reader.GetInt64(1));
                 metrics.SetRunLocks(reader.GetInt64(2));
                 metrics.RunFacts.SetParked(reader.GetInt64(3));
+                await reader.CloseAsync();
+                // Spec economy-split F27: the economy facts waiting in the outbox (the relay or Kafka down: balances already right).
+                var stats = (await outbox.StatsAsync(clock.GetUtcNow(), stoppingToken))
+                    .FirstOrDefault(x => x.Destination == OutboxDestination.Kafka);
+                metrics.SetOutbox(stats?.Pending ?? 0, stats?.OldestAge ?? 0, stats?.DeadLettered ?? 0);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

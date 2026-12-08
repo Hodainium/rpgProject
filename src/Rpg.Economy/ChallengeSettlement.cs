@@ -9,7 +9,11 @@ namespace Rpg.Economy;
 public sealed record SettlementContext(Guid PlayerId, Guid RunId, string BattleId, DateTimeOffset CycleAt);
 
 /// <summary>One payment.</summary>
-public sealed record Grant(string CharacterId, string ChallengeId, int Gems, long BalanceAfter, int RuleVersion);
+/// <param name="CycleKey">The reward cycle the mark was claimed in.</param>
+/// <param name="LedgerKey">The ledger row's idempotency key (<c>mark:{battle}:{character}:{challenge}</c>): its fact's id (spec economy-split 3.4).</param>
+/// <param name="AccountVersion">The account's version after this payment (its fact's ordering, spec economy-split PR 5).</param>
+public sealed record Grant(string CharacterId, string ChallengeId, int Gems, long BalanceAfter, int RuleVersion, string CycleKey,
+    string LedgerKey, long AccountVersion);
 
 /// <summary>What one settlement did (spec economy-challenges 2.3). Callers map it to metrics.</summary>
 /// <param name="Claimed">Marks the settlement looked at (a challenge and a character).</param>
@@ -174,21 +178,24 @@ public static class ChallengeSettlement
             }
         }
 
-        long balance;
+        long balance, accountVersion;
         await using (var wallet = new NpgsqlCommand(
             """
             INSERT INTO wallets (player_id, gems, account_version, updated_at) VALUES ($1, $2, 1, $3)
             ON CONFLICT (player_id) DO UPDATE
               SET gems = wallets.gems + EXCLUDED.gems, account_version = wallets.account_version + 1, updated_at = EXCLUDED.updated_at
-            RETURNING gems
+            RETURNING gems, account_version
             """, connection, transaction))
         {
             wallet.Parameters.Add(new NpgsqlParameter { Value = context.PlayerId });
             wallet.Parameters.Add(new NpgsqlParameter { Value = rule.Amount });
             wallet.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
-            balance = Convert.ToInt64(await wallet.ExecuteScalarAsync(ct));
+            await using var reader = await wallet.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+            balance = reader.GetInt64(0);
+            accountVersion = reader.GetInt64(1);
         }
 
-        return new Grant(character, rule.ChallengeId, rule.Amount, balance, rule.Version);
+        return new Grant(character, rule.ChallengeId, rule.Amount, balance, rule.Version, cycleKey, key, accountVersion);
     }
 }

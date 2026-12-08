@@ -1,5 +1,6 @@
 using Npgsql;
 using Rpg.Contracts.Cards;
+using Rpg.Contracts.Facts;
 using static Rpg.Economy.Cards.CardSql;
 
 namespace Rpg.Economy.Cards;
@@ -242,6 +243,8 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema
             session = (long)(await update.ExecuteScalarAsync(ct))!;
         }
 
+        await FactAsync(connection, transaction, EconomyFactIds.PlayerSessionStarted(playerId, session),
+            EconomyFactTypes.PlayerSessionStarted, playerId, new PlayerSessionStarted(session), now, ct);
         var collection = await ReadCollectionAsync(connection, transaction, _schema, playerId, ct);
         await transaction.CommitAsync(ct);
         return new AccountSessionResponse(session, collection);
@@ -379,6 +382,19 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema
         ExecAsync(connection, transaction,
             "INSERT INTO account_requests (player_id, request_key, kind, request_hash, response, created_at) VALUES ($1, $2, $3, $4, $5, $6)",
             ct, playerId, key, kind, hash, Json(Serialize(response)), now.ToUniversalTime());
+
+    /// <summary>
+    /// Spec economy-split E15: the change's fact, in its transaction, when the account lives where an economy outbox is (Economy's
+    /// database); nothing otherwise. Not about a run: <c>RunId</c> is empty.
+    /// </summary>
+    private async Task FactAsync<T>(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid eventId, string type, Guid playerId,
+        T payload, DateTimeOffset now, CancellationToken ct)
+    {
+        if (_schema.FactsOutbox is { } table)
+        {
+            await EconomyFactWriter.WriteAsync(connection, transaction, table, eventId, type, playerId, Guid.Empty, payload, now, ct);
+        }
+    }
 
     private static Task WalletRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId, CancellationToken ct) =>
         ExecAsync(connection, transaction, "INSERT INTO wallets (player_id) VALUES ($1) ON CONFLICT DO NOTHING", ct, playerId);
