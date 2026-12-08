@@ -154,6 +154,59 @@ if (CopyCommand.Requested(args))
         logger.LogError("The copy was refused: {Reason}", ex.Message);
         return 2;
     }
+    catch (CopyMarkerException ex)
+    {
+        logger.LogError("{Reason}", ex.Message);
+        return 3;
+    }
+}
+
+// PR 6 (E12): confirms a copy made before the marker existed, so Runs' migration 0023 may drop its economy tables.
+if (CopyCommand.Requested(args, CopyCommand.MarkArgument))
+{
+    var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Rpg.EconomyApi.Copy");
+    try
+    {
+        var copySource = CopyCommand.SourceFrom(args, app.Configuration, CopyCommand.MarkArgument)!;
+        await CopyCommand.MarkCopiedAsync(copySource, app.Services.GetRequiredService<NpgsqlDataSource>(), TimeProvider.System, logger,
+            CancellationToken.None);
+        return 0;
+    }
+    catch (CopyRefusedException ex)
+    {
+        logger.LogError("The confirmation was refused: {Reason}", ex.Message);
+        return 2;
+    }
+    catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException or ArgumentException)
+    {
+        // Unreachable, a failed login, or no right to create the marker's table in Runs (see CopyCommand.MarkerDdl).
+        logger.LogError("The confirmation failed, nothing was marked: {Reason}", ex.Message);
+        return 3;
+    }
+}
+
+// PR 6 (E12): the operator throws a Runs database's economy data away (no copy), so Runs' migration 0023 may drop it.
+if (CopyCommand.Requested(args, CopyCommand.DiscardArgument))
+{
+    var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Rpg.EconomyApi.Copy");
+    try
+    {
+        var copySource = CopyCommand.SourceFrom(args, app.Configuration, CopyCommand.DiscardArgument)!;
+        var confirm = Array.IndexOf(args, CopyCommand.DiscardConfirmArgument);
+        await CopyCommand.MarkDiscardedAsync(copySource, confirm >= 0 && confirm + 1 < args.Length ? args[confirm + 1] : null,
+            app.Services.GetRequiredService<NpgsqlDataSource>(), TimeProvider.System, logger, CancellationToken.None);
+        return 0;
+    }
+    catch (CopyRefusedException ex)
+    {
+        logger.LogError("The discard was refused: {Reason}", ex.Message);
+        return 2;
+    }
+    catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException or ArgumentException)
+    {
+        logger.LogError("The discard failed, nothing was marked: {Reason}", ex.Message);
+        return 3;
+    }
 }
 
 app.Services.GetRequiredService<EconomyMetrics>().WatchPayoutsPaused(() => !EconomyRunsOptions.Runs(
@@ -173,7 +226,7 @@ app.MapEconomyEndpoints();
 app.MapGemGrant();   // Development only (spec economy-split PR 4b)
 
 app.Run();
-return 0;
+return Environment.ExitCode;   // 1 when a migration refused (Rpg.Hosting MigrationRefusal); a constant here would hide it
 
 /// <summary>Entry point; public so WebApplicationFactory can host it in tests.</summary>
 public partial class Program;

@@ -34,7 +34,7 @@ them on 2026-12-06 (section 8).
 | E9 | Economy down | **Server run starts are refused: 503, `errorCode` 1501, `Retry-After: 5`**, fast once the circuit breaker is open. **Runs already in progress keep playing, uploading and verifying**; their payouts wait and catch up. The game offers its existing **Go offline** (a local run, nothing rewarded). Card, pack and wallet screens answer 503 1501 (E2) | The user's choice. The outage cost is stated plainly: new server runs wait for Economy; play in progress does not. A core-classes-only run was considered (target-architecture 11) and not chosen: a second pool rule and client mode for an outage case. |
 | E10 | Run abandon's session fence | **Runs calls `POST /internal/v1/accounts/{playerId}/fence` (session only) before it abandons.** Economy down → 503 1501. **Known race, documented:** the check and the abandon are two transactions in two services, so a session replaced in that window (milliseconds) lets the stale device's abandon through; nothing is paid or lost | The session belongs to Economy (account-session). Runs never reads Economy's facts, so the dependency stays one-way: Runs calls Economy, Economy reads Runs' facts. Today one lock closes the window; closing it across services would need a lease or 2PC, not worth it for this case. |
 | E11 | Service-to-service auth | **Keycloak client credentials.** Confidential clients `rpg-runs` (role `economy-internal`), `rpg-economy` (role `runs-internal`, E8's check) and `rpg-verifier` (role `runs-internal`, E4) in realm `rpg`; `/internal/**` requires the role; the proxy never forwards `/internal/**` | Tokens checked locally against the JWKS, as for players (4f). No shared secrets in config besides each client's own. |
-| E12 | Moving the data | **Expand, copy, contract.** PR 4 creates the Economy database and a one-time copy command (`Rpg.EconomyApi --copy-from <runs connection>`), run at the cutover with the API and workers stopped; it refuses a non-empty target. PR 6 drops the economy tables from the Runs database (migration `0022`) | The pattern of run-verify decision 14 (the legacy column): every PR deploys on its own, and nothing is dropped before the new home has been running. A stop-the-world cutover is fine for a demo; the spec says so instead of pretending to an online migration. |
+| E12 | Moving the data | **Expand, copy, contract.** PR 4 creates the Economy database and a one-time copy command (`Rpg.EconomyApi --copy-from <runs connection>`), run at the cutover with the API and workers stopped; it refuses a non-empty target. PR 6 drops the economy tables from the Runs database (migration `0023`; 0022 went to PR 5's outbox index), **guarded** (user, 2026-12-07): 0023 runs by itself at the API's start and its drop cannot be undone, so it refuses (SQLSTATE `RPG01`, and the API stops with the hint) while anything it drops that Economy would not seed again has rows (every player table, `players.account_session` other than 0, the challenge resets, rule and rate versions not written by the seeders) and no `economy_copy_marker` row confirms Economy's copy, or an operator's decision to discard (`Rpg.EconomyApi --mark-discarded --yes-discard <the Runs database's name>`). The copy writes the marker after its commit; `Rpg.EconomyApi --mark-copied` writes it for a database copied before the marker existed, once Runs still matches Economy's `economy_cutover` record (every copied table's count with the copy's filters, and the gems, dust and ledger sums; `players` and the run locks left out). The marker's table is **a one-time cutover tool's, created in Runs by the copy command**, not by a Runs migration. Empty tables need no marker | The pattern of run-verify decision 14 (the legacy column): every PR deploys on its own, and nothing is dropped before the new home has been running. A stop-the-world cutover is fine for a demo; the spec says so instead of pretending to an online migration. |
 | E13 | What stays in Runs | **`players` (id and display name), runs, floors, actions, battle sessions, steps, rollbacks, its outbox, the fact backfill.** `players.account_session` moves to Economy's `accounts` | Each table has one owner (target-architecture 4). |
 | E14 | Shared code (Challenges J14) | **`Rpg.Hosting` gains `FactConsumerHost<THandler>`** (4b's loop: batching, `FactFailure.Classify`, pause on down, retry, parking, redrive) **and the outbox** (`OutboxRelay`, `OutboxStore`, the Kafka sink, the writer from `Rpg.Verification/Outbox.cs`), each configured per service (table name, consumer group, topics, parking topic). Analytics, Runs and Economy use them; Challenges will | Two outboxes and four consumers would otherwise be copies of the hardest code in the backend. PR 1 is behaviour-neutral: the Analytics and API suites pass unchanged. |
 | E15 | Economy facts | **Topic `economy.facts`** keyed by account, through Economy's own outbox in the transaction of each change: `GemsCredited`, `PackBought`, `PackOpened`, `PackRefunded`, `CardDusted`, `CardCrafted`, `PlayerSessionStarted`. No consumer in this slice (the Inbox in 4e, Analytics' pack and dust figures later). **`GemsVoided` is not built** (E3: nothing is voided any more) | Target-architecture 5's list, minus the one fact E3 removes. Each fact comes from the service that owns it (target-architecture 2). |
@@ -270,7 +270,7 @@ Every payload is v1, pinned by a golden; JSON Schemas committed with the registr
 - **PR 3 (`0021_final_facts.sql`; 0020 is PR 2's verdict parking):** voids the remaining `pending` ledger rows (`void_reason = 'superseded'`, key
   suffixed `#voided:<id>` as a rollback does); adds `runs.final_fact text NULL` (`verified` │ `rejected`), filled for
   ended runs from the facts already written (a run with `RunVerified` → `verified`, a `Rejected` run → `rejected`).
-- **PR 6 (`0022_drop_economy_tables.sql`):** drops 3.5's copied tables and `players.account_session`.
+- **PR 6 (`0023_drop_economy_tables.sql`; 0022 is PR 5's `outbox_stats` index):** drops 3.5's copied tables, PR 3's `economy_processed_events` / `economy_parked_events`, and `players.account_session`.
 
 ### 3.7 Kafka
 | Topic | Producer → consumers | Key | Partitions | Retention |
@@ -416,7 +416,7 @@ payout delay, lag in the spike, recovery time.
 | 3 | `feat/economy-split-payouts` | E3, E19: `ActionVerified.Facts` / `Outcome`, `RunRejected` and the guarded final fact, the operator reject, the `rpg-economy-runs` consumer hosted in the API process for now, migration 0021, `PendingGems` and pending settlement deleted; the recorded-run fixture and its table diff (moved from PR 2, user 2026-12-06) | F3-F6, F8, F25, F26; same payouts on the fixture |
 | 4 | `feat/economy-split-service` | E1, E2, E7-E13, E17, E18: `Rpg.EconomyApi`, its database and compose profile, the proxy, the run-start and fence calls with the breaker, `run_locks` and the orphan check, the copy command, the consumer moved into Economy, Keycloak `rpg-runs` and `rpg-economy`, the client's dust block | F10-F16, F21-F24; e2e `economy_split`, `economy_down` |
 | 5 | `feat/economy-split-facts` | E15: Economy's outbox and relay, `economy.facts`, schemas | F27; every fact tested |
-| 6 | `feat/economy-split-contract` | E12: migration 0022, the load measurement (first: does `tools/load_baseline.sh` use the compose verifier? then fix its route to the API, see PR 2's record), docs (target architecture: 4h built, the run start's dependency and the dust lock as decided here; game-analytics G22 gains `RunRejected`; roadmap; system map; root `CLAUDE.md` rows for `Rpg.EconomyApi`, the worker and the API) | measurement recorded in this spec |
+| 6 | `feat/economy-split-contract` | E12: migration 0023, the load measurement (first: does `tools/load_baseline.sh` use the compose verifier? then fix its route to the API, see PR 2's record), docs (target architecture: 4h built, the run start's dependency and the dust lock as decided here; game-analytics G22 gains `RunRejected`; roadmap; system map; root `CLAUDE.md` rows for `Rpg.EconomyApi`, the worker and the API) | measurement recorded in this spec |
 
 PRs 1-3 change no service boundary and can each be reverted alone; PR 4 is the one with a cutover (2.6). PR 3's
 migration keeps `pending` in the ledger's status check and its index for that (a reverted PR 3 writes pending rows again);
@@ -1068,3 +1068,77 @@ Decisions (agreed with the user 2026-12-07, after review):
   nothing is counted before a commit.
 
 Open: `economy_outbox` keeps published rows (no retention, as Runs' outbox: 7b).
+
+### PR 6, the contract step and the measurement (built 2026-12-07, `feat/economy-split-contract`)
+What was built:
+- **Migration `0023_drop_economy_tables.sql`** (the number moved: PR 5 took 0022 for the outbox gauges' index): one
+  `DROP TABLE` of section 3.5's copied tables (`account_requests`, `card_ledger`, `card_holdings`, `card_rates`, `pack_ledger`,
+  `pack_inventory`, `pack_openings`, `pack_pity`, `pack_types`, `cards`, `catalog_versions`, `wallet_ledger`, `wallets`,
+  `completion_marks`, `reward_cycle_resets`, `reward_rules`) and of PR 3's consumer tables (`economy_processed_events`,
+  `economy_parked_events`: Economy's since 4b, copied at the cutover), then `players.account_session` (E13). **No CASCADE:** the
+  tables' keys point at each other, at `players` and (`completion_marks.battle_id`) at `battle_sessions`, so anything else depending on them (a view, a key from a Runs table)
+  fails the migration and its transaction drops nothing. Runs' database then holds `players` (id, display name, created),
+  runs, floors, actions, battle sessions, steps, rollbacks, verdict parking, the outbox and the backfill markers. Nothing in Runs
+  read these tables since 4b (checked: no reference outside the migrations).
+- **The copy after the contract:** `CopyCommand` refuses a source with no economy tables (`CopyRefusedException` naming 0023)
+  instead of failing on a missing table; Economy's database is untouched.
+- **Tests:** `MigrationTests.Migration0023_DropsTheEconomyTables_KeepsRunsOwn` (a database at 0022 with a player, a run, a wallet,
+  a ledger row and a card: every economy table and the column gone, the player and the run kept, a second runner a no-op) and
+  `Migration0023_AnUnexpectedDependency_FailsIt_AndNothingIsDropped` (a view over `wallets`: 2BP01, every table still there, 0023
+  not recorded); `Migrations_CreateSchema_ThenAreANoOp` lists Runs' own tables and the players columns. The older migrations'
+  tests (0006, 0007, 0011, 0012, 0014) check their data through a test runner stopped before 0023 (`RunnerBefore`, the same
+  `EmbeddedMigrationRunner`), the schema they were written for. `CopyTests` build the source up to 0022 (the cutover's schema)
+  and gain `Copy_RefusesASourcePastTheContractStep`; the worker's `Pending_Superseded_PaidOnceByFact` applies 0021-0022 by hand
+  and reads the superseded row from Economy's copy; `FinalFactTests.OperatorReject_NeverTouchesTheVerifiedPrefix` no longer
+  writes a wallet into Runs; what it asserted (a reject never takes back the verified prefix's pay) is now the worker suite's `PayoutTests.RunRejected_NeverTakesBackAVerifiedPayout` on Economy's side. **That test only shows that payouts ignore `RunRejected`** (the handler's default arm, `Unused`); it does not drive the operator reject through Runs and the relay (decided with the user: the handler test covers the guarantee, since nothing in Economy reacts to a run's rejection). e2e `economy_split.sql`: Runs' economy tables are gone (was: empty).
+- **The measurement tooling (section 5):** `tools/load_baseline.sh` uses `dev_stack.sh`, whose worker runs on the host, not the
+  compose verifier, so PR 2's open route question does not arise (checked; nothing to fix). The worker no longer records the
+  pickup delay (Runs does since PR 2), so each pass now also scrapes Runs (:5000) and Economy (:5400) at its start and end
+  (`server-metrics-*.txt`, `economy-metrics-*.txt`; neither is restarted between passes, so `load_report.py` takes the
+  difference) and samples their consumer lag gauges every 5 s (`lag.tsv`). The report gains `economySplit`: end-to-end
+  verification (`rpg_verify_end_to_end_seconds`, bucket estimates beside the exact `verdictSeconds` from Postgres), the run
+  start's Economy call (`rpg_economy_call_seconds{call="run_start"}`, with outcomes), the payout delay
+  (`rpg_economy_payout_delay_seconds`), the mean verdict apply time and the lag peak per series (Economy's by group, Runs' by topic: steps, retry, verdicts). A delta needs both scrapes (an empty or missing one gives null, never a lifetime figure); the sampler starts after the C2 second worker is up and is killed at the pass end and on any exit. Before the end scrapes the pass also waits (up to 300 s) until Economy's payout group has no lag, so the last payouts are in this pass; a pair with a missing scrape gives null figures, never zero. Old reports and
+  scrapes without them still read (the pickup falls back to the worker's scrape).
+- **Docs:** target architecture (4h built; the stateless verifiers' claim check; payouts from `run.verified` with no voids; the
+  run start and the dust lock as decided; the topics table with `RunRejected` and without `GemsVoided`; the two open questions
+  answered), game-analytics G22 (`RunRejected` on `run.verified`), roadmap (the 4h row and an as-built note), system map, root
+  `CLAUDE.md` (the API row's migrations; the target architecture's built slices).
+
+- **The guard on 0023 (user, 2026-12-07, E12):** a `DO` block first in 0023 raises `RPG01` (message and a hint naming
+  `--copy-from` and `--mark-copied`) when the economy tables hold rows and `economy_copy_marker` is missing or empty; the
+  runner's one transaction records nothing. `Rpg.Hosting`'s `MigrationRefusal` (`RPG01`) makes `StartupMigration` log it as
+  critical and stop the service (exit code 1) instead of retrying every 5 s; any other failure is still retried
+  (`StartupMigrationTests`). `CopyCommand` writes the marker (`MarkerDdl`: `id = 1`, `copied_at`, `marked_at`,
+  `target_database` (a name, never a connection string), `how` = `copy` | `mark_copied`) in its own transaction after
+  Economy's commit; a failure there is `CopyMarkerException` (exit 3: the copy stands, run `--mark-copied`). **The source
+  connection must be the owner of Runs' tables** (the role the API migrates with) or a member of it (review round 3): only
+  it can lock the tables `IN SHARE MODE` (SELECT is not enough) and only its marker is one the API's 0023 surely reads; any
+  other role is refused before anything is copied or written (`CopyTests.ARoleThatDoesNotOwnRunsTables_*`). The copy and the marker
+  share one clock reading (`economy_cutover.copied_at` = the marker's). `--mark-copied` exits 2 when refused, 3 when it
+  cannot reach or write Runs. Economy's `Program` returns `Environment.ExitCode`, so a refused migration exits 1 there too.
+  `--mark-copied` (`CopyCommand.MarkCopiedAsync`, same source settings as `--copy-from`) refuses with no `economy_cutover`
+  row, on a Runs database already past 0023, and on any difference from the record, listing each one; it writes nothing then.
+  Tests: `MigrationTests.Migration0023_RowsWithoutAConfirmedCopy_AreRefused_NothingDropped` (no table, empty table),
+  `Migration0023_AnyDataEconomyWouldNotReseed_IsRefused` (a parked payout, a session, a reset, an operator's rule),
+  `CopyTests.AfterTheCopy_RunsContractStep_Applies` (the real marker against the real 0023 file), `CopyTests.MarkDiscarded_*`,
+  `AnExistingMarker_IsKept`,
+  `Migration0023_EmptyEconomyTables_NeedNoMarker`, `Migration0023_DropsTheEconomyTables_KeepsRunsOwn` (with a marker);
+  `CopyTests.MarkCopied_*` (unchanged → marked even with new players; no copy in Economy; a ledger row added; a balance
+  changed with the same counts) and the copy's own marker. `MigrationRunner.LockKey` is internal (visible to the API tests),
+  so the tests' stopped runner shares it.
+- **`--mark-discarded` (user, 2026-12-07):** for a Runs database whose Economy was seeded fresh, not copied (a dev or test
+  database: `--copy-from` refuses a seeded target, `--mark-copied` has nothing to confirm). Requires `--yes-discard` with the
+  Runs database's own name; refused when Economy records a copy (that is `--mark-copied`'s). It logs every table's rows and
+  the sums thrown away, then writes the marker with `how = discarded` and no target (a CHECK ties the two). The name is the
+  database the connection really reaches (`current_database()`). Works on a database left behind before Runs' 0021 (only
+  the tables it has are measured). Exit 2 refused, 3 unreachable.
+- **The marker is written under lock (review round 2):** each of the three writes the marker in one Runs transaction that
+  locks the economy tables `IN SHARE MODE` and measures them again; for a copy or `--mark-copied` any difference from
+  Economy's record refuses (after a copy: `CopyMarkerException`, "Runs changed after the snapshot": reset Economy and copy
+  again). A marker already there is kept and logged, never overwritten.
+- **Docs (point 4 of the review with the user):** target architecture no longer calls the 4i numbers pending (they are in
+  `kafka-jobs` 5.4).
+
+**Measurement:** pending (section 5; run with nothing else on the machine, profiles and passes as `kafka-jobs` 5.4, on a
+fresh `DEV_STACK_DB=rpg_load_split`).

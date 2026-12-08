@@ -76,11 +76,13 @@ All publishing and consuming above is on Kafka. Verdicts belong to Runs, not to 
 state directly (the stairs gate 1107, rollback with a new epoch, a win becoming Won), and those decisions must be checked
 synchronously against the run.
 
-**Stateless verifiers (4h).** Runs builds the `StepRequest` (today `StepStore` does it inside the worker) and puts it on
-the job; the worker runs Godot and publishes the verdict; Runs consumes it and applies it in one transaction (step status,
-battle verdicts, the `RunAggregator` decision, its outbox), idempotent by step id. The worker count then adds no database
-connections, and settlement leaves the worker (Economy settles from run facts). Until 4h, the workers keep reading and
-writing Postgres as today and only their transport changes (4i).
+**Stateless verifiers (4h, built 2026-12-06; spec `economy-split` E4-E6).** Runs builds the `StepRequest`, but not onto
+the job: a step's start is the verifier's own end state of the previous step (hash-id-lists H12), known only when the job
+runs. So the job stays a pointer and the worker fetches its input from Runs over HTTP (claim check,
+`GET /internal/v1/runs/{runId}/steps/{epoch}/{stepNo}/input`), runs Godot and publishes the verdict on `verify.verdicts`
+in a Kafka transaction with its input offset; Runs consumes it and applies it in one transaction (step status, battle
+verdicts, the `RunAggregator` decision, its outbox), idempotent by step (the guard). The worker has no database and adds
+no connections, and settlement left it (Economy pays from `run.verified`).
 
 ## 5. Channels and topics
 
@@ -96,8 +98,8 @@ writing Postgres as today and only their transport changes (4i).
 | `verify.steps` (+ retry and dead-letter topics) | Runs | One job per step | `runId:stepNo` | The verifier pool |
 | `verify.verdicts` (4h) | Verifier pool | One verdict per step | `runId` | Runs |
 | `run.actions` | Runs | Every accepted action, with its seq and floor | `playerId` | Analytics |
-| Run facts | Runs | `RunStarted`, `PrefixAdvanced`, `FloorVerified`, `RunRolledBack`, `RunEnded` | `playerId` | Economy (payouts; a local view of active runs for the dust lock), Analytics, Inbox |
-| Economy facts | Economy | `GemsCredited`, `GemsVoided`, `PackBought`, `PackOpened`, `PackRefunded`, `CardDusted`, `CardCrafted`, `PlayerSessionStarted` | `playerId` | Analytics, Inbox |
+| Run facts | Runs | `run.facts`: `RunStarted`, `PrefixAdvanced`, `FloorVerified`, `RunRolledBack`, `RunEnded`; `run.verified`: `ActionVerified`, and one final fact per ended run, `RunVerified` or `RunRejected` (4h E19) | `playerId` | Economy (payouts from `run.verified`; `RunStarted` / `RunEnded` for the dust lock), Analytics, Challenges, Inbox |
+| Economy facts (`economy.facts`, built in 4h) | Economy | `GemsCredited`, `PackBought`, `PackOpened`, `PackRefunded`, `CardDusted`, `CardCrafted`, `PlayerSessionStarted` (no `GemsVoided`: nothing is voided since payouts come from verified facts, 4h E3) | `playerId` | Analytics (4k), Inbox |
 | `challenge.facts` (4j) | Challenges | `ChallengeCompleted` (a tier completed, with its amount) | `playerId` | Economy (applies the grant, capped), Inbox (the prompt), Analytics |
 | Trade facts (later, with a card market) | Economy | `TradeCompleted` | `playerId` | Analytics (price history), Inbox, fraud review |
 
@@ -112,7 +114,8 @@ Rules for every fact topic (fixed in each slice's spec):
 
 ## 6. Verification jobs on Kafka (4i)
 
-**Built 2026-11-29** as spec `kafka-jobs` (the authority for the details below; the baseline numbers are pending).
+**Built 2026-11-29** as spec `kafka-jobs` (the authority for the details below; the baseline numbers, RabbitMQ and Kafka, are in its section 5.4, measured
+2026-11-29/30).
 
 - **Keyed by step, not by run,** so a run's steps spread over the partitions and are verified in parallel, as in 4a: the
   `RunAggregator` already accepts verdicts in any order and advances the verified prefix only over contiguous verified
@@ -135,48 +138,56 @@ it saves (restoring a ~10 KB snapshot) is small; process startup is the real cos
 
 ## 7. Flows
 
-**A verified boss win pays out.**
-1. The verifier verifies the step (a job from `verify.steps`).
-2. Runs commits the verdict and the advanced verified prefix, with an outbox row; its relay publishes `PrefixAdvanced`.
+**A verified boss win pays out** (as built in 4h, spec `economy-split` E3).
+1. The verifier verifies the step (a job from `verify.steps`) and publishes its verdict on `verify.verdicts`.
+2. Runs applies the verdict and the advanced verified prefix, with an outbox row; its relay publishes an `ActionVerified`
+   per action that entered the prefix on `run.verified`, the battle's replay facts on it.
 3. Economy consumes it and, in one transaction, writes the ledger row, the wallet, the completion mark, its processed-event
    row and its own outbox row; its relay publishes `GemsCredited`.
 4. The Inbox consumes `GemsCredited` and writes the notice; Analytics counts both facts.
 
 The split adds the two relay polls (`OutboxOptions.PollInterval`, 250 ms by default) and milliseconds per hop: well
-under a second, on top of a replay that already takes seconds. Today's pending → released → voided ledger states move to
-Economy: a release arrives as `PrefixAdvanced`, a void as `RunRolledBack`, and a rollback must win over a late release for
-the same run.
+under a second, on top of a replay that already takes seconds (to be measured: `economy-split` section 9, PR 6). **Decided in
+4h:** no pending → released → voided states cross the boundary. A rollback only ever voids the tail after the verified
+prefix, so an action in the prefix is final, and Economy pays only from the verified stream: the same money at the same
+moment, with no compensation.
 
-**A rollback.** Runs commits the rollback (epoch + 1, voided tail, `run_rollbacks` row) and publishes `RunRolledBack`;
-Economy voids the run's pending gems and frees their marks, then publishes `GemsVoided`; the Inbox tells the player.
+**A rollback.** Runs commits the rollback (epoch + 1, voided tail, `run_rollbacks` row) and publishes `RunRolledBack`.
+Nothing was paid for the voided tail (it never reached `run.verified`), so Economy has nothing to undo; the Inbox tells
+the player.
 
-**Run start.** Runs calls Economy synchronously: does the account own this party, what is its card pool, is the session
-current. The run starts only on an answer.
+**Run start** (built in 4h, E7, E9). Runs calls Economy synchronously before it inserts the run: does the account own this
+party, what is its card pool, is the session current; in the same Economy transaction the run's card lock is taken. The
+run starts only on an answer (3 s timeout, a circuit breaker); with Economy down a server run start is refused (503
+1501) while runs in progress keep playing and verifying, and the game offers to go offline.
 
 **Login and the login reward.** The game logs in with Keycloak (OAuth2 authorization code with PKCE through the system
 browser and a loopback redirect), then calls `POST /api/v1/account/session` on Economy. Economy owns the account session
 (the 1412 fence protects its card actions), so it pays a seasonal login reward in that same transaction (a reward rule
 and cycle like any other, keyed by player, season and day) and publishes `PlayerSessionStarted` for Analytics and the
-Inbox. A service never sends itself an event through Kafka to do its own work.
+Inbox. A service never sends itself an event through Kafka to do its own work. (4h built the session start and its fact;
+the login reward is a slice of its own, not yet placed.)
 
-**Dusting during a run.** The run lock needs to know whether a run is active. Economy keeps a local view of active runs
-from `RunStarted` / `RunEnded`. That view can be briefly stale; whether that is acceptable for the lock, or the lock needs
-a synchronous call to Runs, is decided in the Economy split's spec.
+**Dusting during a run** (decided in 4h, E8, E18). The lock is taken by the run-start call itself, in Economy's
+transaction, and released by that run's `RunEnded`; Economy's account lock orders a dust and a start, so there is no
+window. A late `RunEnded` only keeps the lock longer (the safe side). A lock whose run Runs never wrote (Runs failed after
+Economy answered) is checked on demand when a dust meets it, by a call to Runs. The client also blocks dusting a card the
+active run uses; the server stays the authority.
 
 ## 8. Order
 
 After 5j3 `overtime-all`:
 1. **Load-test baseline** (the first part of slice 8, scenario 7): the monolith on RabbitMQ measured, so every later step
    is compared against numbers. **Folded into 4i** (user, 2026-11-29: no separate slice); the workload is
-   `tools/load_baseline.sh` (spec `kafka-jobs` 5.3). Its numbers are **pending** (spec `kafka-jobs` 5.4).
+   `tools/load_baseline.sh` (spec `kafka-jobs` 5.3). Its numbers are recorded in spec `kafka-jobs` 5.4 (2026-11-29/30).
 2. **4i `kafka-jobs`: built 2026-11-29** (spec `specs/kafka-jobs.md`): Kafka in (Redpanda), RabbitMQ out; the transport of
    verification jobs swapped and nothing else. The measurement on RabbitMQ and on Kafka (the cost of Kafka's job
-   semantics) is still **pending**.
+   semantics) is recorded in its section 5.4: about 7 % fewer steps per minute at saturation on Kafka.
 3. **4f `player-auth` on Keycloak.**
 4. **4b `game-analytics` as its own service:** the first fact topics and consumers (`run.actions`, run facts), no saga.
-5. **4h `economy-split`**, whole (moved first, user 2026-12-06), with the stateless verifiers and `verify.verdicts`: its
-   own database, payouts from run facts, economy facts, the run-start call, the run view for the dust lock, the shared
-   consumer host and outbox relay; measured again.
+5. **4h `economy-split`: built 2026-12-07** (spec `specs/economy-split.md`, six pull requests), whole (moved first, user
+   2026-12-06), with the stateless verifiers and `verify.verdicts`: its own database, payouts from verified facts, economy
+   facts, the run-start call, the dust lock, the shared consumer host and outbox relay; to be measured again (its section 9, PR 6: pending).
 6. **4j `challenges`** (added 2026-12-06): the Challenges service, paid through Economy's grant consumer.
 7. **4e `player-inbox` as a consumer** of run, economy and challenge facts.
 8. Optional: a card market inside Economy (atomic trades, `TradeCompleted` fan-out).
@@ -213,6 +224,6 @@ Each lands with its slice, automated:
 - The partition count of `verify.steps` and the consumer settings (4i). Decided in spec `kafka-jobs` K2, K3, K7: 64
   partitions, one job per partition at a time, cooperative-sticky with static membership.
 - The analytics store: a separate Postgres database, or a column store such as ClickHouse (4b).
-- Economy down at run start: refuse, or allow a core-classes-only run (4h).
-- The dust lock's run view: from facts, or a synchronous call (4h).
+- Economy down at run start: refuse, or allow a core-classes-only run (4h). Decided in spec `economy-split` E9: refuse.
+- The dust lock's run view: from facts, or a synchronous call (4h). Decided in spec `economy-split` E8: the run-start call takes the lock, `RunEnded` releases it, orphans are checked on demand.
 - Keycloak's Google brokering and email delivery in development (4f).

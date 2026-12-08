@@ -13,14 +13,19 @@
 # Every bot and every build runs through tools/watch.sh. The stack is started with tools/dev_stack.sh (the dev database;
 # the bots are players named l<MMDDhhmmss><profile><pass>-<n>, created before the timer, so the report reads only their runs). The worker is
 # restarted before each pass, so its /metrics histograms hold that pass only.
+# Since spec economy-split PR 6 the server (Runs, :5000) and Economy (:5400) are scraped too, at the start and the end of each
+# pass (they are not restarted, so the report takes the difference): the pickup delay (Runs records it since PR 2), the
+# end-to-end verification, the run start's Economy call and the payout delay; and every 5 s their consumer lag gauges
+# (lag.tsv), for the lag in the spike.
 # Output: build/load/<stamp>-<transport>-<profile>-<pass>.json (git-ignored) and a short summary per pass, from
-# tools/load_report.py. Bots and the worker's scrapes are kept beside it in build/load/<stamp>-.../.
+# tools/load_report.py. Bots and the scrapes are kept beside it in build/load/<stamp>-.../.
 # The bot is excluded from the player build, so this runs from the editor project (client-godot/), like e2e.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 godot=${GODOT:-/h/Godot/Godot_v4.7.2-stable_mono_win64_console.exe}
 api_url="http://127.0.0.1:5000"
 worker_url="http://127.0.0.1:5100"
+economy_url="http://127.0.0.1:5400"
 state="$root/build/dev-stack"
 # DEV_STACK: another copy of dev_stack.sh that serves prebuilt binaries (the RabbitMQ baseline after the switch was measured
 # from build/load/bin-rabbit/dev_stack.sh, spec kafka-jobs 5.4); it never builds.
@@ -74,6 +79,9 @@ pending_of() {  # <prefix>: steps of these players' runs still undecided (Pendin
 	psql "SELECT count(*) FROM run_steps s JOIN runs r USING (run_id) JOIN players p USING (player_id) WHERE p.display_name LIKE '$1-%' AND s.status = 'Pending' AND s.dead_lettered_at IS NULL" 2> /dev/null | tr -d '\r '
 }
 
+sampler_pid=""   # the running pass's lag sampler, killed when the pass ends and on any exit
+trap '[[ -n $sampler_pid ]] && kill "$sampler_pid" 2> /dev/null' EXIT
+
 run_pass() {  # <pass number>
 	# The bots' names are their Keycloak usernames and so the players' display names (spec player-auth 6.4): at most 20
 	# lowercase characters, or TestAccounts hashes them and the report can't find them by prefix. l<MMDDhhmmss><profile><pass>.
@@ -91,6 +99,17 @@ run_pass() {  # <pass number>
 	"$root/tools/watch.sh" --name "load-accounts" --timeout 600 --log "$dir/accounts.log" -- \
 		dotnet run "$root/tools/test_accounts.cs" -- "$api_url" $(for n in $(seq 1 "$runs"); do echo "$prefix-$n"; done) > /dev/null 2>&1 \
 		|| { say "pass $pass: the bot accounts could not be created, see $dir/accounts.log"; return 1; }
+	scrape() {  # <url> <file>: one /metrics scrape, bounded; a failed one (HTTP error, timeout) leaves no file, so no delta
+		curl -sf -m 5 "$1/metrics" > "$2" || { rm -f "$2"; say "pass $pass: no scrape of $1"; }
+	}
+	lag_sampler() {  # every 5 s: <unix s> <series> <value> for the consumer lag gauges of Runs and Economy
+		while :; do
+			local now; now=$(date +%s.%N)
+			{ curl -s -m 3 "$api_url/metrics"; curl -s -m 3 "$economy_url/metrics"; } 2> /dev/null \
+				| grep -E '^rpg_(verify|economy)_consumer_lag\{' | awk -v t="$now" '{ print t "\t" $1 "\t" $2 }' >> "$dir/lag.tsv"
+			sleep 5
+		done
+	}
 	started=$(date +%s)
 	local -a bots=()
 	bot() {  # <n>
@@ -103,6 +122,10 @@ run_pass() {  # <pass number>
 		WORKER_NAME=worker2 WORKER_PORT=5101 WORKER_INSTANCE=dev-worker-2 "$dev_stack" start --no-build > "$dir/worker2.log" 2>&1 \
 			|| { say "the second worker did not start"; return 1; }
 	fi
+	# From here the pass always reaches the sampler's kill below (no early return); the EXIT trap covers an interrupt.
+	scrape "$api_url" "$dir/server-metrics-start.txt"
+	scrape "$economy_url" "$dir/economy-metrics-start.txt"
+	lag_sampler & sampler_pid=$!
 	crasher() {  # profile C: the kill at minute 2, then an immediate start (as the restart policy would); C2: no restart
 		sleep 120
 		curl -s -m 5 "$worker_url/metrics" > "$dir/worker-metrics-before-crash.txt"
@@ -122,7 +145,7 @@ run_pass() {  # <pass number>
 			bot "$n" & bots+=($!)
 			sleep "$(awk -v r="$runs" 'BEGIN { printf "%.2f", 10 / r }')"
 		else
-			while (( $(jobs -rp | grep -vc "^${crash_pid:-x}$") >= parallel )); do sleep 1; done
+			while (( $(jobs -rp | grep -vcE "^(${crash_pid:-x}|$sampler_pid)$") >= parallel )); do sleep 1; done   # bots only
 			bot "$n" & bots+=($!)
 		fi
 	done
@@ -135,7 +158,32 @@ run_pass() {  # <pass number>
 		[[ $left == 0 ]] && break
 		sleep 2
 	done
+	# Economy pays after Runs' relay publishes the ActionVerified: wait (bounded) until Runs' outbox is drained and Economy's
+	# payout group has read everything, so the end scrape holds the pass's last payouts too. Both are gauges recomputed every
+	# Monitors:Interval (15 s), so a zero counts only once it is read again at least 16 s later (never a stale first zero).
+	# No Economy on this stack (a pre-4b build, the RabbitMQ baseline): no payouts to wait for.
+	local paid_until=$((SECONDS + 300)) idle_since=-1 drained
+	[[ -f $dir/economy-metrics-start.txt ]] || paid_until=$SECONDS
+	while (( SECONDS < paid_until )); do
+		# A failed scrape or a gauge not published yet prints "?", never a zero.
+		drained=$( { curl -sf -m 3 "$api_url/metrics" \
+				| awk '/^rpg_outbox_pending\{/ && /destination="kafka"/ { s += $2; n++ } END { print "outbox " (n ? s + 0 : "?") }'
+			curl -sf -m 3 "$economy_url/metrics" \
+				| awk '/^rpg_economy_consumer_lag\{/ && /group="rpg-economy-runs"/ { s += $2; n++ } END { print "lag " (n ? s + 0 : "?") }'
+			} 2> /dev/null | tr '\n' ' ')
+		if [[ $drained == "outbox 0 lag 0 " ]]; then
+			(( idle_since < 0 )) && idle_since=$SECONDS
+			(( SECONDS - idle_since >= 16 )) && break
+		else
+			idle_since=-1
+		fi
+		sleep 2
+	done
+	[[ -f $dir/economy-metrics-start.txt ]] && (( SECONDS >= paid_until )) && say "pass $pass: Runs' outbox or Economy's payouts not drained after 300 s; the payout delay misses the tail"
+	kill "$sampler_pid" 2> /dev/null; wait "$sampler_pid" 2> /dev/null; sampler_pid=""
 	curl -s -m 5 "$worker_url/metrics" > "$dir/worker-metrics-end.txt"
+	scrape "$api_url" "$dir/server-metrics-end.txt"
+	scrape "$economy_url" "$dir/economy-metrics-end.txt"
 	[[ $profile == C2 ]] && curl -s -m 5 "http://127.0.0.1:5101/metrics" > "$dir/worker2-metrics-end.txt"
 	local failed; failed=$(grep -Lx 0 "$dir"/bots/*.exit 2> /dev/null | wc -l)
 	(( failed )) && say "pass $pass: $failed bot(s) did not exit 0, see $dir/bots/"
@@ -147,7 +195,9 @@ run_pass() {  # <pass number>
 		&& crash=$(cat "$dir/crash-at")
 	python -I "$root/tools/load_report.py" --prefix "$prefix" --transport "$transport" --profile "$profile" \
 		--out "$root/build/load/$stamp-$transport-$profile-$pass.json" "${metrics[@]}" ${crash:+--crash "$crash"} \
-		--started "$started" --bots "$dir/bots" --machine "$machine"
+		--started "$started" --bots "$dir/bots" --machine "$machine" \
+		--server-metrics "$dir/server-metrics-start.txt" "$dir/server-metrics-end.txt" \
+		--economy-metrics "$dir/economy-metrics-start.txt" "$dir/economy-metrics-end.txt" --lag "$dir/lag.tsv"
 }
 
 code=0

@@ -103,8 +103,8 @@ public class FinalFactTests(StackFixture stack)
 
     /// <summary>
     /// I3 / F8 (PR 3 review, user 2026-12-07): the operator reject cuts after the verified prefix and never below it. The
-    /// prefix's actions and its verified battle stay, the wallet is untouched, the verified seq does not move; only the tail
-    /// is archived.
+    /// prefix's actions and its verified battle stay, the verified seq does not move; only the tail is archived. (The wallet is
+    /// Economy's since PR 4: a reject never reaches it, and Runs has none since migration 0023.)
     /// </summary>
     [Fact]
     public async Task OperatorReject_NeverTouchesTheVerifiedPrefix()
@@ -117,8 +117,6 @@ public class FinalFactTests(StackFixture stack)
             $"""
              UPDATE runs SET verified_seq = 2 WHERE run_id = '{run.RunId}';
              UPDATE battle_sessions SET status = 'Verified', verdict = '{"{}"}' WHERE run_id = '{run.RunId}' AND run_seq = 2;
-             INSERT INTO wallets (player_id, gems, account_version, updated_at)
-               SELECT player_id, 10, 1, now() FROM runs WHERE run_id = '{run.RunId}';
              """);
 
         using (var rejected = await RejectAsync(factory, run.RunId))
@@ -133,8 +131,6 @@ public class FinalFactTests(StackFixture stack)
             $"SELECT count(*) FROM runs WHERE run_id = '{run.RunId}' AND verified_seq = 2 AND status = 'Rejected'"));
         Assert.Equal(1L, await ScalarAsync(factory,
             $"SELECT count(*) FROM run_rollbacks WHERE run_id = '{run.RunId}' AND rollback_to_seq = 2 AND voided_actions = 2 AND voided_battles = 0"));
-        Assert.Equal(1L, await ScalarAsync(factory,
-            $"SELECT count(*) FROM wallets w JOIN runs r ON r.player_id = w.player_id WHERE r.run_id = '{run.RunId}' AND w.gems = 10"));
     }
 
     private static Task<HttpResponseMessage> RejectAsync(ApiFactory factory, string runId, string who = "operator") =>

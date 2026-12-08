@@ -11,6 +11,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Spec economy-split PR 6: the migration tests' stopped runner shares MigrationRunner.LockKey. -->
+    <InternalsVisibleTo Include="Rpg.GameServerApi.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Spec server-authority 3.4: applied in name order by Migrations/MigrationRunner.cs. -->
     <EmbeddedResource Include="Migrations\*.sql" LogicalName="Rpg.GameServerApi.Migrations.%(Filename)%(Extension)" />
   </ItemGroup>

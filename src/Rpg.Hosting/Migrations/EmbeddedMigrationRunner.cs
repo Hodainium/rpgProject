@@ -95,11 +95,24 @@ public abstract class EmbeddedMigrationRunner(NpgsqlDataSource dataSource, IRead
 }
 
 /// <summary>
+/// A migration's deliberate refusal: <c>RAISE EXCEPTION ... USING ERRCODE = 'RPG01'</c> (a guard that must not be retried, such
+/// as Runs' 0023 dropping data whose copy was never confirmed). A database that is down is never a refusal: it is retried.
+/// </summary>
+public static class MigrationRefusal
+{
+    public const string SqlState = "RPG01";
+
+    public static bool Is(PostgresException ex) => ex.SqlState == SqlState;
+}
+
+/// <summary>
 /// Migrates at startup without blocking it (the server must start while Postgres is down): retries in the
 /// background until it succeeds. Requests also call <see cref="EmbeddedMigrationRunner.EnsureMigratedAsync"/> first, so the
-/// first request after Postgres comes back migrates if this loop hasn't yet.
+/// first request after Postgres comes back migrates if this loop hasn't yet. A <see cref="MigrationRefusal"/> is not retried:
+/// the service logs it and stops (exit code 1).
 /// </summary>
-public sealed class StartupMigration<TRunner>(TRunner runner, ILogger<StartupMigration<TRunner>> logger) : BackgroundService
+public sealed class StartupMigration<TRunner>(TRunner runner, ILogger<StartupMigration<TRunner>> logger,
+    IHostApplicationLifetime lifetime) : BackgroundService
     where TRunner : EmbeddedMigrationRunner
 {
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(5);
@@ -111,6 +124,15 @@ public sealed class StartupMigration<TRunner>(TRunner runner, ILogger<StartupMig
             try
             {
                 await runner.EnsureMigratedAsync(stoppingToken);
+                return;
+            }
+            catch (PostgresException ex) when (MigrationRefusal.Is(ex))
+            {
+                // A migration refused on purpose (spec economy-split PR 6, 0023's guard): retrying cannot help and serving
+                // without the schema would fail every request, so the service stops and says what to do.
+                logger.LogCritical("A migration refused to run: {Message} {Hint} The service stops.", ex.MessageText, ex.Hint);
+                Environment.ExitCode = 1;
+                lifetime.StopApplication();
                 return;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
