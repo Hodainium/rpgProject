@@ -118,6 +118,33 @@ public class PayoutTests(Stack stack)
         Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=already_marked"));
     }
 
+    /// <summary>
+    /// I3 / F8 (moved here from the API's operator-reject test in PR 6, when Runs lost its wallet): a run's <c>RunRejected</c>
+    /// never takes back what its verified prefix paid. The rejection cuts after the prefix, so the paid boss stays paid.
+    /// </summary>
+    [Fact]
+    public async Task RunRejected_NeverTakesBackAVerifiedPayout()
+    {
+        await using var worker = await WorkerHarness.CreateAsync(stack);
+        var run = await RunWithAPaidBossAsync(worker);
+        Assert.Equal(10, await WalletAsync(worker, run.PlayerId));
+        var battle = (await VerifiedMessagesAsync(worker)).Single(m =>
+            JsonNode.Parse(m.Value)!["payload"]!["action"]!["type"]!.GetValue<string>() == RunActionTypes.Battle);
+        var envelope = JsonNode.Parse(battle.Value)!.AsObject();   // the run's own envelope, retyped as its final fact
+        envelope["eventId"] = Guid.NewGuid().ToString("D");
+        envelope["type"] = FactTypes.RunRejected;
+        envelope["payload"] = JsonSerializer.SerializeToNode(
+            new RunRejected("Operator", 2, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow), Rpg.Contracts.Serialization.RpgJson.Options);
+        var rejected = PayoutMessages(System.Text.Encoding.UTF8.GetString(battle.Key!), envelope.ToJsonString(), 10).Single();
+
+        var results = await worker.Payouts.HandleBatchAsync([rejected], Ct);
+
+        Assert.Equal([FactResults.Unused], results);   // read and left alone: not parked, not refused
+        Assert.Equal(10, await WalletAsync(worker, run.PlayerId));
+        Assert.Equal(["released"], await worker.Economy.StringsAsync("SELECT status FROM wallet_ledger"));
+        Assert.Equal(1L, await worker.Economy.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
+    }
+
     /// <summary>F4 (acceptance scenario 2): the consumer dies after its Postgres commit, before its offset commit: read again, skipped.</summary>
     [Fact]
     public async Task PayoutConsumer_KilledAfterCommit()
@@ -351,7 +378,14 @@ public class PayoutTests(Stack stack)
                 "INSERT INTO wallet_ledger (player_id, currency, delta, reason, ref_battle_id, idempotency_key, challenge_id, rule_version, " +
                 $"cycle_key, status, character_id) VALUES ('{player}', 'gems', 10, 'completion_mark', '{battleId}', '{key}', 'boss/boss.lich', 1, " +
                 "'once', 'pending', 'warrior')");
-            await new MigrationRunner(data, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
+            // Then the schema the cutover copied from: up to 0022 (0023, PR 6, drops these tables once Economy has its copy).
+            foreach (var (name, sql) in MigrationRunner.Scripts.Where(s => string.CompareOrdinal(s.Name, "0021") >= 0 && string.CompareOrdinal(s.Name, "0023") < 0))
+            {
+                await using var script = await connection.BeginTransactionAsync(Ct);
+                await ExecuteAsync(connection, sql);
+                await ExecuteAsync(connection, $"INSERT INTO schema_migrations (name, applied_at) VALUES ('{name}', now())");
+                await script.CommitAsync(Ct);
+            }
         }
 
         // The cutover (spec economy-split E12): Economy's database filled once from the Runs database, by the production copy.
@@ -364,8 +398,8 @@ public class PayoutTests(Stack stack)
         }
 
         await using var worker = await WorkerHarness.CreateAsync(stack, postgres: database, economy: economy);
-        Assert.Equal([$"voided|superseded|{key}#voided:"], (await worker.StringsAsync(
-                "SELECT status || '|' || void_reason || '|' || idempotency_key FROM wallet_ledger"))   // Runs' migration 0021
+        Assert.Equal([$"voided|superseded|{key}#voided:"], (await worker.Economy.StringsAsync(
+                "SELECT status || '|' || void_reason || '|' || idempotency_key FROM wallet_ledger"))   // Runs' 0021, copied over
             .Select(k => k[..(k.IndexOf("#voided:", StringComparison.Ordinal) + "#voided:".Length)]));
         var fact = new ActionVerified(0, 2, 0, new RunAction(RunActionTypes.Battle, 0, Cell: 2,
                 Battle: new BattleSubmission(battleId, null!, null!)), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow,

@@ -21,12 +21,13 @@ public class MigrationTests(StackFixture stack)
         await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
 
         Assert.Equal(MigrationRunner.Scripts.Select(s => s.Name), await AppliedAsync(dataSource));
-        Assert.Equal(["account_requests", "battle_sessions", "battle_sessions_voided", "card_holdings", "card_ledger", "card_rates",
-                "cards", "catalog_versions", "completion_marks", "economy_parked_events", "economy_processed_events", "fact_backfill", "fact_cutover", "final_fact_backfill", "outbox", "pack_inventory", "pack_ledger", "pack_openings", "pack_pity",
-                "pack_types", "parked_verdicts", "players",
-                "reward_cycle_resets", "reward_rules", "run_actions", "run_actions_voided", "run_floors", "run_rollbacks", "run_steps", "runs",
-                "schema_migrations", "wallet_ledger", "wallets"],
+        // Spec economy-split E13: Runs' own tables only; the economy tables live in Economy's database since 0023.
+        Assert.Equal(["battle_sessions", "battle_sessions_voided", "fact_backfill", "fact_cutover", "final_fact_backfill", "outbox",
+                "parked_verdicts", "players", "run_actions", "run_actions_voided", "run_floors", "run_rollbacks", "run_steps", "runs",
+                "schema_migrations"],
             await TablesAsync(dataSource));
+        Assert.Equal(["created_at", "display_name", "player_id"], await ListAsync(dataSource,
+            "SELECT column_name::text FROM information_schema.columns WHERE table_name = 'players' ORDER BY 1"));
     }
 
     [Fact]
@@ -64,8 +65,8 @@ public class MigrationTests(StackFixture stack)
             await ExecuteAsync(connection, "RESET session_replication_role");  // the connection goes back to the pool
         }
 
-        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
-        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
+        await new RunnerBefore(dataSource, Contract).EnsureMigratedAsync(Ct);   // its tables are dropped by the contract step
+        await new RunnerBefore(dataSource, Contract).EnsureMigratedAsync(Ct);
 
         Assert.Equal(["boss/demo.enemy.golem:1:0:once", "boss/demo.enemy.lich:1:25:once", "boss/demo.enemy.lich:2:30:once"],
             await ListAsync(dataSource,
@@ -80,7 +81,7 @@ public class MigrationTests(StackFixture stack)
             await ListAsync(dataSource,
                 "SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey) " +
                 "WHERE i.indrelid = 'completion_marks'::regclass AND i.indisprimary ORDER BY 1"));
-        Assert.Equal(MigrationRunner.Scripts.Count, (await AppliedAsync(dataSource)).Count);
+        Assert.Equal(ScriptsBefore(Contract).Count, (await AppliedAsync(dataSource)).Count);
     }
 
     [Fact]
@@ -109,8 +110,8 @@ public class MigrationTests(StackFixture stack)
             await ExecuteAsync(connection, $"INSERT INTO wallets (player_id, gems, version) VALUES ('{player}', 10, 1)");
         }
 
-        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
-        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);   // a no-op
+        await new RunnerBefore(dataSource, Contract).EnsureMigratedAsync(Ct);   // the ledger is dropped by the contract step
+        await new RunnerBefore(dataSource, Contract).EnsureMigratedAsync(Ct);   // a no-op
 
         Assert.Empty(await ListAsync(dataSource, "SELECT run_id::text FROM runs"));   // 0007 marked it legacy, 0018 deleted it
         Assert.Equal(["released:true"], await ListAsync(dataSource,
@@ -229,7 +230,7 @@ public class MigrationTests(StackFixture stack)
                 $"VALUES ('{player}', '{Guid.NewGuid()}', 'pack', 'h', '{{}}')");
         }
 
-        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
+        await new RunnerBefore(dataSource, Contract).EnsureMigratedAsync(Ct);   // the card tables are dropped by the contract step
 
         await using (var connection = await dataSource.OpenConnectionAsync(Ct))
         {
@@ -266,7 +267,7 @@ public class MigrationTests(StackFixture stack)
             await ExecuteAsync(connection, $"INSERT INTO wallets (player_id, gems, dust, version) VALUES ('{player}', 70, 5, 9)");
         }
 
-        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
+        await new RunnerBefore(dataSource, Contract).EnsureMigratedAsync(Ct);   // the column and the wallet leave with the contract step
 
         Assert.Equal(["0"], await ListAsync(dataSource, $"SELECT account_session::text FROM players WHERE player_id = '{player}'"));
         // The column is renamed, not replaced: the balance and the account version survive.
@@ -367,8 +368,8 @@ public class MigrationTests(StackFixture stack)
         }
 
         var log = new ListLogger<MigrationRunner>();
-        await new MigrationRunner(dataSource, log).EnsureMigratedAsync(Ct);
-        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);   // nothing left to do
+        await new RunnerBefore(dataSource, Contract, log).EnsureMigratedAsync(Ct);   // the ledger is dropped by the contract step
+        await new RunnerBefore(dataSource, Contract).EnsureMigratedAsync(Ct);   // nothing left to do
 
         // What did not reach a table is said once in the log: the malformed and the lost-run rollback, the rollback whose alert
         // has no seq, the void with no ledger row.
@@ -443,6 +444,200 @@ public class MigrationTests(StackFixture stack)
             Assert.Equal(PostgresErrorCodes.CheckViolation, revived.SqlState);
         }
     }
+
+    /// <summary>
+    /// Spec economy-split PR 6 (E12, E13, 3.6): 0023 applies on a database at 0022 holding economy rows whose copy is confirmed
+    /// (the copy's marker). Every economy table and <c>players.account_session</c> are gone; the player, the run and its
+    /// rows stay. A second runner changes nothing.
+    /// </summary>
+    [Fact]
+    public async Task Migration0023_DropsTheEconomyTables_KeepsRunsOwn()
+    {
+        await using var dataSource = NpgsqlDataSource.Create(await stack.NewDatabaseAsync());
+        var (player, run) = await AtTheCutoverAsync(dataSource);
+        await MarkCopiedAsync(dataSource);
+
+        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
+        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);   // nothing left to do
+
+        Assert.Equal(MigrationRunner.Scripts.Select(s => s.Name), await AppliedAsync(dataSource));
+        Assert.Empty((await TablesAsync(dataSource)).Intersect(EconomyTables));
+        Assert.Equal([$"{player}|p"], await ListAsync(dataSource, "SELECT player_id || '|' || display_name FROM players"));
+        Assert.Equal([$"{run}|Active|1"], await ListAsync(dataSource,
+            "SELECT r.run_id || '|' || r.status || '|' || count(a.seq) FROM runs r JOIN run_actions a USING (run_id) GROUP BY r.run_id, r.status"));
+        Assert.Empty(await ListAsync(dataSource,
+            "SELECT column_name::text FROM information_schema.columns WHERE table_name = 'players' AND column_name = 'account_session'"));
+        Assert.Equal(["copy"], await ListAsync(dataSource, "SELECT how FROM economy_copy_marker"));   // kept: why the drop was allowed
+    }
+
+    /// <summary>
+    /// The guard (PR 6, user 2026-12-07): economy rows with no confirmed copy (no marker table, or an empty one) refuse with
+    /// <see cref="Rpg.Hosting.Migrations.MigrationRefusal"/> (the API stops with the hint), and nothing is dropped or recorded.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Migration0023_RowsWithoutAConfirmedCopy_AreRefused_NothingDropped(bool emptyMarkerTable)
+    {
+        await using var dataSource = NpgsqlDataSource.Create(await stack.NewDatabaseAsync());
+        await AtTheCutoverAsync(dataSource);
+        if (emptyMarkerTable)
+        {
+            await MarkCopiedAsync(dataSource, row: false);
+        }
+
+        var refused = await Assert.ThrowsAsync<PostgresException>(() =>
+            new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct));
+
+        Assert.True(Rpg.Hosting.Migrations.MigrationRefusal.Is(refused));
+        Assert.Contains("--copy-from", refused.Hint);
+        Assert.Contains("--mark-copied", refused.Hint);
+        Assert.Contains("--mark-discarded", refused.Hint);
+        Assert.Equal(EconomyTables.Order(StringComparer.Ordinal), (await TablesAsync(dataSource)).Intersect(EconomyTables));
+        Assert.Equal(["1"], await ListAsync(dataSource, "SELECT count(*)::text FROM wallets"));
+        Assert.Equal(ScriptsBefore(Contract).Select(s => s.Name), await AppliedAsync(dataSource));
+    }
+
+    /// <summary>
+    /// Everything 0023 drops that Economy would not seed again counts, not only the wallet. Each case below is the database's
+    /// only such row: a parked payout (an unpaid reward), an account session, an operator's challenge reset, an operator's rule
+    /// version. 0023 refuses on each and drops nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("parked")]
+    [InlineData("session")]
+    [InlineData("reset")]
+    [InlineData("rule")]
+    public async Task Migration0023_AnyDataEconomyWouldNotReseed_IsRefused(string only)
+    {
+        await using var dataSource = NpgsqlDataSource.Create(await stack.NewDatabaseAsync());
+        await new RunnerBefore(dataSource, Contract).EnsureMigratedAsync(Ct);
+        await using (var connection = await dataSource.OpenConnectionAsync(Ct))
+        {
+            await ExecuteAsync(connection, only switch
+            {
+                "parked" => $"INSERT INTO economy_parked_events (event_id, topic, partition, \"offset\", value, headers, reason, attempts) " +
+                            $"VALUES ('{Guid.NewGuid()}', 'run.verified', 0, 1, decode('00', 'hex'), '[]', 'poison', 1)",
+                "session" => $"INSERT INTO players (player_id, display_name, account_session, created_at) VALUES ('{Guid.NewGuid()}', 'p', 2, now())",
+                "reset" => "INSERT INTO reward_cycle_resets (challenge_id, generation, reset_at, reset_by) VALUES ('boss/boss.lich', 1, now(), 'ops')",
+                _ => "INSERT INTO reward_rules (challenge_id, currency, amount, version, effective_from, created_by) " +
+                     "VALUES ('boss/boss.lich', 'gems', 10, 1, now(), 'ops')",
+            });
+        }
+
+        var refused = await Assert.ThrowsAsync<PostgresException>(() =>
+            new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct));
+
+        Assert.True(Rpg.Hosting.Migrations.MigrationRefusal.Is(refused));
+        Assert.Equal(EconomyTables.Order(StringComparer.Ordinal), (await TablesAsync(dataSource)).Intersect(EconomyTables));
+    }
+
+    /// <summary>A database whose economy tables are empty (a new one, or one never played) needs no marker.</summary>
+    [Fact]
+    public async Task Migration0023_EmptyEconomyTables_NeedNoMarker()
+    {
+        await using var dataSource = NpgsqlDataSource.Create(await stack.NewDatabaseAsync());
+        await new RunnerBefore(dataSource, Contract).EnsureMigratedAsync(Ct);
+        await using (var connection = await dataSource.OpenConnectionAsync(Ct))
+        {
+            await ExecuteAsync(connection,   // the catalog and seeded rules are no one's data: Economy seeds them itself
+                $"INSERT INTO players (player_id, display_name, created_at) VALUES ('{Guid.NewGuid()}', 'p', now());" +
+                "INSERT INTO cards (card_id, kind, rarity, set_id, catalog_version) VALUES ('c1', 'character', 'common', 'core', 1);" +
+                "INSERT INTO reward_rules (challenge_id, currency, amount, version, effective_from, created_by) " +
+                "VALUES ('boss/boss.lich', 'gems', 10, 1, now(), 'seed');");
+        }
+
+        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
+
+        Assert.Empty((await TablesAsync(dataSource)).Intersect(EconomyTables));
+        Assert.Equal(["0"], await ListAsync(dataSource, "SELECT count(*)::text FROM pg_class WHERE relname = 'economy_copy_marker'"));
+    }
+
+    /// <summary>The marker as <c>Rpg.EconomyApi</c>'s copy writes it (its table, then one row); the guard reads only that a row exists.</summary>
+    private static async Task MarkCopiedAsync(NpgsqlDataSource dataSource, bool row = true)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(Ct);
+        await ExecuteAsync(connection,
+            """
+            CREATE TABLE economy_copy_marker (id int PRIMARY KEY CHECK (id = 1), copied_at timestamptz NOT NULL,
+              marked_at timestamptz NOT NULL, target_database text NOT NULL, how text NOT NULL)
+            """);
+        if (row)
+        {
+            await ExecuteAsync(connection,
+                "INSERT INTO economy_copy_marker VALUES (1, now(), now(), 'rpg_economy', 'copy')");
+        }
+    }
+
+    /// <summary>A database at 0022 holding a player, a run and economy rows: a wallet, a ledger row, a card and its holding.</summary>
+    private async Task<(Guid Player, Guid Run)> AtTheCutoverAsync(NpgsqlDataSource dataSource)
+    {
+        var player = Guid.NewGuid();
+        var run = Guid.NewGuid();
+        await new RunnerBefore(dataSource, Contract).EnsureMigratedAsync(Ct);
+        await using (var connection = await dataSource.OpenConnectionAsync(Ct))
+        {
+            await ExecuteAsync(connection,
+                $$"""
+                  INSERT INTO players (player_id, display_name, account_session, created_at) VALUES ('{{player}}', 'p', 3, now());
+                  INSERT INTO runs (run_id, player_id, ruleset_version, run_structure_id, character_ids, status, started_at)
+                  VALUES ('{{run}}', '{{player}}', 'r', 'descent', '{warrior}', 'Active', now());
+                  INSERT INTO run_actions (run_id, seq, floor, type, action, state_hash, played_at, received_at)
+                  VALUES ('{{run}}', 1, 0, 'start_run', '{}', 'h', now(), now());
+                  INSERT INTO wallets (player_id, gems, dust, account_version) VALUES ('{{player}}', 70, 5, 9);
+                  INSERT INTO wallet_ledger (player_id, currency, delta, reason, idempotency_key, status)
+                  VALUES ('{{player}}', 'gems', 70, 'completion_mark', 'k1', 'released');
+                  INSERT INTO cards (card_id, kind, rarity, set_id, catalog_version) VALUES ('c1', 'character', 'common', 'core', 1);
+                  INSERT INTO card_holdings (player_id, card_id, acquired_at, source) VALUES ('{{player}}', 'c1', now(), 'pack');
+                  """);
+        }
+
+        return (player, run);
+    }
+
+    /// <summary>
+    /// 0023 drops with no CASCADE: something nobody expected that depends on an economy table (here a view) fails the
+    /// migration, and its transaction leaves every table in place.
+    /// </summary>
+    [Fact]
+    public async Task Migration0023_AnUnexpectedDependency_FailsIt_AndNothingIsDropped()
+    {
+        await using var dataSource = NpgsqlDataSource.Create(await stack.NewDatabaseAsync());
+        await new RunnerBefore(dataSource, Contract).EnsureMigratedAsync(Ct);
+        await using (var connection = await dataSource.OpenConnectionAsync(Ct))
+        {
+            await ExecuteAsync(connection, "CREATE VIEW gems_by_player AS SELECT player_id, gems FROM wallets");
+        }
+
+        var refused = await Assert.ThrowsAsync<PostgresException>(() =>
+            new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct));
+
+        Assert.Equal(PostgresErrorCodes.DependentObjectsStillExist, refused.SqlState);
+        Assert.Equal(EconomyTables.Order(StringComparer.Ordinal), (await TablesAsync(dataSource)).Intersect(EconomyTables));
+        Assert.Equal(ScriptsBefore(Contract).Select(s => s.Name), await AppliedAsync(dataSource));
+    }
+
+    /// <summary>The contract step (spec economy-split E12): the first script that runs without the economy tables.</summary>
+    private const string Contract = "0023";
+
+    /// <summary>The tables 0023 drops: Economy's since the PR 4 cutover (section 3.5), with PR 3's consumer tables.</summary>
+    private static readonly string[] EconomyTables =
+    [
+        "account_requests", "card_holdings", "card_ledger", "card_rates", "cards", "catalog_versions", "completion_marks",
+        "economy_parked_events", "economy_processed_events", "pack_inventory", "pack_ledger", "pack_openings", "pack_pity",
+        "pack_types", "reward_cycle_resets", "reward_rules", "wallet_ledger", "wallets",
+    ];
+
+    private static List<(string Name, string Sql)> ScriptsBefore(string name) =>
+        MigrationRunner.Scripts.Where(s => string.CompareOrdinal(s.Name, name) < 0).ToList();
+
+    /// <summary>
+    /// The Runs runner stopped before a script: the tests of older migrations check their data on the schema those were
+    /// written for, through the same runner (one transaction, the record in schema_migrations), before 0023 drops it.
+    /// </summary>
+    private sealed class RunnerBefore(NpgsqlDataSource dataSource, string before, ILogger? logger = null)
+        : Rpg.Hosting.Migrations.EmbeddedMigrationRunner(dataSource, ScriptsBefore(before), MigrationRunner.LockKey,
+            logger ?? NullLogger.Instance);
 
     private static async Task ExecuteAsync(NpgsqlConnection connection, string sql)
     {

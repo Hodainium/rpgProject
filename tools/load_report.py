@@ -8,6 +8,12 @@ Postgres is read through `docker compose exec postgres psql` (the dev database, 
 players whose display name starts with --prefix (the tool names its bots so). Each --metrics file is one scrape of the
 worker's /metrics from a fresh worker process; their histograms are summed (profile C has one scrape from before the
 kill and one at the end). Prints a short text summary and writes the JSON. Nothing here is asserted: it is a measurement.
+
+Since spec economy-split PR 6: --server-metrics <start> <end> and --economy-metrics <start> <end> are scrapes of Runs (:5000)
+and Economy (:5400) at the pass's start and end. Neither is restarted between passes, so a histogram is the end minus the
+start. The pickup delay comes from Runs when given (Runs records it since economy-split PR 2, the worker no longer does),
+plus the end-to-end verification, the run start's call to Economy and the payout delay. --lag is load_baseline's lag.tsv
+(<unix s> <series> <value>, every 5 s): the peak per consumer group.
 """
 import argparse
 import json
@@ -75,6 +81,59 @@ def histogram(files, name, label_filter=None):
     return dict(sorted(buckets.items()))
 
 
+def histogram_delta(pair, name, label_filter=None):
+    """One histogram over a pass from a (start, end) pair of scrapes of a process that kept running: end minus start."""
+    if not scraped(pair):
+        return {}
+    start, end = pair
+    before = histogram([start], name, label_filter)
+    return {le: count - before.get(le, 0) for le, count in histogram([end], name, label_filter).items()}
+
+
+def scraped(pair):
+    """Both scrapes of a pair exist and are not empty (a failed curl leaves an empty file): without either, no delta."""
+    return all(path and os.path.isfile(path) and os.path.getsize(path) > 0 for path in pair)
+
+
+def mean_delta(pair, name):
+    """The exact mean of one histogram over a pass (end minus start of its _sum and _count, all label sets together)."""
+    if not scraped(pair):
+        return None
+    start, end = pair
+    totals = {}
+    for sign, path in ((-1, start), (1, end)):
+        pattern = re.compile(r"^" + re.escape(name) + r"_(?P<part>sum|count)(\{[^}]*\})? (?P<value>[0-9.e+-]+)")
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                match = pattern.match(line)
+                if match:
+                    totals[match.group("part")] = totals.get(match.group("part"), 0.0) + sign * float(match.group("value"))
+    return totals["sum"] / totals["count"] if totals.get("count") else None
+
+
+def quantiles(buckets, digits=3):
+    return {"p50": rounded(histogram_percentile(buckets, 0.5), digits), "p95": rounded(histogram_percentile(buckets, 0.95), digits),
+            "p99": rounded(histogram_percentile(buckets, 0.99), digits), "count": buckets.get(float("inf"), 0)}
+
+
+def lag_peaks(path):
+    """The highest sampled consumer lag per series over the pass: {name: messages}. Named by the `group` label (Economy's
+    rpg_economy_consumer_lag) or the `topic` label (Runs' rpg_verify_consumer_lag: steps, retry, verdicts), after the metric."""
+    peaks = {}
+    if not path or not os.path.isfile(path):
+        return peaks
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) != 3:
+                continue
+            labels = dict(re.findall(r'(\w+)="([^"]*)"', parts[1]))
+            metric = parts[1].split("{", 1)[0]
+            key = f"{metric}/{labels.get('group') or labels.get('topic') or '-'}"
+            peaks[key] = max(peaks.get(key, 0), float(parts[2]))
+    return dict(sorted(peaks.items()))
+
+
 def histogram_mean(files, name):
     """The exact mean of one histogram over the scrapes: its _sum over its _count, all label sets together."""
     totals = {"sum": 0.0, "count": 0.0}
@@ -123,6 +182,9 @@ def main():
     parser.add_argument("--started", type=float)
     parser.add_argument("--bots")
     parser.add_argument("--machine", default="")
+    parser.add_argument("--server-metrics", nargs=2, metavar=("START", "END"))
+    parser.add_argument("--economy-metrics", nargs=2, metavar=("START", "END"))
+    parser.add_argument("--lag")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", args.prefix):
         sys.exit("load_report: the prefix is letters, digits, - and _ only")
@@ -177,11 +239,36 @@ def main():
     for r in runs:
         statuses[r[1]] = statuses.get(r[1], 0) + 1
 
-    pickup_first = histogram(args.metrics, "rpg_step_pickup_delay_seconds", {"attempt": "first"})
-    pickup_all = {}
-    for le, count in histogram(args.metrics, "rpg_step_pickup_delay_seconds").items():
-        pickup_all[le] = pickup_all.get(le, 0) + count
+    # Runs records the pickup since spec economy-split PR 2; an older build (or a failed scrape) has it in the worker's scrape.
+    pickup_first = histogram_delta(args.server_metrics, "rpg_step_pickup_delay_seconds", {"attempt": "first"}) \
+        if args.server_metrics else {}
+    pickup_all = histogram_delta(args.server_metrics, "rpg_step_pickup_delay_seconds") if args.server_metrics else {}
+    if not pickup_all.get(float("inf")):
+        pickup_first = histogram(args.metrics, "rpg_step_pickup_delay_seconds", {"attempt": "first"})
+        pickup_all = histogram(args.metrics, "rpg_step_pickup_delay_seconds")
     step_duration = histogram(args.metrics, "rpg_step_duration_seconds")
+    # Spec economy-split section 5's measurement (PR 6): absent (null) without the server and Economy scrapes.
+    split = None
+    if args.server_metrics or args.economy_metrics:
+        server = args.server_metrics or ("", "")
+        economy = args.economy_metrics or ("", "")
+
+        def known(pair, value):   # a figure from a pair of scrapes, or null when either scrape is missing (never "0 calls")
+            return value if scraped(pair) else None
+
+        split = {
+            # job created -> verdict applied by Runs (bucket estimates; verdictSeconds above is exact, from Postgres)
+            "endToEndSeconds": known(server, {**quantiles(histogram_delta(server, "rpg_verify_end_to_end_seconds")),
+                                "mean": rounded(mean_delta(server, "rpg_verify_end_to_end_seconds"), 3)}),
+            # the answered calls only: a refusal by the breaker or an unreachable Economy fails fast (counted below)
+            "runStartCallSeconds": known(server, quantiles(histogram_delta(server, "rpg_economy_call_seconds", {"call": "run_start", "outcome": "ok"}), 4)),
+            "runStartCallOutcomes": known(server, {o: histogram_delta(server, "rpg_economy_call_seconds", {"call": "run_start", "outcome": o})
+                                     .get(float("inf"), 0) for o in ("ok", "refused", "unavailable", "breaker_open")}),
+            "payoutDelaySeconds": known(economy, {**quantiles(histogram_delta(economy, "rpg_economy_payout_delay_seconds")),
+                                   "mean": rounded(mean_delta(economy, "rpg_economy_payout_delay_seconds"), 3)}),
+            "verdictApplySecondsMean": rounded(mean_delta(server, "rpg_verdict_apply_seconds"), 4),
+            "lagPeak": lag_peaks(args.lag),
+        }
 
     # Bots whose process did not exit 0 (load_baseline writes <n>.exit per bot): a pass with fewer runs is visible in the JSON.
     bots_failed = None
@@ -223,6 +310,7 @@ def main():
         "stepDurationSeconds": {"mean": rounded(histogram_mean(args.metrics, "rpg_step_duration_seconds"), 3),
                                 "p50": rounded(histogram_percentile(step_duration, 0.5)),
                                 "p95": rounded(histogram_percentile(step_duration, 0.95))},
+        "economySplit": split,
     }
     with open(args.out, "w", encoding="utf-8") as handle:
         json.dump(report, handle, indent=2)
@@ -235,6 +323,13 @@ def main():
           f" crash recovery {crash_recovery} s; run wall p50/p95 {p['runWallSeconds']['p50']}/{p['runWallSeconds']['p95']} s;"
           f" step mean {p['stepDurationSeconds']['mean']} s (p50/p95 {p['stepDurationSeconds']['p50']}/"
           f"{p['stepDurationSeconds']['p95']} s, bucket estimates)")
+    if split:
+        missing = {"p50": None, "p95": None, "p99": None, "count": None, "mean": None}   # a missing scrape prints as None
+        e, r, d = (split[k] or missing for k in ("endToEndSeconds", "runStartCallSeconds", "payoutDelaySeconds"))
+        print(f"  end-to-end p50/p95/p99 {e['p50']}/{e['p95']}/{e['p99']} s (mean {e['mean']}); run-start call p50/p95/p99"
+              f" {r['p50']}/{r['p95']}/{r['p99']} s ({r['count']} calls, {split['runStartCallOutcomes']});"
+              f" payout delay p50/p95/p99 {d['p50']}/{d['p95']}/{d['p99']} s (mean {d['mean']}, {d['count']} payouts);"
+              f" lag peaks {split['lagPeak']}")
 
 
 if __name__ == "__main__":

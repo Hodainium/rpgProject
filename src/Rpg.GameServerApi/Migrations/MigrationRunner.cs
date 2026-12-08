@@ -11,7 +11,7 @@ public sealed class MigrationRunner(NpgsqlDataSource dataSource, ILogger<Migrati
     : EmbeddedMigrationRunner(dataSource, Scripts, LockKey, logger)
 {
     /// <summary>Any constant shared by every instance; "rpg-migr" in ASCII.</summary>
-    private const long LockKey = 0x7270672D6D696772;
+    internal const long LockKey = 0x7270672D6D696772;
 
     /// <summary>The embedded migration scripts as (name, sql), sorted by name.</summary>
     public static IReadOnlyList<(string Name, string Sql)> Scripts { get; } =
