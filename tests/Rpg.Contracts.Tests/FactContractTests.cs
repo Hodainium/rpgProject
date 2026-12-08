@@ -222,7 +222,7 @@ public class FactContractTests
     [Fact]
     public void EveryCommittedSchema_IsAKnownTypeAndVersion()
     {
-        var known = FactTypes.All.ToHashSet();
+        var known = FactTypes.All.Concat(EconomyFactTypes.All).ToHashSet();   // spec economy-split 3.4: one schema folder
         foreach (var file in Directory.GetFiles(SchemaDirectory(), "*.json"))
         {
             var name = Path.GetFileNameWithoutExtension(file);   // <type>.v<n>
@@ -250,7 +250,7 @@ public class FactContractTests
 
     public static string SchemaDirectory() => Path.Combine(RepoRoot(), "src", "Rpg.Contracts", "Facts", "schemas");
 
-    private static string ReadGolden(string name, object record)
+    internal static string ReadGolden(string name, object record)
     {
         var built = Path.Combine(AppContext.BaseDirectory, "golden", name);
         if (!File.Exists(built) && Environment.GetEnvironmentVariable("RPG_WRITE_GOLDENS") == "1")

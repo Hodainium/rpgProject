@@ -51,6 +51,16 @@ groups:
         annotations:
           summary: "A verified battle's fact could not be paid"
           description: "The payout consumer parked a run fact (economy_parked_events, copy on economy-runs.dlq): its battle is unpaid. Fix the cause, then POST /api/v1/admin/economy-runs/redrive (ops-admin; the API forwards it to Economy); a fact paid since is a duplicate."
+      # Spec economy-split PR 5 (review): an economy fact that cannot be published is dead-lettered in economy_outbox (economy.facts
+      # missing for 10 s, or an unreadable row); later facts go on, so nothing else shows it.
+      - alert: EconomyFactsDeadLettered
+        expr: rpg_outbox_dead_lettered{job="rpg-economy"} > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Economy facts are dead-lettered in economy_outbox"
+          description: "Economy's relay gave up on facts (economy.facts missing, or a row it cannot read): consumers of economy.facts will not see them. Recreate economy.facts if it is gone (Kafka:FactPartitions partitions, retention.ms=-1, or restart Economy, which creates it), then POST /api/v1/admin/economy-outbox/redrive (ops-admin; a redriven fact arrives after newer ones: consumers order by AccountVersion)."
       # Spec economy-split PR 3 (review): a verified battle's stored verdict whose facts do not read goes out without Facts
       # and is not paid. Runbook: spec economy-split, PR 3, "Unreadable verdict facts".
       - alert: VerdictFactsUnreadable

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Rpg.Contracts.Cards;
+using Rpg.Contracts.Facts;
 using static Rpg.Economy.Cards.CardSql;
 
 namespace Rpg.Economy.Cards;
@@ -82,6 +83,8 @@ public sealed partial class CardStore
         var (gemsAfter, _, version) = await MoveWalletAsync(connection, transaction, playerId, -spent, 0, now, ct);
         var owned = await MovePacksAsync(connection, transaction, playerId, pack.PackId, count, ct);
         await PackLedgerAsync(connection, transaction, playerId, pack.PackId, pack.Version, count, "buy", key, null, ct);
+        await FactAsync(connection, transaction, EconomyFactIds.PackBought(playerId, key), EconomyFactTypes.PackBought, playerId,
+            new PackBought(pack.PackId, pack.Version, count, pack.PriceGems, gemsAfter, version), now, ct);
 
         var response = new PackBuyResponse(pack.PackId, pack.Version, count, spent, gemsAfter, owned, version);
         await RecordRequestAsync(connection, transaction, playerId, key, "pack_buy", hash, response, now, ct);
@@ -254,6 +257,10 @@ public sealed partial class CardStore
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             """, ct, openingId, playerId, pack.PackId, pack.Version, catalogVersion, drawSeed, Json(Serialize(missedBefore)),
             Json(Serialize(response)), now.ToUniversalTime());
+        await FactAsync(connection, transaction, EconomyFactIds.PackOpened(playerId, key), EconomyFactTypes.PackOpened, playerId,
+            new PackOpened(openingId, pack.PackId, pack.Version,
+                [.. cards.Select(c => new PackCardFact(c.CardId, c.Rarity, c.Duplicate, c.DustGained, c.Pity))], dustAfter, version),
+            now, ct);
         await RecordRequestAsync(connection, transaction, playerId, key, "pack", hash, response, now, ct);
         await transaction.CommitAsync(ct);
         return CardResult<PackOpenResponse>.Ok(response);
@@ -332,6 +339,8 @@ public sealed partial class CardStore
         await LedgerAsync(connection, transaction, playerId, "dust", rate.DustValue, "dust", prefix, $"rate:{rate.Rarity}:{rate.Version}", now, ct);
         var (_, dust, version) = await MoveWalletAsync(connection, transaction, playerId, 0, rate.DustValue, now, ct);
 
+        await FactAsync(connection, transaction, EconomyFactIds.CardDusted(playerId, key), EconomyFactTypes.CardDusted, playerId,
+            new CardDusted(cardId, card.Rarity, rate.DustValue, dust, version), now, ct);
         var response = new DustResponse(cardId, rate.DustValue, rate.Version, dust, version);
         await RecordRequestAsync(connection, transaction, playerId, key, "dust", hash, response, now, ct);
         await transaction.CommitAsync(ct);
@@ -397,6 +406,8 @@ public sealed partial class CardStore
         await LedgerAsync(connection, transaction, playerId, "dust", -rate.CraftCost, "craft", prefix, $"rate:{rate.Rarity}:{rate.Version}", now, ct);
         var (_, dustAfter, version) = await MoveWalletAsync(connection, transaction, playerId, 0, -rate.CraftCost, now, ct);
 
+        await FactAsync(connection, transaction, EconomyFactIds.CardCrafted(playerId, key), EconomyFactTypes.CardCrafted, playerId,
+            new CardCrafted(cardId, card.Rarity, rate.CraftCost, dustAfter, version), now, ct);
         var response = new CraftResponse(cardId, rate.CraftCost, rate.Version, dustAfter, version);
         await RecordRequestAsync(connection, transaction, playerId, key, "craft", hash, response, now, ct);
         await transaction.CommitAsync(ct);

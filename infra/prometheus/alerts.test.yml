@@ -145,3 +145,26 @@ tests:
         job: rpg-economy
         group: rpg-economy-locks
       exp_annotations: *id002
+- interval: 1m
+  input_series:
+  - series: rpg_outbox_dead_lettered{job="rpg-economy",destination="kafka"}
+    values: 0 0 1 1 0x5
+  - series: rpg_outbox_dead_lettered{job="rpg-game-server-api",destination="kafka"}
+    values: 3x8
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: EconomyFactsDeadLettered
+    exp_alerts: []
+  - eval_time: 2m
+    alertname: EconomyFactsDeadLettered
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-economy
+        destination: kafka
+      exp_annotations:
+        summary: Economy facts are dead-lettered in economy_outbox
+        description: "Economy's relay gave up on facts (economy.facts missing, or a row it cannot read): consumers of economy.facts will not see them. Recreate economy.facts if it is gone (Kafka:FactPartitions partitions, retention.ms=-1, or restart Economy, which creates it), then POST /api/v1/admin/economy-outbox/redrive (ops-admin; a redriven fact arrives after newer ones: consumers order by AccountVersion)."
+  - eval_time: 6m
+    alertname: EconomyFactsDeadLettered
+    exp_alerts: []

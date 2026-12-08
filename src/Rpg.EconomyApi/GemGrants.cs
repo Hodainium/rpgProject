@@ -1,6 +1,8 @@
 using Npgsql;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Economy;
+using Rpg.Contracts.Facts;
+using Rpg.Economy;
 
 namespace Rpg.EconomyApi;
 
@@ -91,13 +93,28 @@ public static class GemGrants
             INSERT INTO wallet_ledger (player_id, currency, delta, reason, idempotency_key, created_at, status, released_at)
             VALUES ($1, 'gems', $2, $3, $4, $5, 'released', $5)
             """, ct, playerId, gems, Reason, key, now.ToUniversalTime());
-        await ExecAsync(connection, transaction,
+        long balance, accountVersion;
+        await using (var wallet = new NpgsqlCommand(
             """
             INSERT INTO wallets (player_id, gems, account_version, updated_at) VALUES ($1, $2, 1, $3)
             ON CONFLICT (player_id) DO UPDATE
               SET gems = wallets.gems + EXCLUDED.gems, account_version = wallets.account_version + 1, updated_at = EXCLUDED.updated_at
-            """, ct, playerId, (long)gems, now.ToUniversalTime());
-        var balance = await BalanceAsync(connection, transaction, playerId, ct);
+            RETURNING gems, account_version
+            """, connection, transaction))
+        {
+            wallet.Parameters.Add(new NpgsqlParameter { Value = playerId });
+            wallet.Parameters.Add(new NpgsqlParameter { Value = (long)gems });
+            wallet.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
+            await using var reader = await wallet.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+            balance = reader.GetInt64(0);
+            accountVersion = reader.GetInt64(1);
+        }
+
+        // Spec economy-split E15: every gem credit has its fact, this one too (reason admin_grant: Development only).
+        await EconomyFactWriter.WriteAsync(connection, transaction, EconomyFactWriter.OutboxTable, EconomyFactIds.GemsCredited(key),
+            EconomyFactTypes.GemsCredited, playerId, Guid.Empty,
+            new GemsCredited(gems, balance, GemsCreditedReasons.AdminGrant, null, null, null, null, null, accountVersion), now, ct);
         await transaction.CommitAsync(ct);
         return new AdminGemGrantResponse(playerId, balance, Replayed: false);
     }

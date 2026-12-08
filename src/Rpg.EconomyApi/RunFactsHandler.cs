@@ -211,9 +211,18 @@ public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migr
             await account.ExecuteNonQueryAsync(ct);
         }
 
+        var now = clock.GetUtcNow();
         var summary = await ChallengeSettlement.SettleAsync(connection, transaction,
-            new SettlementContext(playerId, runId, battleId, verified.ReceivedAt + settlement.Value.CycleClockOffset), facts,
-            clock.GetUtcNow(), ct);
+            new SettlementContext(playerId, runId, battleId, verified.ReceivedAt + settlement.Value.CycleClockOffset), facts, now, ct);
+        // Spec economy-split E15: one GemsCredited per grant, in the payout's transaction, named by the grant's ledger key.
+        foreach (var grant in summary.Grants)
+        {
+            await EconomyFactWriter.WriteAsync(connection, transaction, EconomyFactWriter.OutboxTable,
+                EconomyFactIds.GemsCredited(grant.LedgerKey), EconomyFactTypes.GemsCredited, playerId, runId,
+                new GemsCredited(grant.Gems, grant.BalanceAfter, GemsCreditedReasons.CompletionMark, grant.ChallengeId,
+                    grant.CharacterId, battleId, grant.CycleKey, grant.RuleVersion, grant.AccountVersion), now, ct);
+        }
+
         // A challenge with no rule outranks "already marked": the missing rule is what an operator must see.
         var result = summary.Grants.Count > 0 ? "granted"
             : summary.Missing > 0 ? "no_rule"

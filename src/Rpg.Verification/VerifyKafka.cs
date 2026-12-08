@@ -74,6 +74,13 @@ public static class VerifyKafka
     public static Task<IReadOnlyDictionary<string, int>> EnsureFactTopicsAsync(IAdminClient admin, KafkaOptions options,
         ILogger logger, CancellationToken ct) => EnsureAsync(admin, options, FactTopicList(options), logger, ct);
 
+    /// <summary>
+    /// Creates the missing topics of <paramref name="wanted"/> the same way, for a service that owns topics of its own (Economy's
+    /// <c>economy.facts</c>, spec economy-split 3.7); returns each topic's actual partition count.
+    /// </summary>
+    public static Task<IReadOnlyDictionary<string, int>> EnsureTopicListAsync(IAdminClient admin, KafkaOptions options,
+        IReadOnlyList<JobTopic> wanted, ILogger logger, CancellationToken ct) => EnsureAsync(admin, options, wanted, logger, ct);
+
     private static async Task<IReadOnlyDictionary<string, int>> EnsureAsync(IAdminClient admin, KafkaOptions options,
         IReadOnlyList<JobTopic> wanted, ILogger logger, CancellationToken ct)
     {

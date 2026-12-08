@@ -434,6 +434,14 @@ public class RunFactTests(StackFixture stack)
         (FactTypes.ActionVerified, typeof(FactEnvelope<ActionVerified>)),
         (FactTypes.RunVerified, typeof(FactEnvelope<RunVerified>)),
         (FactTypes.RunRejected, typeof(FactEnvelope<RunRejected>)),
+        // Spec economy-split 3.4: Economy's facts, committed beside the run facts' schemas and checked the same way.
+        (EconomyFactTypes.GemsCredited, typeof(FactEnvelope<GemsCredited>)),
+        (EconomyFactTypes.PackBought, typeof(FactEnvelope<PackBought>)),
+        (EconomyFactTypes.PackOpened, typeof(FactEnvelope<PackOpened>)),
+        (EconomyFactTypes.PackRefunded, typeof(FactEnvelope<PackRefunded>)),
+        (EconomyFactTypes.CardDusted, typeof(FactEnvelope<CardDusted>)),
+        (EconomyFactTypes.CardCrafted, typeof(FactEnvelope<CardCrafted>)),
+        (EconomyFactTypes.PlayerSessionStarted, typeof(FactEnvelope<PlayerSessionStarted>)),
     ];
 
     private static string Generate(Type envelope) => RpgJson.Options.GetJsonSchemaAsNode(envelope).ToJsonString();

@@ -10,6 +10,7 @@ using Rpg.Contracts.Facts;
 using Rpg.Contracts.Internal;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
+using Rpg.Economy;
 using Rpg.Economy.Cards;
 
 namespace Rpg.EconomyApi;
@@ -110,6 +111,9 @@ public sealed class EconomyAccounts(NpgsqlDataSource dataSource, RunsClient runs
     public const string ActiveStatus = "Active";
 
     public override string AccountsTable => "accounts";
+
+    /// <summary>Spec economy-split E15: every account action writes its fact to Economy's outbox.</summary>
+    public override string? FactsOutbox => EconomyFactWriter.OutboxTable;
 
     public override async Task<HeldRun?> HeldRunAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, Guid playerId,
         CancellationToken ct)

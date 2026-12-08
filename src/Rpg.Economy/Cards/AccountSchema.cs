@@ -20,6 +20,12 @@ public abstract class AccountSchema
     public abstract string AccountsTable { get; }
 
     /// <summary>
+    /// The outbox table the account actions write their facts to (spec economy-split E15), or null for none: the monolith's tables
+    /// (<see cref="RunsDatabase"/>, the copy's tests) have no economy outbox.
+    /// </summary>
+    public virtual string? FactsOutbox => null;
+
+    /// <summary>
     /// The run that holds the account's cards now, or null. A read only: it runs under the account lock, so it never calls
     /// another service (spec economy-split E8: Economy's orphan check runs before the account lock, outside this transaction).
     /// </summary>

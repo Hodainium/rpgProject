@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Rpg.Hosting.Outbox;
 
 namespace Rpg.EconomyApi;
 
@@ -10,7 +11,7 @@ namespace Rpg.EconomyApi;
 /// new ones are the run locks and their orphan checks. Labels are small fixed sets: never a player, card, boss or challenge id
 /// (<c>pack</c> is a configured pack type).
 /// </summary>
-public sealed class EconomyMetrics : IAuthMetrics
+public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
 {
     public const string MeterName = "Rpg.EconomyApi";
 
@@ -49,6 +50,9 @@ public sealed class EconomyMetrics : IAuthMetrics
     private readonly Counter<long> _fences;
     private readonly Counter<long> _orphanChecks;
     private readonly Counter<long> _runLockFacts;
+    private readonly Counter<long> _outboxPublished;
+    private readonly Histogram<double> _outboxPublishDuration;
+    private volatile OutboxCounts? _outbox;   // one reference: never read half written
     private long _packsOwned = -1;
     private long _cardsOwned = -1;
     private long _runLocks = -1;
@@ -122,8 +126,39 @@ public sealed class EconomyMetrics : IAuthMetrics
         meter.CreateObservableGauge("rpg.economy_payouts_paused",
             () => _payoutsPaused is { } paused ? [new Measurement<int>(paused() ? 1 : 0)] : Array.Empty<Measurement<int>>(),
             description: "1 while settlement (or EconomyRuns:Enabled) pauses the payout consumer: rpg-economy-runs' lag then grows by design (spec economy-split PR 4b alerts).");
+        // Spec economy-split E15, F27: Economy's outbox, under the shared relay's names (Runs' are the same: the job label tells them apart).
+        _outboxPublished = meter.CreateCounter<long>("rpg.outbox_published",
+            description: "Outbox rows the relay tried to publish, by destination, type and result (economy facts onto economy.facts).");
+        _outboxPublishDuration = meter.CreateHistogram<double>("rpg.outbox_publish_duration", unit: "s",
+            description: "Time to publish one outbox row (to the confirm), by destination.",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10] });
+        meter.CreateObservableGauge("rpg.outbox_pending",
+            () => _outbox is { } o ? [new Measurement<long>(o.Pending, Kafka)] : Array.Empty<Measurement<long>>(),
+            description: "economy_outbox rows not yet published and not dead-lettered, recomputed from Postgres every Monitors:Interval.");
+        meter.CreateObservableGauge("rpg.outbox_oldest_unpublished_age",
+            () => _outbox is { } o ? [new Measurement<double>(o.OldestAge, Kafka)] : Array.Empty<Measurement<double>>(),
+            unit: "s", description: "Age of the oldest unpublished economy_outbox row: how long economy facts have been waiting (0 when none).");
+        meter.CreateObservableGauge("rpg.outbox_dead_lettered",
+            () => _outbox is { } o ? [new Measurement<long>(o.Dead, Kafka)] : Array.Empty<Measurement<long>>(),
+            description: "economy_outbox rows dead-lettered (a missing topic, an unreadable row) and waiting for a human.");
         RunFacts = new RunFactsConsumerMetrics(meter);
     }
+
+    private static readonly KeyValuePair<string, object?> Kafka = new("destination", OutboxDestination.Kafka);
+
+    /// <summary>destination: kafka; type: an economy fact type; result: ok | failed.</summary>
+    public void OutboxPublished(string destination, string type, string result) => _outboxPublished.Add(1,
+        new KeyValuePair<string, object?>("destination", destination), new KeyValuePair<string, object?>("type", type),
+        new KeyValuePair<string, object?>("result", result));
+
+    public void OutboxPublishDuration(string destination, TimeSpan duration) => _outboxPublishDuration.Record(
+        duration.TotalSeconds, new KeyValuePair<string, object?>("destination", destination));
+
+    /// <summary>Set by <c>EconomyMonitor</c> (one destination: kafka).</summary>
+    public void SetOutbox(long pending, double oldestAgeSeconds, long deadLettered) =>
+        _outbox = new OutboxCounts(pending, Math.Max(0, oldestAgeSeconds), deadLettered);
+
+    private sealed record OutboxCounts(long Pending, double OldestAge, long Dead);
 
     private Func<bool>? _payoutsPaused;
 

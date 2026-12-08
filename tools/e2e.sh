@@ -30,7 +30,8 @@
 # the server forwards the economy paths to it and asks it at every run start. "#! env K=V" lines go to both (settlement and
 # monitor settings are Economy's too). Its .economy-sql lines (selects against Economy's database, retried like .sql) and
 # .economy-metrics lines (regexes against Economy's /metrics) are checked after the script; `e2e economy-stop` and
-# `e2e economy-start` stop and start it (spec economy-split F10).
+# `e2e economy-start` stop and start it (spec economy-split F10). Spec economy-split PR 5: .economy-facts lines ("<FactType> <n>")
+# need at least n messages of that type on the scenario's economy.facts (read with rpk, retried for 30 s: nothing consumes it yet).
 # Output in build/e2e/<stamp>/<scenario>/; one "ok|FAIL <scenario>" line each. Exit 0 all ok, 1 any failure (incl.
 # infra down), 124 a stalled Godot. Never touches the dev database, Redis index 0 or user://game_main.cfg.
 set -uo pipefail
@@ -77,6 +78,12 @@ validate() {  # <scenario>
 			[[ ${line,,} == select* ]] || { echo "e2e.sh: $(basename "$sql_file"): only select queries: $line"; problems=$((problems + 1)); }
 		done < "$sql_file"
 	done
+	if [[ -f $scenarios_dir/$name.economy-facts ]]; then
+		while IFS= read -r line || [[ -n $line ]]; do
+			line=${line%$'\r'}
+			[[ -z $line || $line =~ ^[A-Za-z]+\ [0-9]+$ ]] || { echo "e2e.sh: $name.economy-facts: lines are '<FactType> <count>': $line"; problems=$((problems + 1)); }
+		done < "$scenarios_dir/$name.economy-facts"
+	fi
 	if [[ -f $scenarios_dir/$name.analytics-sql ]] && ! grep -qE '^#! analytics' "$file"; then
 		echo "e2e.sh: $name: has .analytics-sql but no '#! analytics' line"; problems=$((problems + 1))
 	fi
@@ -476,6 +483,23 @@ run_scenario() {  # <name> <index 1-15>
 					echo "$value | $line" >> "$dir/economy-sql.txt"
 					[[ $value == t ]] || failures+=("economy sql: $line → $value")
 				done < "$scenarios_dir/$name.economy-sql"
+			fi
+			if [[ -f $scenarios_dir/$name.economy-facts ]]; then   # spec economy-split PR 5: the facts reached economy.facts
+				local facts_until=$((SECONDS + 30)) facts_missing
+				while true; do
+					facts_missing=()
+					# Bounded (review): a topic that was never created must fail the check, never hang the run.
+					timeout 15 "${compose[@]}" exec -T redpanda rpk topic consume "${prefix}economy.facts" -o :end -f '%h{%k=%v;}\n' \
+						< /dev/null > "$dir/economy-facts.txt" 2> "$dir/economy-facts.err"
+					while IFS=' ' read -r fact_type fact_count || [[ -n $fact_type ]]; do
+						fact_count=${fact_count%$'\r'}; [[ -z $fact_type ]] && continue
+						local seen; seen=$(grep -c "fact-type=$fact_type;" "$dir/economy-facts.txt")
+						(( seen >= fact_count )) || facts_missing+=("economy facts: $seen $fact_type, at least $fact_count expected $(head -2 "$dir/economy-facts.err" | tr '\n' ' ')")
+					done < "$scenarios_dir/$name.economy-facts"
+					(( ${#facts_missing[@]} == 0 )) || (( SECONDS >= facts_until )) && break
+					sleep 1
+				done
+				failures+=("${facts_missing[@]}")
 			fi
 			if [[ -f $scenarios_dir/$name.metrics ]]; then
 				[[ -s $pid_file ]] || start_server > /dev/null

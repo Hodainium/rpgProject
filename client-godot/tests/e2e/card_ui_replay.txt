@@ -6,14 +6,14 @@
 #! content real
 #! cards
 #! env Monitors__Interval=00:00:01
-server reward boss demo.enemy.rat_king 300
-server reward boss demo.enemy.golem 300
 new demo.character.warrior,demo.character.cleric run=demo.run.one_floor
 wait run
 autorun policy=smart
 wait ended 180
 wait verdict all 300
-wait gems 100 180
+# The gems come from the Development-only grant (as card_pack): the bot may lose the run, and a win's payout is tested elsewhere.
+server gems 100
+wait gems 100 60
 ui press Menu
 cardui shop buy descent-pack 1
 ui back

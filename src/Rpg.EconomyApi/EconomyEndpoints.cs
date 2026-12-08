@@ -198,6 +198,28 @@ public static class EconomyEndpoints
             return Results.Ok(new EconomyRedriveResponse(result.Redriven, result.StillParked));
         }).RequireAuthorization();
 
+        // Spec economy-split PR 5 (review): Economy's dead-lettered facts (economy.facts missing, an unreadable row) go out again.
+        // A redriven fact arrives after newer facts of its player: consumers order a player's facts by AccountVersion (3.4).
+        app.MapPost("/api/v1/admin/economy-outbox/redrive", async (HttpContext context, NpgsqlDataSource data,
+            EconomyMigrations migrations, EconomyMetrics metrics, CancellationToken ct) =>
+        {
+            if (!context.User.IsOpsAdmin())
+            {
+                return EconomyResults.OpsForbidden(metrics);
+            }
+
+            await migrations.EnsureMigratedAsync(ct);
+            await using var command = data.CreateCommand(
+                """
+                UPDATE economy_outbox SET dead_lettered_at = NULL, dead_letter_reason = NULL, attempts = 0, leased_until = NULL,
+                  lease_token = NULL
+                WHERE published_at IS NULL AND dead_lettered_at IS NOT NULL
+                """);
+            var rows = await command.ExecuteNonQueryAsync(ct);
+            metrics.Redriven("economy_outbox", rows);
+            return Results.Ok(new EconomyOutboxRedriveResponse(rows));
+        }).RequireAuthorization();
+
         // ---- internal: Runs' calls (role economy-internal; never routed by the API's proxy, E2) ----------------------------
         var internalApi = app.MapGroup("/internal/v1/accounts/{playerId:guid}").RequireAuthorization();
         internalApi.MapPost("/run-start", RunStartAsync);
@@ -294,3 +316,6 @@ public sealed record EconomyRedriveRequest(Guid? EventId = null);
 
 /// <summary>How many parked facts were handled, and how many are still parked (they failed again).</summary>
 public sealed record EconomyRedriveResponse(int Rows, int StillParked);
+
+/// <summary>How many dead-lettered economy facts were put back for the relay (spec economy-split PR 5).</summary>
+public sealed record EconomyOutboxRedriveResponse(int Rows);

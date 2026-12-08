@@ -1,0 +1,107 @@
+namespace Rpg.Contracts.Facts;
+
+/// <summary>
+/// Economy's fact topic (spec economy-split E15, 3.4, 3.7): what changed in an account, published by Economy through its own
+/// outbox in the transaction of each change. Keyed by the account (player id); kept forever. No consumer in slice 4h (the Inbox in
+/// 4e, Analytics' economy figures in 4k). Unprefixed: <c>Kafka:TopicPrefix</c> is added by the sink. The headers are the run
+/// facts' (<see cref="FactTopics"/>), and the envelope is <see cref="FactEnvelope{T}"/> with <c>RunId</c> = <see cref="Guid.Empty"/>
+/// for a fact that is not about a run. A rename breaks the deployed consumers, so the golden test pins every string.
+/// </summary>
+public static class EconomyFactTopics
+{
+    public const string EconomyFacts = "economy.facts";
+}
+
+/// <summary>Every economy fact type, by name: a small fixed set, so it is also a metric label.</summary>
+public static class EconomyFactTypes
+{
+    public const string GemsCredited = "GemsCredited";
+    public const string PackBought = "PackBought";
+    public const string PackOpened = "PackOpened";
+    public const string PackRefunded = "PackRefunded";
+    public const string CardDusted = "CardDusted";
+    public const string CardCrafted = "CardCrafted";
+    public const string PlayerSessionStarted = "PlayerSessionStarted";
+
+    public static readonly IReadOnlyList<string> All =
+        [GemsCredited, PackBought, PackOpened, PackRefunded, CardDusted, CardCrafted, PlayerSessionStarted];
+}
+
+/// <summary>Why gems were credited (<see cref="GemsCredited.Reason"/>): a small fixed set.</summary>
+public static class GemsCreditedReasons
+{
+    /// <summary>A verified battle reached a challenge (a completion mark, spec economy-challenges).</summary>
+    public const string CompletionMark = "completion_mark";
+
+    /// <summary>A challenge's grant (spec challenges, 4j; not written before it).</summary>
+    public const string ChallengeGrant = "challenge_grant";
+
+    /// <summary>Unopened packs of a type retired with a refund were paid back (spec pack-shop 2.5).</summary>
+    public const string Refund = "refund";
+
+    /// <summary>The Development-only admin gem grant (spec economy-split PR 4b); never in a deployment.</summary>
+    public const string AdminGrant = "admin_grant";
+}
+
+/// <summary>v1. Gems added to the wallet.</summary>
+/// <param name="BalanceAfter">The wallet's gems after this credit, in the same transaction.</param>
+/// <param name="Reason">A <see cref="GemsCreditedReasons"/> value.</param>
+/// <param name="ChallengeId">The challenge paid (completion marks only).</param>
+/// <param name="CharacterId">The party character the mark is for (completion marks only).</param>
+/// <param name="BattleId">The verified battle that paid (completion marks only); the envelope's <c>RunId</c> is its run.</param>
+/// <param name="CycleKey">The reward cycle the mark belongs to (completion marks only).</param>
+/// <param name="RuleVersion">The reward rule's version that set the amount (completion marks only).</param>
+/// <param name="AccountVersion">The account's version after this change (<c>wallets.account_version</c>, one up on every wallet change):
+/// every <c>*After</c> field is "as of this version", so a consumer drops a fact older than the newest it has seen (a redriven fact
+/// arrives after newer ones, spec economy-split PR 5).</param>
+public sealed record GemsCredited(int Amount, long BalanceAfter, string Reason, string? ChallengeId, string? CharacterId,
+    string? BattleId, string? CycleKey, int? RuleVersion, long AccountVersion);
+
+/// <summary>v1. Packs bought with gems (spec pack-shop 2.1).</summary>
+/// <param name="PriceEach">The price of one pack, of the type's version on sale.</param>
+/// <param name="PackVersion">The type's version on sale that was bought.</param>
+/// <param name="GemsAfter">The wallet's gems after the buy.</param>
+/// <param name="AccountVersion">The account's version after this change (<c>wallets.account_version</c>, one up on every wallet change):
+/// every <c>*After</c> field is "as of this version", so a consumer drops a fact older than the newest it has seen (a redriven fact
+/// arrives after newer ones, spec economy-split PR 5).</param>
+public sealed record PackBought(string PackId, int PackVersion, int Count, int PriceEach, long GemsAfter, long AccountVersion);
+
+/// <summary>v1. One owned pack opened (spec card-collection 2.2, pack-shop 2.2).</summary>
+/// <param name="OpeningId">The opening's row in <c>pack_openings</c> (its draw seed and catalog version, for an audit).</param>
+/// <param name="PackVersion">The type's version the pack was opened with.</param>
+/// <param name="Cards">The cards drawn, in draw order.</param>
+/// <param name="DustAfter">The wallet's dust after the open (duplicates turn into dust).</param>
+/// <param name="AccountVersion">The account's version after this change (<c>wallets.account_version</c>, one up on every wallet change):
+/// every <c>*After</c> field is "as of this version", so a consumer drops a fact older than the newest it has seen (a redriven fact
+/// arrives after newer ones, spec economy-split PR 5).</param>
+public sealed record PackOpened(Guid OpeningId, string PackId, int PackVersion, IReadOnlyList<PackCardFact> Cards, long DustAfter,
+    long AccountVersion);
+
+/// <summary>One card of a <see cref="PackOpened"/>.</summary>
+/// <param name="AutoDusted">A duplicate: the account owned it already, so it was turned into <paramref name="DustGained"/> dust.</param>
+/// <param name="Pity">Forced by a pity timer.</param>
+public sealed record PackCardFact(string CardId, string Rarity, bool AutoDusted, int DustGained, bool Pity);
+
+/// <summary>
+/// v1. Unopened packs of a type retired with a refund taken back (spec pack-shop 2.5). The gems, when there are any, come with a
+/// <see cref="GemsCredited"/> (reason <c>refund</c>) of the same change.
+/// </summary>
+/// <param name="Count">The packs taken back.</param>
+/// <param name="Gems">The gems paid back for them (0 for packs that cost nothing).</param>
+/// <param name="PackVersion">The retirement version the refund belongs to.</param>
+public sealed record PackRefunded(string PackId, int Count, int Gems, int PackVersion);
+
+/// <summary>v1. An owned card turned into dust (spec card-collection 2.3).</summary>
+/// <param name="AccountVersion">The account's version after this change (<c>wallets.account_version</c>, one up on every wallet change):
+/// every <c>*After</c> field is "as of this version", so a consumer drops a fact older than the newest it has seen (a redriven fact
+/// arrives after newer ones, spec economy-split PR 5).</param>
+public sealed record CardDusted(string CardId, string Rarity, int Dust, long DustAfter, long AccountVersion);
+
+/// <summary>v1. A card crafted with dust (spec card-collection 2.4).</summary>
+/// <param name="AccountVersion">The account's version after this change (<c>wallets.account_version</c>, one up on every wallet change):
+/// every <c>*After</c> field is "as of this version", so a consumer drops a fact older than the newest it has seen (a redriven fact
+/// arrives after newer ones, spec economy-split PR 5).</param>
+public sealed record CardCrafted(string CardId, string Rarity, int Cost, long DustAfter, long AccountVersion);
+
+/// <summary>v1. An account session started (spec account-session 2.1): every older session is fenced from now on.</summary>
+public sealed record PlayerSessionStarted(long Session);

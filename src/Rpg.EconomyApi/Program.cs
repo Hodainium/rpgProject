@@ -6,8 +6,10 @@ using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Rpg.Contracts.Serialization;
 using Rpg.EconomyApi;
+using Rpg.Economy;
 using Rpg.Economy.Cards;
 using Rpg.Hosting.Migrations;
+using Rpg.Hosting.Outbox;
 
 // Spec economy-split E1: the Economy service on :5400. Its own database (ConnectionStrings:Economy, economy-postgres), the run fact
 // topics from Kafka, tokens from the same Keycloak realm, its caches under economy: in the shared Redis (E17). It never connects
@@ -77,6 +79,20 @@ builder.Services.AddHostedService<EconomyMonitor>();
 builder.Services.AddSingleton<EconomyLagMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EconomyLagMonitor>());
 
+// E15: the economy facts. Each change writes its fact to economy_outbox in its own transaction; the shared relay publishes them
+// to economy.facts (which Economy creates) with its own producer. Kafka down: the facts wait (F27), nothing else does.
+builder.Services.AddOptions<OutboxOptions>().BindConfiguration(OutboxOptions.Section);
+builder.Services.AddSingleton<EconomyKafka>();
+builder.Services.AddSingleton<IOutboxKafka>(sp => sp.GetRequiredService<EconomyKafka>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<EconomyKafka>());   // before the relay: stopped after it
+builder.Services.AddSingleton<IOutboxMetrics>(sp => sp.GetRequiredService<EconomyMetrics>());
+builder.Services.AddSingleton(sp => new OutboxStore(sp.GetRequiredService<NpgsqlDataSource>(),
+    sp.GetRequiredService<EconomyMigrations>(), EconomyFactWriter.OutboxTable));
+builder.Services.AddSingleton(EconomyOutbox.Routing);
+builder.Services.AddSingleton<IOutboxSink, KafkaOutboxSink>();
+builder.Services.AddSingleton<OutboxRelay>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<OutboxRelay>());
+
 // E3, E8, E14: payouts from run.verified and the run locks from run.facts, through the shared consumer host.
 builder.Services.AddSingleton<RunFactsHandler>();
 builder.Services.AddFactConsumer(RunFactsHandler.Settings);
@@ -103,6 +119,7 @@ builder.Services.AddOpenTelemetry()
         .AddHttpClientInstrumentation()
         .AddMeter("System.Runtime")
         .AddMeter(EconomyMetrics.MeterName)
+        .AddMeter(FactMetrics.MeterName)   // rpg_fact_messages_published: the economy facts the sink produced
         .AddPrometheusExporter())
     .WithTracing(tracing =>
     {
@@ -111,6 +128,7 @@ builder.Services.AddOpenTelemetry()
                 !ctx.Request.Path.StartsWithSegments("/health") && !ctx.Request.Path.StartsWithSegments("/metrics"))
             .AddHttpClientInstrumentation()
             .AddSource(EconomyRunsOptions.Source.Name)
+            .AddSource(OutboxRelay.Source.Name)
             .AddSource("Npgsql");
         if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
         {
