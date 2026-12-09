@@ -307,10 +307,47 @@ func test_claim_pays_once_through_the_account_and_counts_the_gems_up() -> void:
 	check(str(body["requestKey"]).length() == 36, "a request key")
 	var shown: Dictionary = screen.shown()
 	eq(shown["mail"].map(func(m: Dictionary) -> bool: return m["claimed"]), [true, true], "both claimed on screen")
-	eq([shown["gems"], shown["message"], shown["counts"]], [195, "Claimed 75 gems.", "2 / 100 · 0 to claim"], "the gems and the line")
+	eq([shown["gems"], shown["message"], shown["counts"]], [195, "", "2 / 100 · 0 to claim"], "the gems; the splash says it, no line")
+	check(screen.splash() != null, "the claim splash")
+	screen.splash().get_node("%Ok").pressed.emit()
+	await _frames(2)
 	eq(game.server.card_account().account_version, 7, "the account version kept (5 before + 2 gifts paid)")
 	await screen.claim_all()
 	eq(bridge.count("ClaimGifts"), 1, "nothing left to claim: no second call")
+
+
+## Claim splash (user, 2026-12-09): a claim that paid shows "REWARDS RECEIVED" with the gems and how many gifts, in the notice
+## window on the Modal layer, until OK; a claim that paid nothing (every gift already claimed elsewhere) shows none.
+func test_a_claim_that_paid_shows_the_splash_until_ok() -> void:
+	var bridge := _bridge()
+	bridge.answers["GetInboxMail"] = [_page([_mail(7, 50, true, false, GIFT_A), _mail(6, 25, true, false, GIFT_B)])]
+	bridge.answers["ClaimGifts"] = [[true, {"claimed": [GIFT_A, GIFT_B], "alreadyClaimed": [], "gems": 75, "balance": 195,
+		"accountVersion": 7}]]
+	var game := _game(bridge)
+	var screen := await _open_screen(game)
+	await screen.claim_all()
+	var splash: UINoticeQueue = screen.splash()
+	check(splash != null and game.ui.top(MODAL) == splash, "on the Modal layer")
+	var body: Node = splash.get_node("%Body").get_child(0)
+	eq(body.shown(), {"headline": "REWARDS RECEIVED", "gems": "75", "from": "from 2 gifts"}, "the rewards received")
+	eq(splash.get_node("%Count").visible, false, "one window, no counter")
+	check(splash.handles_back(), "Back does not dismiss it")
+	splash.get_node("%Ok").pressed.emit()
+	check(await _until(func() -> bool: return screen.splash() == null and game.ui.top(MODAL) == null), "OK closes it")
+	var console := _console(game)
+	var none: Dictionary = await console.execute("inbox splash")
+	check(not none["ok"], "the console: none on screen")
+
+
+func test_a_claim_that_paid_nothing_shows_no_splash() -> void:
+	var bridge := _bridge()
+	bridge.answers["GetInboxMail"] = [_page([_mail(7, 50, true, false, GIFT_A)])]
+	bridge.answers["ClaimGifts"] = [[true, {"claimed": [], "alreadyClaimed": [GIFT_A], "gems": 0, "balance": 120,
+		"accountVersion": 6}]]
+	var game := _game(bridge)
+	var screen := await _open_screen(game)
+	await screen.claim_all()
+	check(screen.splash() == null, "no splash for nothing paid")
 
 
 func test_claim_without_an_answer_is_resent_with_the_same_key() -> void:
