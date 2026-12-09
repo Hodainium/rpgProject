@@ -105,7 +105,9 @@ Inbox inserts one mail per player (`source_key` `admin:{requestKey}`; a repeat i
 ### 2.3 The player claims (client → Economy, I5)
 ```
 Inbox screen: Claim (the open mail) or Claim all (every unclaimed mail shown)
-  POST /api/v1/economy/gifts/claim {giftIds[1..100]}  → API EconomyProxy → Economy, one transaction:
+  CardAccount.run("claim", …) → POST /api/v1/economy/gifts/claim {requestKey, giftIds[1..100], session}
+  → API EconomyProxy → Economy, under the account lock (acct:<id>), the session fenced (1412) as the card actions;
+  a known requestKey answers its stored response; otherwise one transaction:
      for each gift id: UPDATE gifts SET claimed_at = now() WHERE gift_id = … AND player_id = caller AND claimed_at IS NULL
                        RETURNING gems → 0 rows: already claimed or not the caller's (alreadyClaimed / unknown)
                        INSERT wallet_ledger (reason gift_claim, idempotency gift:{giftId})
@@ -118,14 +120,15 @@ Inbox consumes GemsCredited(gift_claim) (2.1) → claimed_at in its table (the n
 ```
 - Settlement paused (`Settlement:Enabled` false): 409 **1704 ClaimsPaused**, nothing claimed; the screen says "Claiming is
   paused right now." (the one money switch, as 4h's payouts and 4j's grants).
-- Economy down: 503 1501; nothing changed; Claim can be pressed again.
+- Economy down or no answer: `CardAccount` keeps the connecting pop-up up ("Reconnecting…", Go offline) and re-sends the
+  same request key until Economy answers, as a buy in the Shop; nothing is paid twice.
 
 ### 2.4 The main menu: prompts and the Inbox button (client)
 ```
 main menu becomes active (server mode, signed in), then every 15 s while it stays active
   GET /api/v1/inbox/summary → {prompts (unacknowledged, oldest first, ≤ 20), mailWaiting (unread or unclaimed), mailTotal}
   prompts waiting and no modal open:
-     push InboxPrompt for the first → OK → POST /api/v1/inbox/prompts/ack {ids:[id]} → 204 → the next … none left
+     UINoticeQueue shows the first (challenge_notice) → OK → POST /api/v1/inbox/prompts/ack {ids:[id]} → 204 → the next … none left
      "OK to all (n)" when more than three wait: one ack with every waiting id
      then GET /api/v1/wallet once (the gems on the menu)
   the Inbox button reads "Inbox (mailWaiting)", or "Inbox" (as "Open packs (n)")
@@ -198,7 +201,9 @@ public sealed record GiftSendRequest(string RequestKey, IReadOnlyList<Guid> Play
 public sealed record GiftSendResponse(int Sent, int AlreadySent);
 
 /// POST /api/v1/economy/gifts/claim (player)
-public sealed record GiftClaimRequest(IReadOnlyList<Guid> GiftIds);
+/// An account action like the card actions (spec card-ui 2.5, account-session): the request key replays a stored answer, the
+/// session is fenced (1412), the account lock is held.
+public sealed record GiftClaimRequest(Guid RequestKey, IReadOnlyList<Guid> GiftIds, long? Session);
 public sealed record GiftClaimResponse(IReadOnlyList<Guid> Claimed, IReadOnlyList<Guid> AlreadyClaimed, int Gems, long Balance);
 ```
 Consumer names: `InboxConsumers { EconomyGroup = "rpg-inbox-economy", ChallengesGroup = "rpg-inbox-challenges" (4j),
@@ -291,21 +296,39 @@ compatible. Analytics (4k) reads `GiftSent` later.
 - **Wording** (`game/inbox/inbox_words.gd`, pure): a prompt → headline ("WEEKLY COMPLETED!" / "CHALLENGE COMPLETED!") and
   title: the challenge's display name from content (a boss mark `boss/<id>` → "Defeat <boss name>"; a 4j id → its catalog
   name, plus " · Tier <roman>" when `TierCount` > 1); the id itself when unknown.
-- **UI** on the existing framework (`UIScreen`, `UIList` with an entry scene, `UIPushButton`, `UIBackButton`, the Modal
-  layer, the theme, `ui_count_up`), as the demo:
-  - `InboxPrompt` (Modal): the approved 4j `ChallengePrompt` design: "1 of N" top right, nothing top left, the headline, the
-    title, "You were rewarded ◆ N gems", OK / OK to all; no tier pips, no emblem.
-  - `InboxScreen` (Menu layer): Back top left, the mailbox icon, "Inbox", "n / 100 · m to claim"; the list (`UIList` of
-    `MailRow`) left with Delete read and Claim all under it; the open mail right: title, sender and date bar, text,
-    "Attachments" (or "Attachments · claimed") with `RewardTile`s, and **Claim** while unclaimed, **Delete** once read and
-    claimed.
-  - `MailRow` (entry scene, `set_item(mail, ctx)`): a 64 px tile tinted by sender with its icon and the gems, the title
-    (ellipsized), sender and age, a red dot while unread or unclaimed, the selected frame.
-  - `RewardTile` (gem icon and amount; dimmed with a check once claimed); 4j's `RewardChip` takes its look.
-  - Main menu: an **Inbox** `UIPushButton` after Open packs (I10), with the offline text.
-  - **Icons** from our pack (`H:\assets\game-icons\ffffff\transparent\1x1\`), copied to
-    `presentation/demo/cards/icons/<author>/` and credited: screen header `delapouite/mailbox`, mail `delapouite/scroll-quill`,
-    gems `lorc/cut-diamond`, delete `delapouite/trash-can`, claimed `delapouite/check-mark`.
+- **UI: composed from our shared components (spec `ff7-ui` 2.12, F15; `ui-framework`), never one-off panels.** Screens
+  set data on components; they do not restyle them; every look is in the theme (`UIWindowStyle` variations), not in
+  overrides. Rules kept: Back top left, the description window at the top, hover previews and click selects.
+
+  **Reused as they are:**
+  | Component | Where |
+  |---|---|
+  | `menu_frame.tscn` (`DemoMenuFrame`: `UIBackButton` top left, the description window on top, `%Content`) | `InboxScreen` inherits it, as the Shop, Collection and Open packs do |
+  | `description_window.tscn` | hovering a mail row previews it there (sender, title, "N gems to claim" or "Claimed") |
+  | the list window (a PanelContainer with a title and a `UIList`) and its entry contract `set_item(item, ctx)` | the mail list, with `MailRow` as the entry scene |
+  | `action_button.tscn` | Claim, Claim all, Delete, Delete read (disabled states from the theme) |
+  | `UIPushButton` (`needs_online`, `offline_text`, `same_layer`) | the main menu's Inbox button; its text follows the existing "Open packs (n)" pattern in `main_menu.gd` (`inbox_text`, `inbox_count_text` exports) |
+  | `UICountUp` (`ui_count_up.gd`) | the header's gem total after a claim, as the Shop, Collection and Open packs |
+  | `CardAccount` (one account action in flight, the same request key re-sent, the connecting pop-up "Reconnecting…", Go offline, Back waits) | **Claim and Claim all are an account action**: a new kind `claim` beside buy, open, dust and craft, so a double click or a lost answer pays once and the player sees the same waits as the Shop |
+  | `connecting_popup.tscn`, `UISpinner` | the screen's first load (blocks, with Go offline, 2.5); the claim's reconnect |
+  | `UIConfirm` | not used: a claim needs no question (nothing is spent) |
+
+  **New, built once as reusable components** (system base in `game/ui/` where it has behaviour, the look in
+  `presentation/demo/ui/`):
+  | Component | What it is | Reused by |
+  |---|---|---|
+  | `UINoticeQueue` (`game/ui/ui_notice_queue.gd`, system) + `notice_window.tscn` (look) | a queue of modal notices on the Modal layer, shown one at a time, oldest first: "1 of N" top right, OK, "OK to all (n)" past three; emits `acknowledged(ids)`; holds nothing about inboxes or challenges. Each notice is a small content scene filled with `set_item(item, ctx)` | the inbox prompts now; 5k `run-completion`'s "Run completed!" on the main menu later; any future main-menu notice |
+  | `challenge_notice.tscn` (content for the queue) | the headline ("WEEKLY COMPLETED!" / "CHALLENGE COMPLETED!"), the challenge's name, "You were rewarded" + `RewardTile` | 4j's completions (same content, same queue) |
+  | `RewardTile` (`reward_tile.tscn`, `set_item({currency, amount, claimed})`) | a currency icon with its amount; dimmed with a check when claimed; sizes from the theme | the notice, mail attachments, the mail row's tile; later 4j's challenge rows and the Shop's prices |
+  | `MailRow` (`mail_row.tscn`, entry scene) | the sender tile (with a `RewardTile`), title (ellipsized), sender and age, the unread-or-unclaimed dot, the hover and selected states of the list entries | the mailbox |
+  | `MessageView` (`message_view.tscn`) | a read pane: title, sender and date bar, scrolling text, an attachment row of `RewardTile`s, an action row | the mailbox; later any long text with rewards (patch notes, an event's results) |
+  | `InboxScreen` (`inbox_screen.tscn`, inherits `menu_frame`) | composition only: the header (title, "n / 100 · m to claim", gems), the list window of `MailRow`s with Delete read and Claim all, a `MessageView` | |
+
+  The browser demo is the visual reference; numbers (sizes, colours) go in the theme, not in the scenes. `UINoticeQueue`,
+  `RewardTile` and `MessageView` get their own tests (`test_ui_notice_queue`, `test_reward_tile`, `test_message_view`).
+- **Icons** from our pack (`H:\assets\game-icons\ffffff\transparent\1x1\`), copied to `presentation/demo/cards/icons/<author>/`
+  and credited: screen header `delapouite/mailbox`, mail `delapouite/scroll-quill`, gems `lorc/cut-diamond`, delete
+  `delapouite/trash-can`, claimed `delapouite/check-mark`.
 - **Console (tool parity):** `inbox` (the summary), `inbox prompts`, `inbox ack <id|all>`, `inbox mail`, `inbox read
   <id|all>`, `inbox claim <id|all>`, `inbox delete <id|read>`, `open inbox`, `server inbox mail <player|me> "<title>"
   "<body>"`, `server gift <player|me> <gems> "<title>" "<body>"`, `wait inbox prompts <n> [s]`, `wait inbox claimed <id> [s]`.
@@ -364,6 +387,9 @@ prompts and mail per minute, held gems, parked). Alerts with unit tests in `infr
 
 - **Contracts (pure):** goldens for every new record; `GemsCredited` without `GiftId` byte-identical to today's golden; the
   `GiftSent` schema and the regenerated `GemsCredited` schema BACKWARD compatible (G11); the new error codes unique.
+- **UI components:** `test_ui_notice_queue` (order, "1 of N", OK to all past three, `acknowledged`), `test_reward_tile`,
+  `test_message_view`, `test_mail_row` (states), and the screens built only from them (a scene check: `InboxScreen`
+  inherits `menu_frame`).
 - **Inbox (`tests/Rpg.Inbox.Tests`, new; Testcontainers Postgres + Redpanda):** the mapping table row by row; grouping (I7);
   F1, F2, F7-F9, F12-F14, F16-F19, F21, F22; the summary (prompts oldest first, ≤ 20; mail waiting counts unread or
   unclaimed; prompts never in the mail list); the mail list (newest first, deleted never, `max`); ack, read, delete.

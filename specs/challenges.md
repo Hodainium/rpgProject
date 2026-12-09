@@ -25,7 +25,7 @@ player completed and what it pays; Economy only applies the payment. Two parts, 
 | J8 | The weekly set | **The catalog lists a weekly *pool*; the service draws `Challenges:WeeklyCount` (3) entries per week** by sorting the pool on `SHA-256(weekKey + ":" + entryId)` and taking the first N, plus every entry marked `always` (The Week's Party) | The same for every player, deterministic, no stored schedule, no RNG stream (a hash order over ids is a live-ops choice, not a game rule). An admin may pin a week's set by hand for an event. |
 | J9 | The weekly random party | **Decided (user, 2026-12-06): no run mode, checked on the run's result.** The week's party is **drawn by the service** from the catalog's `weeklyPartyPool` (class ids) the same way as J8: sort the pool on `SHA-256(weekKey + ":party:" + classId)`, take the first `Challenges:WeeklyPartySize` (4). Any ordinary verified **Won** run whose party is **exactly** that set (any order) completes it. The player plays it with **classes they own**; the row names the classes they are missing | Lending classes would widen the attack surface: the start endpoint would need an ownership exception it cannot check synchronously, so a client could start a "weekly-party" run with any classes and play a floor offline before the rejection, and the slice would add a run mode, a week seed and a new 2002 reason. Checking the verified result adds nothing to the run path. **Cost, accepted:** a player who lacks one of the four cannot complete that week's party. |
 | J10 | Counting starts with the slice | **`challenge_cutover` row written by the service's first migration**; a fact counts only if its run started at or after it (`ActionVerified.RunStartedAt`, added; `RunVerified.StartedAt`) | Decided (user, 2026-12-05). The new group reads `run.verified` from the earliest offset (kept forever) and 4b's backfill can re-send old facts: both are skipped by the cutover, not by offsets. |
-| J11 | Completion prompts | **Through the Inbox (spec `player-inbox`, 4e), not this service.** Each completed tier is a `challenge_completions` row and a `ChallengeCompleted` fact; the Inbox's group `rpg-inbox-challenges` turns it into a prompt ("WEEKLY COMPLETED!" or "CHALLENGE COMPLETED!", the challenge's name, the reward), shown on the main menu one at a time, Isaac style, never in the mailbox; the gems are already granted. Challenges has **no notices endpoints, no `acknowledged_at`, no error 1602** | One pipeline for every main-menu prompt (user, 2026-12-09); the prompt design approved for 4j moved to the inbox's `InboxPrompt`. |
+| J11 | Completion prompts | **Through the Inbox (spec `player-inbox`, 4e), not this service.** Each completed tier is a `challenge_completions` row and a `ChallengeCompleted` fact; the Inbox's group `rpg-inbox-challenges` turns it into a prompt ("WEEKLY COMPLETED!" or "CHALLENGE COMPLETED!", the challenge's name, the reward), shown on the main menu one at a time, Isaac style, never in the mailbox; the gems are already granted. Challenges has **no notices endpoints, no `acknowledged_at`, no error 1602** | One pipeline for every main-menu prompt (user, 2026-12-09); the prompt design approved for 4j moved to the inbox's `UINoticeQueue` with its `challenge_notice` content. |
 | J12 | Paying across the boundary | **Challenges publishes `ChallengeCompleted` on `challenge.facts` through its own outbox, in the transaction that records the completion; the Economy service (4h) applies it with a new consumer group `rpg-economy-grants`**: processed-event row + ledger row (unique idempotency key) + wallet + its `GemsCredited` fact (4h E15), one transaction in Economy's database, offset committed after. **`Settlement:Enabled` false pauses the grants as it pauses the payouts** (user, 2026-12-09: one money switch); the facts wait on `challenge.facts` | The standard cross-service exactly-once: transactional outbox on the producer, idempotent consumer on the receiver; no distributed transaction, no saga (nothing to compensate: a grant never fails for a business reason, only for a cap or currency violation, which is parked and alerted, never paid). The same pattern as 4h's run payouts (`RunFactsHandler`, `rpg-economy-runs`), here across two services' outboxes. The Inbox (4e) consumes the same topic and turns completions into prompt messages (J11). |
 | J13 | How the game reaches the service | **Through the API, as Economy (4h E2): `ChallengesProxy` maps each Challenges path as its own endpoint and forwards it with YARP's direct forwarder (`IHttpForwarder`)**, so the API's authentication and rate limits apply first and nothing unlisted is forwarded (never `/internal/**`). The client keeps one base URL and one token. The service validates the Keycloak token itself too (`Rpg.Hosting` `PlayerAuth`) and refuses service tokens outside `/internal/**` (`UseServiceTokenGuard()`, 403 1304) | The API is already the game's edge. Topology stays out of the client: moving the service or adding replicas changes the API's `Challenges:BaseUrl`, not the game. Challenges down gives 503 1501 on those paths only: no prompts, a "Challenges are unavailable" line on the screen, runs unaffected (F10). **Considered: the client calls :5300 directly** (a second base URL in the client, and rate limits twice). |
 | J14 | Shared code, not copies | **Built in 4h** (PR 1, PR 4a, PR 5): `Rpg.Hosting` holds `FactConsumerHost<THandler>` (batching, `FactFailure.Classify`, pause and retry, `FactParking<T>`, `FactRedrive<T>`), the outbox (`OutboxWriter`, `OutboxStore`, `OutboxRelay`, `KafkaOutboxSink`), the migration runner, `PlayerAuth`, `UseServiceTokenGuard()` and `ClientCredentialsTokens`. Challenges uses them as Economy does: its own consumer metrics behind `IFactConsumerMetrics` (`rpg_challenge_consumer_*`), its outbox and relay as `EconomyOutbox.cs` (its routing, its own Kafka producer that creates `challenge.facts`, the shared `rpg_outbox_*` gauges told apart by `job`), its runner lock key `rpg-chal` | Four consumers and two outboxes would otherwise be four and two copies of the hardest code in the backend. Economy (PR 5) is the template for a second service's outbox. |
@@ -151,7 +151,7 @@ service down (503): the screen shows "Challenges are unavailable right now." and
 ```
 challenge.facts ChallengeCompleted → Inbox group rpg-inbox-challenges (added in this slice, spec player-inbox 2.1)
   → one prompt message (challenge_reward: ChallengeId, Tier, TierCount, weekly from CycleKey, gems = Amount)
-main menu → the inbox's summary → InboxPrompt, one at a time (spec player-inbox 2.3)
+main menu → the inbox's summary → UINoticeQueue (challenge_notice), one at a time (spec player-inbox 2.3)
 ```
 - Built here: the consumer group and its row of the inbox's mapping table; nothing else in the client (the prompt, its read
   and its retry are 4e's). A retired rule (amount 0) publishes no `ChallengeCompleted`, so it makes no message (F16).
@@ -358,15 +358,14 @@ None (J15).
 - **UI (Part B), CommonUI/Lyra, approved from the browser demo (user, 2026-12-06):** everything on the existing framework
   (`UIScreen`, `UIList` with an entry scene, `UIPushButton`, `UIBackButton`, the Modal layer, the theme). Reusable pieces:
   - `ChallengeRow` (entry scene, `set_item(progress, ctx)`): icon, title, tier, subtitle (the criterion in words), a
-    `TierPips` strip, a progress bar with "value / next", the `RewardChip`, a state (in progress, tier done, complete, NEW).
-  - `TierPips` (one pip per tier, filled when done). `RewardChip` (gem icon + amount; reused by the
-    shop later).
+    `TierPips` strip, a progress bar with "value / next", the inbox's `RewardTile` (4e), a state (in progress, tier done, complete, NEW).
+  - `TierPips` (one pip per tier, filled when done).
   - `TabStrip` (CommonUI tab list: buttons bound to pages, previous/next with Q/E and LB/RB, the selected tab remembered).
   - `ChallengesScreen` (Menu layer): Back top left, title, the week's countdown, gems, **tabs Weekly · Kills · Bosses ·
     Completions** (user, 2026-12-06), Weekly first and open by default, one `UIList` per tab with group headers, a
     new-count badge per tab.
-  - No prompt of its own: completions pop up through the Inbox's `InboxPrompt` (4e, J11); `RewardChip` takes the look of
-    the inbox's `RewardTile`.
+  - No prompt of its own: completions pop up through the Inbox's `UINoticeQueue` with its `challenge_notice` (4e, J11);
+    rewards are shown with the inbox's `RewardTile` (4j builds no reward component of its own).
   - Main menu: a **Challenges** `UIPushButton` under Collection, with the "N new" badge and the offline text.
   - **Icons from our game-icons pack** (`H:\assets\game-icons\ffffff\transparent\1x1\`, white on transparent, tinted like
     the card icons), copied into `presentation/demo/cards/icons/<author>/` and credited: kills `lorc/crossed-swords`,
@@ -462,7 +461,7 @@ p95, completions per tab, parked on both sides). Alerts (with unit tests in `inf
 ## 7. Delivery
 
 - **Prerequisite: 4h `economy-split`**: met (merged #122-#130; the shared consumer host and outbox, J14).
-- **Prerequisite: 4e `player-inbox`**: the Inbox service, its handler and `InboxPrompt`; this slice adds the group
+- **Prerequisite: 4e `player-inbox`**: the Inbox service, its handler, `UINoticeQueue`, `challenge_notice` and `RewardTile`; this slice adds the group
   `rpg-inbox-challenges` and its mapping row (J11, 2.5).
 - **Part A, backend (`feat/challenges-backend`), in this order:** (1) contracts and the additive facts in Runs, with the
   Godot fact pieces (kills, milestones); (2) the `Rpg.Challenges` service, its database, compose profile and Dockerfile;
@@ -534,4 +533,4 @@ Decided by the user on 2026-12-09: order 4h → 4e → 4j, and every main-menu p
 its index, error 1602, F19 and F20, the `ChallengeNoticeDto` / `ChallengeNoticesResponse` / `ChallengeAckRequest` records,
 the `ChallengePrompt` component and its console commands, `rpg_challenge_notices_acked_total`, `test_challenge_prompts`. Added:
 the Inbox's group `rpg-inbox-challenges` on `challenge.facts` (J11, 2.5). The approved prompt design is the inbox's
-`InboxPrompt`; a completion's message names only the challenge, whether it is weekly, and the reward (user, 2026-12-09).
+`UINoticeQueue` (`challenge_notice`); a completion's message names only the challenge, whether it is weekly, and the reward (user, 2026-12-09).
