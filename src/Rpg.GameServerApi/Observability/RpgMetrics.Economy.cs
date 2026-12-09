@@ -19,7 +19,7 @@ public sealed partial class RpgMetrics
             description: "Runs' calls to Economy, by call (run_start | fence) and outcome (ok | refused | unavailable | breaker_open).",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5] });
         _proxyRequests = meter.CreateCounter<long>("rpg.proxy_requests",
-            description: "Requests the API forwarded to another service, by route (economy) and status class (2xx | 4xx | 5xx).");
+            description: "Requests the API forwarded to another service, by route (economy | inbox | inbox-admin) and status class (2xx | 4xx | 5xx).");
         meter.CreateObservableGauge("rpg.economy_breaker_open",
             () => _breakerOpen is { } open ? [new Measurement<int>(open() ? 1 : 0)] : Array.Empty<Measurement<int>>(),
             description: "1 while the breaker in front of Economy is open (server run starts are being refused, spec economy-split E9).");

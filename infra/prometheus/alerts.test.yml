@@ -168,3 +168,65 @@ tests:
   - eval_time: 6m
     alertname: EconomyFactsDeadLettered
     exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: rpg_inbox_consumer_lag{job="rpg-inbox",group="rpg-inbox-economy"}
+    values: 0 0 5+5x20 0x10
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: InboxLagging
+    exp_alerts: []
+  - eval_time: 15m
+    alertname: InboxLagging
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-inbox
+        group: rpg-inbox-economy
+      exp_annotations:
+        summary: The Inbox is behind on the economy facts
+        description: "The rpg-inbox-economy backlog on economy.facts keeps growing: reward prompts and gift mail show late (nothing is lost: the facts wait on the topic, and claims still pay through Economy). Check Rpg.Inbox (:5500 /health/ready, its logs: inbox.apply spans) and its Postgres."
+  - eval_time: 30m
+    alertname: InboxLagging
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: up{job="rpg-inbox",instance="host.docker.internal:5500"}
+    values: 1 1 0 0 0 1x5
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: InboxDown
+    exp_alerts: []
+  - eval_time: 4m
+    alertname: InboxDown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-inbox
+        instance: host.docker.internal:5500
+      exp_annotations:
+        summary: The Inbox service is down
+        description: "Prometheus cannot scrape Rpg.Inbox (:5500). The inbox paths answer 503 1501: no prompts, a plain Inbox button; runs, rewards and claims go on. Facts wait on economy.facts. Check the service and its Postgres."
+  - eval_time: 7m
+    alertname: InboxDown
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: rpg_inbox_parked{job="rpg-inbox"}
+    values: 0 1 1 0x5
+  alert_rule_test:
+  - eval_time: 0m
+    alertname: InboxParked
+    exp_alerts: []
+  - eval_time: 1m
+    alertname: InboxParked
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-inbox
+      exp_annotations:
+        summary: The Inbox parked an economy fact
+        description: "A fact failed for its content: it is in inbox_parked_events (reason, attempts) and on inbox.dlq, and its prompt or mail is missing. Fix the cause, then POST /api/v1/admin/inbox/redrive (ops-admin; the API forwards it to the Inbox)."
+  - eval_time: 4m
+    alertname: InboxParked
+    exp_alerts: []

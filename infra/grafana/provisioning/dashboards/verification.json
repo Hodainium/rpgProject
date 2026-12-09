@@ -318,6 +318,111 @@
           "legendFormat": "parked"
         }
       ]
+    },
+    {
+      "id": 20,
+      "type": "row",
+      "title": "Inbox (spec player-inbox 5)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 64
+      },
+      "panels": []
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Inbox: consumer lag and parked facts",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 65
+      },
+      "targets": [
+        {
+          "expr": "rpg_inbox_consumer_lag{group=\"rpg-inbox-economy\"}",
+          "legendFormat": "lag (economy.facts)"
+        },
+        {
+          "expr": "rpg_inbox_parked",
+          "legendFormat": "parked"
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Inbox: fact to prompt or mail delay (p50 / p95, s)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 65
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_inbox_fact_delay_seconds_bucket[5m])))",
+          "legendFormat": "p50"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_inbox_fact_delay_seconds_bucket[5m])))",
+          "legendFormat": "p95"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Inbox: prompts and mail made, per minute (by result)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 73
+      },
+      "targets": [
+        {
+          "expr": "sum by (result) (rate(rpg_inbox_facts_total{result=~\"prompt|added|mail|claimed\"}[5m])) * 60",
+          "legendFormat": "{{result}}"
+        },
+        {
+          "expr": "sum(rate(rpg_inbox_prompts_acked_total[5m])) * 60",
+          "legendFormat": "prompts acknowledged"
+        },
+        {
+          "expr": "sum(rate(rpg_inbox_mail_read_total[5m])) * 60",
+          "legendFormat": "mail read"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Gifts: held gems, sent and claimed per minute",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 73
+      },
+      "targets": [
+        {
+          "expr": "rpg_economy_gifts_held_gems",
+          "legendFormat": "held gems"
+        },
+        {
+          "expr": "sum by (result) (rate(rpg_economy_gifts_sent_total[5m])) * 60",
+          "legendFormat": "sent: {{result}}"
+        },
+        {
+          "expr": "sum by (result) (rate(rpg_economy_gift_claims_total[5m])) * 60",
+          "legendFormat": "claims: {{result}}"
+        }
+      ]
     }
   ]
 }

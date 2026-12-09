@@ -10,6 +10,7 @@ using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Battle;
 using Rpg.GameServerApi.Economy;
 using Rpg.GameServerApi.Health;
+using Rpg.GameServerApi.Inbox;
 using Rpg.GameServerApi.Infrastructure;
 using Rpg.GameServerApi.Migrations;
 using Rpg.GameServerApi.Observability;
@@ -92,6 +93,8 @@ builder.Services.AddStepVerification();
 // Spec economy-split E2, E7, E10 (PR 4b): Economy is its own service (Rpg.EconomyApi, :5400). The API forwards the economy paths
 // to it and calls it at a run start and an abandon (behind a circuit breaker); it pays verified battles from run.verified itself.
 builder.Services.AddEconomyLink();
+// Spec player-inbox I11 (4e): the Inbox is its own service (Rpg.Inbox, :5500); the API forwards the inbox paths to it.
+builder.Services.AddInboxLink();
 // Spec game-analytics G12: the one-time, throttled backfill of the run facts before the cutover (started by an operator).
 builder.Services.AddOptions<BackfillOptions>().BindConfiguration(BackfillOptions.Section)
     .Validate(o => o.BatchRuns >= 1 && o.MaxUnpublished >= 0 && o.Interval > TimeSpan.Zero && o.IdlePoll > TimeSpan.Zero
@@ -184,6 +187,7 @@ app.MapGet("/api/v1/info", (BuildInfo build, TimeProvider clock) =>
 app.MapAuthEndpoints();
 app.MapRunEndpoints();
 app.MapEconomyProxy();   // spec economy-split E2: the economy paths, forwarded to Economy (never /internal/**)
+app.MapInboxProxy();     // spec player-inbox I11: the inbox paths, forwarded to the Inbox
 app.MapPresenceEndpoints();
 app.MapRedriveEndpoints();
 app.MapRunRejectEndpoints();   // spec economy-split E19

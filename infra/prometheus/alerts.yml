@@ -182,6 +182,35 @@ groups:
           summary: "The analytics views have not been refreshed for 10 minutes"
           description: "The dashboard's numbers are stale: no replica holds the refresher's lock or every refresh fails (see the Rpg.Analytics log, rpg_analytics_refresh_seconds)."
 
+  # Spec player-inbox 5 (4e): the Inbox service (consumer group rpg-inbox-economy on economy.facts, its own database).
+  - name: inbox
+    rules:
+      - alert: InboxLagging
+        expr: rpg_inbox_consumer_lag > 0 and deriv(rpg_inbox_consumer_lag[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Inbox is behind on the economy facts"
+          description: "The rpg-inbox-economy backlog on economy.facts keeps growing: reward prompts and gift mail show late (nothing is lost: the facts wait on the topic, and claims still pay through Economy). Check Rpg.Inbox (:5500 /health/ready, its logs: inbox.apply spans) and its Postgres."
+      - alert: InboxDown
+        expr: up{job="rpg-inbox"} == 0
+        for: 1m
+        labels:
+          # Warning, not critical: prompts and mail show late, but runs, rewards and claims go on (spec player-inbox 5).
+          severity: warning
+        annotations:
+          summary: "The Inbox service is down"
+          description: "Prometheus cannot scrape Rpg.Inbox (:5500). The inbox paths answer 503 1501: no prompts, a plain Inbox button; runs, rewards and claims go on. Facts wait on economy.facts. Check the service and its Postgres."
+      - alert: InboxParked
+        expr: rpg_inbox_parked > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Inbox parked an economy fact"
+          description: "A fact failed for its content: it is in inbox_parked_events (reason, attempts) and on inbox.dlq, and its prompt or mail is missing. Fix the cause, then POST /api/v1/admin/inbox/redrive (ops-admin; the API forwards it to the Inbox)."
+
   # Spec player-auth 5: identity.
   - name: identity
     rules:

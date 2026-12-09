@@ -61,7 +61,29 @@ public class EconomyFactContractTests
             "economy-fact-player-session-started.v1.json",
             Envelope(EconomyFactTypes.PlayerSessionStarted, "c28f61c9-cf0d-5d83-8088-718394a516c7", new PlayerSessionStarted(7))
         },
+        // Spec player-inbox 3.2: a gift held for the player, and its claim (GemsCredited with the additive GiftId).
+        {
+            "economy-fact-gift-sent.v1.json",
+            Envelope(EconomyFactTypes.GiftSent, "d3906fda-d01e-5e94-9199-8294a5b617d8",
+                new GiftSent(Gift, 50, "Sorry for the downtime", "Thanks for playing: here are some gems.", "developers"))
+        },
+        {
+            "economy-fact-gems-credited-gift-claim.v1.json",
+            Envelope(EconomyFactTypes.GemsCredited, "e4a170eb-e12f-5fa5-8aaa-93a5b6c728e9",
+                new GemsCredited(50, 175, GemsCreditedReasons.GiftClaim, null, null, null, null, null, 19, Gift))
+        },
     };
+
+    private static readonly Guid Gift = Guid.Parse("019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a88");
+
+    /// <summary>Spec player-inbox 3.2: a credit without a gift writes no giftId, so every earlier GemsCredited is byte-identical.</summary>
+    [Fact]
+    public void GemsCredited_WithoutAGift_WritesNoGiftId()
+    {
+        var json = JsonSerializer.Serialize(new GemsCredited(300, 300, GemsCreditedReasons.Refund, null, null, null, null, null, 9),
+            RpgJson.Options);
+        Assert.DoesNotContain("giftId", json, StringComparison.Ordinal);
+    }
 
     [Theory]
     [MemberData(nameof(Goldens))]
@@ -90,11 +112,11 @@ public class EconomyFactContractTests
     public void TheTopicTypesAndReasons_ArePinned()
     {
         Assert.Equal("economy.facts", EconomyFactTopics.EconomyFacts);
-        Assert.Equal(["GemsCredited", "PackBought", "PackOpened", "PackRefunded", "CardDusted", "CardCrafted", "PlayerSessionStarted"],
-            EconomyFactTypes.All);
-        Assert.Equal(("completion_mark", "challenge_grant", "refund", "admin_grant"),
+        Assert.Equal(["GemsCredited", "PackBought", "PackOpened", "PackRefunded", "CardDusted", "CardCrafted", "PlayerSessionStarted",
+            "GiftSent"], EconomyFactTypes.All);
+        Assert.Equal(("completion_mark", "challenge_grant", "refund", "admin_grant", "gift_claim"),
             (GemsCreditedReasons.CompletionMark, GemsCreditedReasons.ChallengeGrant, GemsCreditedReasons.Refund,
-             GemsCreditedReasons.AdminGrant));
+             GemsCreditedReasons.AdminGrant, GemsCreditedReasons.GiftClaim));
         Assert.Empty(EconomyFactTypes.All.Intersect(FactTypes.All));   // one label space for every fact counter
     }
 
@@ -107,6 +129,7 @@ public class EconomyFactContractTests
         { EconomyFactTypes.CardDusted, typeof(FactEnvelope<CardDusted>) },
         { EconomyFactTypes.CardCrafted, typeof(FactEnvelope<CardCrafted>) },
         { EconomyFactTypes.PlayerSessionStarted, typeof(FactEnvelope<PlayerSessionStarted>) },
+        { EconomyFactTypes.GiftSent, typeof(FactEnvelope<GiftSent>) },
     };
 
     [Theory]

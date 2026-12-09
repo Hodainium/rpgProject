@@ -13,6 +13,7 @@
     <Project Path="src/Rpg.EconomyApi/Rpg.EconomyApi.csproj" />
     <Project Path="src/Rpg.GameServerApi/Rpg.GameServerApi.csproj" />
     <Project Path="src/Rpg.Hosting/Rpg.Hosting.csproj" />
+    <Project Path="src/Rpg.Inbox/Rpg.Inbox.csproj" />
     <Project Path="src/Rpg.Verification/Rpg.Verification.csproj" />
     <Project Path="src/Rpg.VerifierWorker/Rpg.VerifierWorker.csproj" />
   </Folder>
@@ -23,6 +24,7 @@
     <Project Path="tests/Rpg.EconomyApi.Tests/Rpg.EconomyApi.Tests.csproj" />
     <Project Path="tests/Rpg.GameServerApi.Tests/Rpg.GameServerApi.Tests.csproj" />
     <Project Path="tests/Rpg.Hosting.Tests/Rpg.Hosting.Tests.csproj" />
+    <Project Path="tests/Rpg.Inbox.Tests/Rpg.Inbox.Tests.csproj" />
     <Project Path="tests/Rpg.VerifierWorker.Tests/Rpg.VerifierWorker.Tests.csproj" />
   </Folder>
 </Solution>

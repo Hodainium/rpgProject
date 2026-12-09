@@ -23,8 +23,11 @@ public static class EconomyFactTypes
     public const string CardCrafted = "CardCrafted";
     public const string PlayerSessionStarted = "PlayerSessionStarted";
 
+    /// <summary>An operator's gift held for a player (spec player-inbox 2.2).</summary>
+    public const string GiftSent = "GiftSent";
+
     public static readonly IReadOnlyList<string> All =
-        [GemsCredited, PackBought, PackOpened, PackRefunded, CardDusted, CardCrafted, PlayerSessionStarted];
+        [GemsCredited, PackBought, PackOpened, PackRefunded, CardDusted, CardCrafted, PlayerSessionStarted, GiftSent];
 }
 
 /// <summary>Why gems were credited (<see cref="GemsCredited.Reason"/>): a small fixed set.</summary>
@@ -41,6 +44,9 @@ public static class GemsCreditedReasons
 
     /// <summary>The Development-only admin gem grant (spec economy-split PR 4b); never in a deployment.</summary>
     public const string AdminGrant = "admin_grant";
+
+    /// <summary>A held gift claimed by its player (spec player-inbox 2.3); the fact carries its <c>GiftId</c>.</summary>
+    public const string GiftClaim = "gift_claim";
 }
 
 /// <summary>v1. Gems added to the wallet.</summary>
@@ -54,8 +60,12 @@ public static class GemsCreditedReasons
 /// <param name="AccountVersion">The account's version after this change (<c>wallets.account_version</c>, one up on every wallet change):
 /// every <c>*After</c> field is "as of this version", so a consumer drops a fact older than the newest it has seen (a redriven fact
 /// arrives after newer ones, spec economy-split PR 5).</param>
+/// <param name="GiftId">The gift claimed (reason <c>gift_claim</c> only, spec player-inbox 3.2): additive and omitted when null, so
+/// every other credit's JSON is what it was (schema v1, BACKWARD compatible).</param>
 public sealed record GemsCredited(int Amount, long BalanceAfter, string Reason, string? ChallengeId, string? CharacterId,
-    string? BattleId, string? CycleKey, int? RuleVersion, long AccountVersion);
+    string? BattleId, string? CycleKey, int? RuleVersion, long AccountVersion,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Guid? GiftId = null);
 
 /// <summary>v1. Packs bought with gems (spec pack-shop 2.1).</summary>
 /// <param name="PriceEach">The price of one pack, of the type's version on sale.</param>
@@ -105,3 +115,10 @@ public sealed record CardCrafted(string CardId, string Rarity, int Cost, long Du
 
 /// <summary>v1. An account session started (spec account-session 2.1): every older session is fenced from now on.</summary>
 public sealed record PlayerSessionStarted(long Session);
+
+/// <summary>
+/// v1. An operator sent a player a gift (spec player-inbox 2.2); its gems are held by Economy until the player claims them (a
+/// <see cref="GemsCredited"/> with reason <c>gift_claim</c> and this <paramref name="GiftId"/>). No wallet change, so no account
+/// version: the Inbox turns it into mail.
+/// </summary>
+public sealed record GiftSent(Guid GiftId, int Gems, string Title, string Body, string Sender);

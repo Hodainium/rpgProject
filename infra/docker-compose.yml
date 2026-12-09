@@ -3,6 +3,7 @@
 #   With Prom + Grafana:  docker compose --profile observability up -d   (also Redpanda Console on 127.0.0.1:8088)
 #   With Analytics:       docker compose --profile analytics up -d   (its own Postgres and the service on :5200)
 #   With Economy:         docker compose --profile economy up -d     (its own Postgres and the service on :5400)
+#   With the Inbox:       docker compose --profile inbox up -d       (its own Postgres and the service on :5500)
 # All ports bind to 127.0.0.1 only.
 name: rpg
 
@@ -324,9 +325,58 @@ services:
       timeout: 3s
       retries: 30
 
+  # Spec player-inbox I1 (4e): the Inbox's own Postgres server (prompts, mail, its processed and parked events). No other service
+  # connects to it, and it connects to no other. Published on 5436 for the service on the host (tools/dev_stack.sh).
+  inbox-postgres:
+    image: postgres:16-alpine
+    profiles: ["inbox"]
+    environment:
+      POSTGRES_USER: inbox
+      POSTGRES_PASSWORD: ${INBOX_POSTGRES_PASSWORD:-}   # required for this profile only (see .env.example)
+      POSTGRES_DB: rpg_inbox
+    ports:
+      - "127.0.0.1:5436:5432"
+    volumes:
+      - inboxdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inbox -d rpg_inbox"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Spec player-inbox I1 (4e): the Inbox service in a container (economy.facts into prompts and mail, the read API on :5500).
+  # The API forwards the inbox paths to it (I11). dev_stack.sh runs it on the host instead (same port): start one or the other.
+  #   docker compose --profile inbox up -d --build inbox
+  inbox:
+    profiles: ["inbox"]
+    build:
+      context: ..
+      dockerfile: infra/inbox/Dockerfile
+    environment:
+      ConnectionStrings__Inbox: Host=inbox-postgres;Database=rpg_inbox;Username=inbox;Password=${INBOX_POSTGRES_PASSWORD:-}
+      Kafka__BootstrapServers: redpanda:9092
+      Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
+      Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
+      Auth__RequireHttpsMetadata: "false"
+      ASPNETCORE_ENVIRONMENT: ${INBOX_ENVIRONMENT:-Development}
+      Urls: http://0.0.0.0:5500
+    ports:
+      - "127.0.0.1:5500:5500"
+    depends_on:
+      inbox-postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:5500/health/ready || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+
 volumes:
   analyticsdata:
   economydata:
+  inboxdata:
   pgdata:
   keycloakdata:
   grafanadata:
