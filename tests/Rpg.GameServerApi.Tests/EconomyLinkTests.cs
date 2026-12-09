@@ -460,6 +460,125 @@ public class EconomyLinkTests(StackFixture stack)
         Assert.Empty(factory.Economy.Requests);
     }
 
+    /// <summary>
+    /// Spec player-inbox I11 (4e): the inbox paths reach the Inbox unchanged (token, query, body), the gift paths reach Economy, and
+    /// the route labels name the service.
+    /// </summary>
+    [Fact]
+    public async Task InboxProxy_ForwardsTheInboxPaths()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack);
+        var token = factory.TokenFor("alice").AccessToken;
+        using var http = factory.CreateClient();
+        http.DefaultRequestHeaders.Authorization = new("Bearer", token);
+
+        foreach (var (method, path) in new[]
+                 {
+                     (HttpMethod.Get, "/api/v1/inbox/summary"), (HttpMethod.Get, "/api/v1/inbox/mail?limit=5"),
+                     (HttpMethod.Post, "/api/v1/inbox/prompts/ack"), (HttpMethod.Post, "/api/v1/inbox/mail/read"),
+                     (HttpMethod.Post, "/api/v1/inbox/mail/delete"), (HttpMethod.Post, "/api/v1/admin/inbox/mail"),
+                     (HttpMethod.Post, "/api/v1/admin/inbox/redrive"),
+                 })
+        {
+            using var request = new HttpRequestMessage(method, path);
+            if (method == HttpMethod.Post)
+            {
+                request.Content = JsonContent.Create(new { ids = new[] { 7 } });
+            }
+
+            using var response = await http.SendAsync(request, Ct);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        using (var claim = await http.PostAsJsonAsync("/api/v1/economy/gifts/claim", new { giftIds = new[] { Guid.NewGuid() } }, Ct))
+        using (var send = await http.PostAsJsonAsync("/api/v1/admin/economy/gifts", new { gems = 5 }, Ct))
+        {
+            Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), (claim.StatusCode, send.StatusCode));
+        }
+
+        var forwarded = factory.Inbox.Requests.ToList();
+        Assert.Equal(7, forwarded.Count);
+        Assert.All(forwarded, r => Assert.Equal($"Bearer {token}", r.Authorization));
+        Assert.Contains(forwarded, r => r.PathAndQuery == "/api/v1/inbox/mail?limit=5");
+        Assert.Contains(forwarded, r => r.PathAndQuery == "/api/v1/inbox/prompts/ack" && r.Body!.Contains("\"ids\":[7]", StringComparison.Ordinal));
+        Assert.Single(factory.Economy.RequestsTo("/api/v1/economy/gifts/claim"));
+        Assert.Single(factory.Economy.RequestsTo("/api/v1/admin/economy/gifts"));
+        var metrics = await PollMetricsAsync(factory, text => text.Contains("route=\"inbox-admin\""));
+        Assert.Contains("route=\"inbox\"", metrics);
+    }
+
+    /// <summary>
+    /// Review: the Economy and Inbox addresses have no default, so a deployment that forgets one refuses to start instead of
+    /// forwarding to localhost and answering every call 503.
+    /// </summary>
+    [Theory]
+    [InlineData("Economy:BaseUrl")]
+    [InlineData("Inbox:BaseUrl")]
+    public async Task AMissingServiceAddress_RefusesToStart(string key)
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: new Dictionary<string, string?> { [key] = "" });
+
+        var error = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+
+        Assert.Contains(key.Split(':')[0] + ": BaseUrl required", error.ToString()
+            + (error is Microsoft.Extensions.Options.OptionsValidationException o ? string.Join("\n", o.Failures) : ""));
+    }
+
+    /// <summary>F9: the Inbox unreachable answers 503 1501 with a Retry-After on its paths only; runs and the economy are untouched.</summary>
+    [Fact]
+    public async Task ProxyAnswers503_WhenInboxDown()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack);
+        var client = await ClientAsync(factory, "alice");
+        factory.Inbox.Down = true;
+
+        var refused = await RefusedAsync(() => client.GetInboxSummaryAsync(Ct));
+
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, ApiErrors.ServiceUnavailable), (refused.StatusCode, refused.ErrorCode));
+        Assert.Equal(TimeSpan.FromSeconds(5), refused.RetryAfter);
+        await client.GetCurrentRunAsync(Ct);
+        await client.GetWalletAsync(Ct);
+    }
+
+    /// <summary>F10: Economy down when Claim is pressed: 503 1501 and nothing reaches it; the Inbox is not involved.</summary>
+    [Fact]
+    public async Task ClaimWhileEconomyDown_ChangesNothing()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack);
+        var client = await ClientAsync(factory, "alice");
+        factory.Economy.Down = true;
+
+        var refused = await RefusedAsync(() => client.ClaimGiftsAsync(new(Guid.NewGuid(), [Guid.NewGuid()], 1), Ct));
+
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, ApiErrors.ServiceUnavailable), (refused.StatusCode, refused.ErrorCode));
+        Assert.Empty(factory.Inbox.Requests);
+    }
+
+    /// <summary>I11: the Inbox's paths need a token at the API, and the inbox writes are in the actions bucket (reads are not).</summary>
+    [Fact]
+    public async Task InboxProxy_AnonymousAndRateLimits()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: new Dictionary<string, string?>
+        {
+            ["RateLimit:Buckets:actions:Capacity"] = "1", ["RateLimit:Buckets:actions:RefillPerSecond"] = "0.001",
+        });
+        using var anonymous = await factory.CreateClient().GetAsync("/api/v1/inbox/summary", Ct);
+        using var http = factory.CreateClient();
+        http.DefaultRequestHeaders.Authorization = new("Bearer", factory.TokenFor($"rl-{Guid.NewGuid():N}").AccessToken);
+
+        using var first = await http.PostAsJsonAsync("/api/v1/inbox/mail/read", new { ids = new[] { 1 } }, Ct);
+        using var second = await http.PostAsJsonAsync("/api/v1/inbox/mail/read", new { ids = new[] { 1 } }, Ct);
+        for (var i = 0; i < 3; i++)
+        {
+            using var read = await http.GetAsync("/api/v1/inbox/summary", Ct);
+            Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Equal((HttpStatusCode.OK, HttpStatusCode.TooManyRequests), (first.StatusCode, second.StatusCode));
+        Assert.Single(factory.Inbox.RequestsTo("/api/v1/inbox/mail/read"));
+    }
+
     /// <summary>E2: the API keeps the per-player rate limits on the forwarded account actions; a refused request never reaches Economy.</summary>
     [Fact]
     public async Task Proxy_KeepsTheRateLimits()

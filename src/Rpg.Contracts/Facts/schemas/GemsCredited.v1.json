@@ -91,6 +91,14 @@
             "integer"
           ],
           "pattern": "^-?(?:0|[1-9]\\d*)$"
+        },
+        "giftId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid",
+          "default": null
         }
       },
       "required": [

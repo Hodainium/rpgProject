@@ -52,6 +52,9 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
     private readonly Counter<long> _runLockFacts;
     private readonly Counter<long> _outboxPublished;
     private readonly Histogram<double> _outboxPublishDuration;
+    private readonly Counter<long> _giftsSent;
+    private readonly Counter<long> _giftClaims;
+    private long _giftsHeldGems = -1;
     private volatile OutboxCounts? _outbox;   // one reference: never read half written
     private long _packsOwned = -1;
     private long _cardsOwned = -1;
@@ -104,7 +107,7 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
         _completionMarks = meter.CreateCounter<long>("rpg.completion_marks", description: "Completion marks claimed by the payouts, by result (new | existing).");
         _payouts = meter.CreateCounter<long>("rpg.economy_payouts",
             description: "Verified battles the payout consumer looked at, by result (granted | already_marked | no_rule | retired | expired | bad_id | no_facts | no_reward).");
-        _gemsPaid = meter.CreateCounter<long>("rpg.economy_gems_paid", description: "Gems paid for verified battles.");
+        _gemsPaid = meter.CreateCounter<long>("rpg.economy_gems_paid", description: "Gems paid: for verified battles, and for claimed gifts (spec player-inbox 5; rpg_economy_gift_claims_total tells them apart).");
         _payoutDelay = meter.CreateHistogram<double>("rpg.economy_payout_delay", unit: "s",
             description: "From a battle's ActionVerified (its occurred-at) to its payout committed.",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 300] });
@@ -141,8 +144,39 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
         meter.CreateObservableGauge("rpg.outbox_dead_lettered",
             () => _outbox is { } o ? [new Measurement<long>(o.Dead, Kafka)] : Array.Empty<Measurement<long>>(),
             description: "economy_outbox rows dead-lettered (a missing topic, an unreadable row) and waiting for a human.");
+        // Spec player-inbox 5: gifts held until claimed. Claims add their gems to rpg_economy_gems_paid.
+        _giftsSent = meter.CreateCounter<long>("rpg.economy_gifts_sent", description: "Gifts held for a player by an operator's send, by result (sent | duplicate | invalid).");
+        _giftClaims = meter.CreateCounter<long>("rpg.economy_gift_claims", description: "Gifts claimed by players, by result (paid | already | paused).");
+        meter.CreateObservableGauge("rpg.economy_gifts_held_gems",
+            () => Interlocked.Read(ref _giftsHeldGems) is var gems and >= 0 ? [new Measurement<long>(gems)] : Array.Empty<Measurement<long>>(),
+            description: "Gems held in gifts not claimed yet.");
         RunFacts = new RunFactsConsumerMetrics(meter);
     }
+
+    /// <param name="result">sent | duplicate | invalid | reused.</param>
+    public void GiftSent(string result, int gifts)
+    {
+        if (gifts > 0 || result is "invalid" or "reused")
+        {
+            _giftsSent.Add(Math.Max(1, gifts), new KeyValuePair<string, object?>("result", result));
+        }
+    }
+
+    /// <param name="result">paid | already | paused.</param>
+    public void GiftClaim(string result, int gifts, int gems)
+    {
+        if (gifts > 0 || result == "paused")
+        {
+            _giftClaims.Add(Math.Max(1, gifts), new KeyValuePair<string, object?>("result", result));
+        }
+
+        if (gems > 0)
+        {
+            _gemsPaid.Add(gems);
+        }
+    }
+
+    public void SetGiftsHeldGems(long gems) => Interlocked.Exchange(ref _giftsHeldGems, gems);
 
     private static readonly KeyValuePair<string, object?> Kafka = new("destination", OutboxDestination.Kafka);
 

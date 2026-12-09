@@ -19,8 +19,9 @@ public sealed class EconomyOptions
 {
     public const string Section = "Economy";
 
-    /// <summary>The Economy service (:5400). Both the proxy (E2) and the internal calls (E7, E10) go there.</summary>
-    public string BaseUrl { get; set; } = "http://127.0.0.1:5400";
+    /// <summary>The Economy service (:5400). Both the proxy (E2) and the internal calls (E7, E10) go there. Required, no default:
+    /// a deployment without it must not start (Development sets it).</summary>
+    public string BaseUrl { get; set; } = "";
 
     /// <summary>One run-start or fence call, token included (E7: 3 s).</summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(3);

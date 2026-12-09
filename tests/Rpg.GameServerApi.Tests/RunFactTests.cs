@@ -442,6 +442,7 @@ public class RunFactTests(StackFixture stack)
         (EconomyFactTypes.CardDusted, typeof(FactEnvelope<CardDusted>)),
         (EconomyFactTypes.CardCrafted, typeof(FactEnvelope<CardCrafted>)),
         (EconomyFactTypes.PlayerSessionStarted, typeof(FactEnvelope<PlayerSessionStarted>)),
+        (EconomyFactTypes.GiftSent, typeof(FactEnvelope<GiftSent>)),   // spec player-inbox 3.5
     ];
 
     private static string Generate(Type envelope) => RpgJson.Options.GetJsonSchemaAsNode(envelope).ToJsonString();

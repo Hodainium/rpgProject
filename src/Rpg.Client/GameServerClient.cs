@@ -7,6 +7,7 @@ using Rpg.Contracts.Auth;
 using Rpg.Contracts.Battle;
 using Rpg.Contracts.Cards;
 using Rpg.Contracts.Economy;
+using Rpg.Contracts.Inbox;
 using Rpg.Contracts.Presence;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
@@ -185,6 +186,50 @@ public sealed class GameServerClient(HttpClient http, string? accessToken = null
     /// <summary>GET /api/v1/admin/card-rates (economy-admin): the latest version of every rarity's rates.</summary>
     public Task<CardRateListResponse> ListCardRatesAsync(CancellationToken ct = default) =>
         RequiredAsync<CardRateListResponse>(HttpMethod.Get, "api/v1/admin/card-rates", null, ct);
+
+    // ---- Inbox (spec player-inbox, slice 4e) -------------------------------------------------------------------------
+
+    /// <summary>GET /api/v1/inbox/summary: the waiting prompts (oldest first, at most 20) and the mail counts (503 1501: Inbox down).</summary>
+    public Task<InboxSummaryResponse> GetInboxSummaryAsync(CancellationToken ct = default) =>
+        RequiredAsync<InboxSummaryResponse>(HttpMethod.Get, "api/v1/inbox/summary", null, ct);
+
+    /// <summary>GET /api/v1/inbox/mail?limit=&amp;before=: a page of mail, newest first (the next page: its <c>NextBefore</c>).</summary>
+    public Task<InboxMailResponse> GetInboxMailAsync(int limit = 100, long? before = null, CancellationToken ct = default) =>
+        RequiredAsync<InboxMailResponse>(HttpMethod.Get,
+            before is { } cursor ? $"api/v1/inbox/mail?limit={limit}&before={cursor}" : $"api/v1/inbox/mail?limit={limit}", null, ct);
+
+    /// <summary>POST /api/v1/inbox/prompts/ack (204): the prompts, at the versions shown, are gone from the summary.</summary>
+    public Task AckInboxPromptsAsync(InboxAckRequest request, CancellationToken ct = default) =>
+        SendAsync<object>(HttpMethod.Post, "api/v1/inbox/prompts/ack", JsonContent.Create(request, options: RpgJson.Options), ct,
+            allowNoContent: true);
+
+    /// <summary>POST /api/v1/inbox/mail/read (204).</summary>
+    public Task MarkMailReadAsync(InboxIdsRequest request, CancellationToken ct = default) =>
+        SendAsync<object>(HttpMethod.Post, "api/v1/inbox/mail/read", JsonContent.Create(request, options: RpgJson.Options), ct,
+            allowNoContent: true);
+
+    /// <summary>POST /api/v1/inbox/mail/delete (204): read and claimed mail only.</summary>
+    public Task DeleteMailAsync(InboxDeleteRequest request, CancellationToken ct = default) =>
+        SendAsync<object>(HttpMethod.Post, "api/v1/inbox/mail/delete", JsonContent.Create(request, options: RpgJson.Options), ct,
+            allowNoContent: true);
+
+    /// <summary>
+    /// POST /api/v1/economy/gifts/claim (Economy, an account action): pays the caller's unclaimed gifts. Retrying with the same key
+    /// returns the stored answer and pays once; 409 1704 while claims are paused, 409 1412 from an older session.
+    /// </summary>
+    public Task<GiftClaimResponse> ClaimGiftsAsync(GiftClaimRequest request, CancellationToken ct = default) =>
+        RequiredAsync<GiftClaimResponse>(HttpMethod.Post, "api/v1/economy/gifts/claim",
+            JsonContent.Create(request, options: RpgJson.Options), ct);
+
+    /// <summary>POST /api/v1/admin/inbox/mail (ops-admin): text-only mail to 1..100 players.</summary>
+    public Task<InboxSendResponse> SendInboxMailAsync(InboxMailSendRequest request, CancellationToken ct = default) =>
+        RequiredAsync<InboxSendResponse>(HttpMethod.Post, "api/v1/admin/inbox/mail",
+            JsonContent.Create(request, options: RpgJson.Options), ct);
+
+    /// <summary>POST /api/v1/admin/economy/gifts (economy-admin): gems held for 1..100 players until they claim them.</summary>
+    public Task<GiftSendResponse> SendGiftAsync(GiftSendRequest request, CancellationToken ct = default) =>
+        RequiredAsync<GiftSendResponse>(HttpMethod.Post, "api/v1/admin/economy/gifts",
+            JsonContent.Create(request, options: RpgJson.Options), ct);
 
     /// <summary>POST /api/v1/presence: the heartbeat (204).</summary>
     public Task HeartbeatAsync(PresenceRequest request, CancellationToken ct = default) =>

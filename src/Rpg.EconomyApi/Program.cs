@@ -40,6 +40,15 @@ builder.Services.AddOptions<CardOptions>().BindConfiguration(CardOptions.Section
     .ValidateOnStart();
 builder.Services.AddOptions<MonitorOptions>().BindConfiguration(MonitorOptions.Section);
 builder.Services.AddSettlementOptions();
+// Spec player-inbox 3.2, 3.7: gifts' text limits and senders, and the cap of one grant.
+builder.Services.AddOptions<EconomyGiftOptions>().BindConfiguration(EconomyGiftOptions.Section)
+    .PostConfigure(o => o.Senders = o.Senders.Length == 0 ? EconomyGiftOptions.DefaultSenders : o.Senders)
+    .Validate(o => o.MaxTitle >= 1 && o.MaxBody >= 1 && o.Senders.Length >= 1, "EconomyGifts: MaxTitle and MaxBody at least 1, one sender or more.")
+    .ValidateOnStart();
+builder.Services.AddOptions<EconomyGrantOptions>().BindConfiguration(EconomyGrantOptions.Section)
+    // At most 1,000,000: a claim of up to 100 gifts sums their gems in an int (review round 3).
+    .Validate(o => o.MaxAmount is >= 1 and <= 1_000_000, "EconomyGrants:MaxAmount must be 1 to 1,000,000.")
+    .ValidateOnStart();
 builder.Services.AddOptions<EconomyRunsOptions>().BindConfiguration(EconomyRunsOptions.Section)
     .Validate(o => o.MaxBatch >= 1 && o.MaxAttempts >= 1, "EconomyRuns: MaxBatch and MaxAttempts at least 1.")
     .ValidateOnStart();
@@ -223,6 +232,7 @@ app.MapEconomyHealth();
 app.MapPrometheusScrapingEndpoint().DisableHttpMetrics();
 app.MapCardEndpoints();
 app.MapEconomyEndpoints();
+app.MapGiftEndpoints();   // spec player-inbox 2.2, 2.3
 app.MapGemGrant();   // Development only (spec economy-split PR 4b)
 
 app.Run();

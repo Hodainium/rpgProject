@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Spec player-inbox 6 (slice 4e): the Inbox service alone against real Postgres and Kafka (Redpanda) in Docker. Docker is required. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
+    <PackageReference Include="Testcontainers.Redis" />
+    <PackageReference Include="Testcontainers.Redpanda" />
+    <PackageReference Include="Confluent.Kafka" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rpg.Inbox\Rpg.Inbox.csproj" />
+    <ProjectReference Include="..\..\src\Rpg.Client\Rpg.Client.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The same containers and test tokens as the API tests (one definition of each). -->
+    <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\StackFixture.cs" Link="Infrastructure\StackFixture.cs" />
+    <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\TestTokens.cs" Link="Infrastructure\TestTokens.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <Using Include="Rpg.Hosting.Auth" />
+    <Using Include="Rpg.Hosting.Facts" />
+    <Using Include="Rpg.Hosting.Kafka" />
+  </ItemGroup>
+
+</Project>

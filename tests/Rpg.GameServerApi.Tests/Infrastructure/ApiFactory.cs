@@ -41,6 +41,9 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
     /// </summary>
     public FakeEconomy Economy { get; } = new();
 
+    /// <summary>Spec player-inbox I11: the Inbox's stand-in (the same recorder: what the proxy forwarded, Down, Answer).</summary>
+    public FakeEconomy Inbox { get; } = new();
+
     /// <summary>
     /// A token for a test player (the same id for the same name). Names listed under <c>Test:Admins</c> in this factory's
     /// settings carry the economy-admin and ops-admin realm roles (they replace the old <c>Auth:DevAdmins</c>).
@@ -96,6 +99,7 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
         builder.ConfigureTestServices(services =>
         {
             services.AddHttpClient(Rpg.GameServerApi.Economy.EconomyClient.HttpClientName).ConfigurePrimaryHttpMessageHandler(Economy.Handler);
+            services.AddHttpClient(Rpg.GameServerApi.Inbox.InboxProxy.HttpClientName).ConfigurePrimaryHttpMessageHandler(Inbox.Handler);
             // rpg-runs' client-credentials token from a stand-in token endpoint (required in Production, which some tests host).
             services.AddHttpClient(Rpg.Hosting.Auth.ClientCredentialsTokens.HttpClientName)
                 .ConfigurePrimaryHttpMessageHandler(FakeEconomy.TokenEndpoint);
@@ -126,6 +130,7 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
                 ["Economy:BaseUrl"] = "http://economy.test",   // spec economy-split E2: the stand-in below answers it
                 ["Economy:TokenEndpoint"] = "http://keycloak.test/token",   // the stand-in token endpoint above, not the local Keycloak
                 ["Economy:ClientSecret"] = "test-secret",
+                ["Inbox:BaseUrl"] = "http://inbox.test",   // spec player-inbox I11: the stand-in above answers it
             };
             foreach (var bucket in new[] { "actions", "runs", "floors" })
             {

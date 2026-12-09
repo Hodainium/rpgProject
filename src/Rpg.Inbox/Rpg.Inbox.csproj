@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- Spec player-inbox I1 (slice 4e): the Inbox service on :5500. Consumes economy.facts into prompts and mail in its own database
+       (inbox-postgres, rpg_inbox) and serves them to the game through the API's InboxProxy. Publishes nothing, calls no other
+       service, never connects to another service's database; no game logic. -->
+  <PropertyGroup>
+    <UserSecretsId>rpg-inbox</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rpg.Inbox.Tests" />
+    <ProjectReference Include="..\Rpg.Contracts\Rpg.Contracts.csproj" />
+    <ProjectReference Include="..\Rpg.Hosting\Rpg.Hosting.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Applied in name order by InboxMigrations (the shared runner). -->
+    <EmbeddedResource Include="Migrations\*.sql" LogicalName="Rpg.Inbox.Migrations.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Rpg.Hosting.Auth" />
+    <Using Include="Rpg.Hosting.Facts" />
+    <Using Include="Rpg.Hosting.Kafka" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Confluent.Kafka" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
+    <PackageReference Include="OpenTelemetry.Exporter.Prometheus.AspNetCore" />
+  </ItemGroup>
+
+</Project>

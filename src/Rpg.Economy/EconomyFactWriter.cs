@@ -34,6 +34,9 @@ public static class EconomyFactIds
     /// <summary>A session number is given once per account (it only goes up), so it names the start.</summary>
     public static Guid PlayerSessionStarted(Guid playerId, long session) =>
         DeterministicIds.Of($"session-started:{Id(playerId)}:{session}");
+
+    /// <summary>A gift is sent once (spec player-inbox 2.2): its id names the fact. Its claim is a GemsCredited of ledger key <c>gift:{giftId}</c>.</summary>
+    public static Guid GiftSent(Guid giftId) => DeterministicIds.Of($"gift-sent:{Id(giftId)}");
 }
 
 /// <summary>

@@ -15,12 +15,14 @@ settlement transaction and published no events; the design history is in section
 | I4 | Challenge rewards are granted, mail is claimed | **A challenge's gems are in the wallet before its prompt exists** (paid by Economy from verified facts, 4h; 4j's grants). **A gift's gems are held by Economy until the player claims them** (user, 2026-12-09): Economy records an unclaimed gift when an operator sends it; **Claim** (one message) or **Claim all** asks Economy to pay it; the claim is exactly once in Economy's database | The money decision stays in the service that owns the money: the amount is fixed in Economy when the gift is sent, so neither the client nor the Inbox can name or change it; the Inbox only shows it. |
 | I5 | The claim path | **The client claims at Economy, through the API's `EconomyProxy`:** `POST /api/v1/economy/gifts/claim {giftIds}`. Economy pays each unclaimed gift of the caller in one transaction (ledger reason `gift_claim`, wallet, `GemsCredited` with the new `GiftId`) and answers the new balance at once. **The Inbox learns it from that `GemsCredited`** and marks the mail claimed (about a second later); the client shows it claimed from Economy's answer meanwhile | The player gets an immediate answer from the owner of the money; the Inbox stays a consumer (no service-to-service call, no new service role). **Considered:** the Inbox calling Economy's internal endpoint (a synchronous hop and a service role for the Inbox, with the Inbox able to ask for payments); the Inbox holding the amount (the Inbox could then mint gems). |
 | I6 | What a prompt says | **Only the challenge completed, whether it is weekly, and the reward** (user, 2026-12-09): the headline **"WEEKLY COMPLETED!"** for a weekly challenge (the fact's cycle key is an ISO week, `2026-W49`), otherwise **"CHALLENGE COMPLETED!"**; the challenge's display name from content (a boss's mark `boss/lich` → "Defeat The Lich"; a 4j tier → "Slime Slayer · Tier III"); "You were rewarded ◆ N gems"; "1 of N" top right and **nothing top left**. No "your run was verified", no summary of who did what, no "Boss defeated" | Verification is a system detail, not player-facing. The client words prompts from ids, so the text lives in content; the server stores ids and amounts, never prose, for prompts. |
-| I7 | Grouping | A boss battle pays one completion mark per party character (one `GemsCredited` each). **One prompt per (battle, challenge)**: the first fact creates it, the next ones of the same battle and challenge add their gems (`source_key` `mark:{battleId}:{challengeId}`) | One prompt "Defeat The Lich · 75 gems", not three of 25. Economy writes a battle's marks in one transaction and publishes them in order on one partition (keyed by player), so they almost always land in one batch; a late one adds to the prompt and un-acknowledges it (it shows again with the new total, F7). |
-| I8 | Counting starts with the slice | **`inbox_cutover` row written by the first migration**; a fact that occurred before it makes nothing (`before_cutover`) | The new groups read `economy.facts` from the earliest offset (kept forever); without the cutover every player would get every reward since 4h as a prompt. |
+| I7 | Grouping | A boss battle pays one completion mark per party character (one `GemsCredited` each). **One prompt per (battle, challenge)**: the first fact creates it, the next ones of the same battle and challenge add their gems (`source_key` `mark:{battleId}:{challengeId}`) | One prompt "Defeat The Lich · 75 gems", not three of 25. Economy writes a battle's marks in one transaction and publishes them in order on one partition (keyed by player), so they almost always land in one batch; a late one adds to the prompt and un-acknowledges it (it shows again with the new total, F7). Every change raises the prompt's `version`; the ack names the version the player saw, so an OK given while a late mark lands acknowledges nothing (optimistic concurrency, review 2026-12-09). |
+| I8 | Counting starts with the slice | **`inbox_cutover` row written by the first migration**; a **completion mark** that occurred before it makes nothing (`before_cutover`). **Gift facts (`GiftSent`, `gift_claim`) are never skipped** (user, 2026-12-09) | The new groups read `economy.facts` from the earliest offset (kept forever); without the cutover every player would get every reward since 4h as a prompt. Gifts start with 4e, and a skipped `GiftSent` would leave its gems held with no way to claim them (a gift sent before the Inbox's first migration, or a rebuilt database). |
+| I14 | What the Inbox owns | **A projection for prompts and gifts; the owner of text mail and of read, acknowledged and deleted state** (user, 2026-12-09). Its database is **backed up, not rebuilt**. A rebuild from `economy.facts` restores every gift's mail in its claim state (a claimed gift stays claimed) and no prompt from before its cutover; it loses text mail and brings deleted gift mail back unread | Being explicit about which data is derived and which is owned: text mail and the player's read and delete actions are no one else's facts, so making them facts would only move the problem. |
 | I9 | When the game reads | On every main-menu activation online, **and every 15 s while the main menu stays active online** (`GET /api/v1/inbox/summary`: the waiting prompts and the mail count). Polling, as everywhere (SignalR dropped, user 2026-11-28) | A reward is paid seconds after a battle is verified; a player back on the menu sees its prompt when it lands, without a "Verifying the run…" wait (Q2). |
 | I10 | The Inbox button | **"Inbox (n)"** while n mail messages are unread or unclaimed, "Inbox" otherwise, **styled exactly like "Open packs (n)"**: the theme's button text, no colour, no glow, no outline, no badge (take D, plain, user 2026-12-09) | Chosen from five takes in the demo. Prompts are not counted: they show by themselves. |
 | I11 | How the game reaches it | **Through the API, as Economy and Challenges: `InboxProxy`**, 4b's per-path forwarder: the listed paths only, never `/internal/**`; the API's auth and rate limits first; the service validates the token too and refuses service tokens (`UseServiceTokenGuard()`, 403 1304). Down: **503 1501** with a Retry-After on these paths only | One base URL and one token in the client; the inbox can be down without touching runs or the economy. |
-| I12 | Size and deletion | **100 mail messages per player** (`Inbox:MaxMail`; the screen shows "n / 100"). A new message beyond it deletes the oldest read **and claimed** one; unread or unclaimed mail is never removed by the cap. **Delete** works only on read, claimed mail (Delete read deletes all of them). Deleting is soft (`deleted_at`), so a redelivered fact never brings mail back. Acknowledged prompts are kept 30 days (`Inbox:PromptRetention`), then deleted by a sweep | Bounded storage; nothing the player has not read or claimed is lost. |
+| I12 | Size and deletion | **100 mail messages per player** (`Inbox:MaxMail`; the screen shows "n / 100"). A new message beyond it deletes the oldest read **and claimed** one; unread or unclaimed mail is never removed by the cap. **Delete** works only on read, claimed mail (Delete read deletes all of them). Deleting is soft (`deleted_at`), so a redelivered fact never brings mail back. Acknowledged prompts are kept 30 days (`Inbox:PromptRetention`) and `inbox_processed_events` rows 7 days (`Inbox:ProcessedRetention`), then deleted by a sweep | Bounded storage; nothing the player has not read or claimed is lost. |
+| I15 | Idempotent by the data, not by a table | **Every write is idempotent by its own key** (user, 2026-12-09): mail by `(player_id, source_key)`, a claim by "claimed if not yet", **a prompt by the characters it counts** (`characters`: Economy pays one mark per character per battle and challenge, 4h, so a mark of a counted character adds nothing). `inbox_processed_events` is only a shortcut that skips a redelivered fact early, so it can be swept | Correctness from the data model, not from a table nobody may ever clean; a fact replayed after any offset reset still counts once (F26). If Economy ever paid two marks for one character and battle, the prompt would show too few gems, never too many; the wallet is Economy's either way. |
 | I13 | Redis | **None.** One indexed read per menu visit and poll | The roadmap's Redis plan has no row for the inbox; nothing here is hot. |
 
 **Not in this slice:** prompts or mail from run facts (a rollback, an operator reject: later, Q3); broadcasts to all players
@@ -64,13 +66,14 @@ Economy (4h, unchanged path): one transaction pays a battle's completion marks �
 Economy relay → economy.facts (keyed by player)
 Inbox consumer (FactConsumerHost<InboxFactsHandler>, batches ≤ 500 or 100 ms), one Postgres transaction:
   for each message:
+    a completion mark with OccurredAt < inbox_cutover → skip (before_cutover; checked before its fields, I8)
     INSERT inbox_processed_events (event_id, group_name) ON CONFLICT DO NOTHING → 0 rows: duplicate, skip
-    OccurredAt < inbox_cutover → skip (before_cutover)
     by the table below:
-      prompt → UPSERT inbox_prompts ON (player_id, source_key): new → INSERT; exists → gems += amount, acked_at = NULL (I7)
-      mail   → INSERT inbox_mail ON CONFLICT (player_id, source_key) DO NOTHING; then the cap (I12)
+      prompt → UPSERT inbox_prompts ON (player_id, source_key): new → INSERT; exists and the character not counted yet →
+               gems += amount, characters += character, acked_at = NULL, version + 1 (I7); counted → duplicate (I15)
+      mail   → INSERT inbox_mail ON CONFLICT DO NOTHING (0 rows: duplicate); then the cap (I12)
       claimed → UPDATE inbox_mail SET claimed_at = OccurredAt, read_at = COALESCE(read_at, OccurredAt)
-                WHERE player_id = … AND gift_id = … AND claimed_at IS NULL
+                WHERE player_id = … AND gift_id = … AND claimed_at IS NULL; no mail yet → inbox_gift_claims (F14)
       nothing → skip (ignored)
 commit → commit offsets
 ```
@@ -85,8 +88,8 @@ commit → commit offsets
 | `ChallengeCompleted` (`challenge.facts`, **4j**) | | **prompt** `challenge_reward`: `ChallengeId`, `Tier`, `TierCount`, weekly from `CycleKey`, gems = `Amount` | `challenge:{eventId}` |
 
 Both facts of a gift are keyed by the same player, so `GiftSent` comes before its `gift_claim` on the partition; only a
-redrive of a parked `GiftSent` can reverse them. So the `gift_claim` branch also writes `inbox_gift_claims` (gift id, time),
-and the `GiftSent` branch inserts its mail already claimed when that row exists (F14).
+redrive of a parked `GiftSent` can reverse them. So the `gift_claim` branch writes `inbox_gift_claims` (gift id, time) when
+it finds no mail to mark, and the `GiftSent` branch inserts its mail already claimed when that row exists (F14).
 
 ### 2.2 An operator sends a gift (Economy, held until claimed)
 ```
@@ -94,32 +97,37 @@ console `server gift …` / later the web dashboard
   POST /api/v1/admin/economy/gifts {requestKey, playerIds[1..100], gems, title, body, sender}       (economy-admin)
   → API EconomyProxy → Economy, one transaction for the call:
        per player: INSERT gifts (gift_id, player_id, gems, request_key, title, body, sender)
-                   ON CONFLICT (request_key, player_id) DO NOTHING → 0 rows: alreadySent
+                   ON CONFLICT (request_key, player_id) DO NOTHING → 0 rows: the stored gift the same (gems, text,
+                   sender) → alreadySent; different → 409 1407 RequestKeyReused, nothing of the call written (F27)
                    economy_outbox GiftSent{GiftId, Gems, Title, Body, Sender}   (no wallet change: the gems are held)
   → 200 {sent, alreadySent}
 Inbox consumes GiftSent (2.1) → mail with the gift, unread, unclaimed
 ```
 Text-only mail: `POST /api/v1/admin/inbox/mail {requestKey, playerIds[1..100], title, body, sender}` (`ops-admin`) → the
-Inbox inserts one mail per player (`source_key` `admin:{requestKey}`; a repeat is `alreadySent`).
+Inbox inserts one mail per player (`source_key` `admin:{requestKey}`; a repeat is `alreadySent`, the same key with other text
+409 1407, F27).
 
 ### 2.3 The player claims (client → Economy, I5)
 ```
 Inbox screen: Claim (the open mail) or Claim all (every unclaimed mail shown)
   CardAccount.run("claim", …) → POST /api/v1/economy/gifts/claim {requestKey, giftIds[1..100], session}
   → API EconomyProxy → Economy, under the account lock (acct:<id>), the session fenced (1412) as the card actions;
-  a known requestKey answers its stored response; otherwise one transaction:
+  in this order (user, 2026-12-09): a known requestKey answers its stored response (also while paused); the session fence
+  (1412, also while paused); settlement paused → 1704, nothing written; otherwise one transaction:
      for each gift id: UPDATE gifts SET claimed_at = now() WHERE gift_id = … AND player_id = caller AND claimed_at IS NULL
                        RETURNING gems → 0 rows: already claimed or not the caller's (alreadyClaimed / unknown)
                        INSERT wallet_ledger (reason gift_claim, idempotency gift:{giftId})
                        UPDATE wallets gems += gems, account_version + 1
                        economy_outbox GemsCredited(reason gift_claim, GiftId, BalanceAfter, AccountVersion)
      commit → delete economy:wallet:{player} (as the payouts)
-  → 200 {claimed: [giftIds], alreadyClaimed: [giftIds], gems, balance}
+  → 200 {claimed: [giftIds], alreadyClaimed: [giftIds], gems, balance, accountVersion}   (CardAccount keeps the version)
 the client marks those mail claimed (and read) on screen, plays the gem count-up, updates the gems
 Inbox consumes GemsCredited(gift_claim) (2.1) → claimed_at in its table (the next read agrees)
 ```
 - Settlement paused (`Settlement:Enabled` false): 409 **1704 ClaimsPaused**, nothing claimed; the screen says "Claiming is
-  paused right now." (the one money switch, as 4h's payouts and 4j's grants).
+  paused right now." (the one money switch, as 4h's payouts and 4j's grants). 409, not 503 (user, 2026-12-09): the request is
+  valid and refused by the service's state, as 1404 not enough currency; 503 means a service cannot be reached (1501), and a
+  pause can last hours, so no Retry-After.
 - Economy down or no answer: `CardAccount` keeps the connecting pop-up up ("Reconnecting…", Go offline) and re-sends the
   same request key until Economy answers, as a buy in the Shop; nothing is paid twice.
 
@@ -128,9 +136,10 @@ Inbox consumes GemsCredited(gift_claim) (2.1) → claimed_at in its table (the n
 main menu becomes active (server mode, signed in), then every 15 s while it stays active
   GET /api/v1/inbox/summary → {prompts (unacknowledged, oldest first, ≤ 20), mailWaiting (unread or unclaimed), mailTotal}
   prompts waiting and no modal open:
-     UINoticeQueue shows the first (challenge_notice) → OK → POST /api/v1/inbox/prompts/ack {ids:[id]} → 204 → the next … none left
-     "OK to all (n)" when more than three wait: one ack with every waiting id
-     then GET /api/v1/wallet once (the gems on the menu)
+     UINoticeQueue shows the first (challenge_notice) → OK → POST /api/v1/inbox/prompts/ack {prompts:[{id, version}]} → 204 → the next … none left
+     "OK to all (n)" when more than three wait: one ack with every waiting prompt (id and version)
+     a prompt changed since the read (a late mark) is not acknowledged: the next summary shows it with its total
+     (no wallet read: the main menu shows no gems; the screens that do read the wallet when they open; decided 2026-12-09)
   the Inbox button reads "Inbox (mailWaiting)", or "Inbox" (as "Open packs (n)")
 offline / local mode: no reads; the Inbox button shows the offline text ("You must be online to read your inbox.")
 service down (503 1501): no prompts, a plain "Inbox"; tried again at the next poll
@@ -141,7 +150,8 @@ service down (503 1501): no prompts, a plain "Inbox"; tried again at the next po
 ### 2.5 The mailbox (client)
 ```
 main menu → Inbox
-  GET /api/v1/inbox/mail?limit=100 → {mail (newest first), waiting, total, max}
+  GET /api/v1/inbox/mail?limit=100 → {mail (newest first), waiting, total, max, nextBefore}
+  scrolled to the end and nextBefore set: GET /api/v1/inbox/mail?limit=100&before=<nextBefore> (the older page)
   the newest is opened; opening a mail marks it read: POST /api/v1/inbox/mail/read {ids:[id]}
   Claim / Claim all → 2.3
   Delete (a read, claimed mail) → POST /api/v1/inbox/mail/delete {ids:[id]}; Delete read → {allReadAndClaimed: true}
@@ -162,7 +172,7 @@ namespace Rpg.Contracts.Inbox;
 public sealed record InboxPromptDto(long Id, string ChallengeId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Tier,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? TierCount,
-    bool Weekly, int Gems, DateTimeOffset CreatedAt);
+    bool Weekly, int Gems, DateTimeOffset CreatedAt, long Version);
 
 /// <summary>A mail message. GiftId and Gems only when gems are attached; ClaimedAt once Economy paid them.</summary>
 public sealed record InboxMailDto(long Id, string Sender, string Title, string Body, int Gems,
@@ -173,11 +183,15 @@ public sealed record InboxMailDto(long Id, string Sender, string Title, string B
 
 /// <summary>GET /api/v1/inbox/summary (2.4).</summary>
 public sealed record InboxSummaryResponse(IReadOnlyList<InboxPromptDto> Prompts, int MailWaiting, int MailTotal);
-/// <summary>GET /api/v1/inbox/mail?limit= (1..100, default 100): newest first, deleted never.</summary>
-public sealed record InboxMailResponse(IReadOnlyList<InboxMailDto> Mail, int Waiting, int Total, int Max);
+/// <summary>GET /api/v1/inbox/mail?limit=&before= (1..100, default 100): newest first, older than before, deleted never.</summary>
+public sealed record InboxMailResponse(IReadOnlyList<InboxMailDto> Mail, int Waiting, int Total, int Max,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? NextBefore = null);
 
-/// <summary>POST /api/v1/inbox/prompts/ack, POST /api/v1/inbox/mail/read: 1..100 ids; foreign or done ids are ignored (204).</summary>
+/// <summary>POST /api/v1/inbox/mail/read: 1..100 ids; foreign or read ids are ignored (204).</summary>
 public sealed record InboxIdsRequest(IReadOnlyList<long> Ids);
+/// <summary>POST /api/v1/inbox/prompts/ack: 1..100 prompts at the version shown; foreign, acknowledged or changed ones are ignored.</summary>
+public sealed record InboxPromptAck(long Id, long Version);
+public sealed record InboxAckRequest(IReadOnlyList<InboxPromptAck> Prompts);
 /// <summary>POST /api/v1/inbox/mail/delete: read and claimed ids (others ignored), or every such mail.</summary>
 public sealed record InboxDeleteRequest(IReadOnlyList<long>? Ids = null, bool AllReadAndClaimed = false);
 
@@ -204,15 +218,17 @@ public sealed record GiftSendResponse(int Sent, int AlreadySent);
 /// An account action like the card actions (spec card-ui 2.5, account-session): the request key replays a stored answer, the
 /// session is fenced (1412), the account lock is held.
 public sealed record GiftClaimRequest(Guid RequestKey, IReadOnlyList<Guid> GiftIds, long? Session);
-public sealed record GiftClaimResponse(IReadOnlyList<Guid> Claimed, IReadOnlyList<Guid> AlreadyClaimed, int Gems, long Balance);
+public sealed record GiftClaimResponse(IReadOnlyList<Guid> Claimed, IReadOnlyList<Guid> AlreadyClaimed, int Gems, long Balance,
+    long AccountVersion);   // as every account action's answer (spec account-session 3.1)
 ```
 Consumer names: `InboxConsumers { EconomyGroup = "rpg-inbox-economy", ChallengesGroup = "rpg-inbox-challenges" (4j),
 DeadLetter = "inbox.dlq" }` in `src/Rpg.Contracts/Facts/InboxConsumers.cs`.
 
-**Error codes (17xx, new range; 16xx is 4j's):** **1701 InboxRequestInvalid** (400: a limit out of range, no ids or more than
+**Error codes (17xx, new range; 16xx is 4j's):** **1701 InboxRequestInvalid** (400: a limit or cursor out of range, no ids or more than
 100), **1702 InboxSendInvalid** (400: no players or more than 100, a title over `Inbox:MaxTitle` or a body over
 `Inbox:MaxBody`, an unknown sender), **1703 GiftInvalid** (400, Economy: gems ≤ 0 or above `EconomyGrants:MaxAmount`, the
-same text limits, no gift ids or more than 100), **1704 ClaimsPaused** (409, Economy: settlement is paused). Roles: **403
+same text limits, no gift ids or more than 100), **1704 ClaimsPaused** (409, Economy: settlement is paused). Both sends answer
+**1407 RequestKeyReused** (409) for a request key used before with other gems or text. Roles: **403
 1302** as the other admin paths. Down: **503 1501**. A gift id that is not the caller's is reported as `alreadyClaimed`
 (never revealed as someone else's).
 
@@ -224,6 +240,8 @@ CREATE TABLE inbox_prompts (
   challenge_id text NOT NULL, tier int, tier_count int, weekly boolean NOT NULL,
   gems int NOT NULL CHECK (gems >= 0), source_key text NOT NULL,
   created_at timestamptz NOT NULL, acked_at timestamptz,
+  version bigint NOT NULL DEFAULT 1,               -- raised by every change; the ack names it (I7)
+  characters text[] NOT NULL DEFAULT '{}',      -- the characters whose marks are counted (I15)
   UNIQUE (player_id, source_key));
 CREATE INDEX inbox_prompts_waiting ON inbox_prompts (player_id, id) WHERE acked_at IS NULL;
 
@@ -237,8 +255,8 @@ CREATE TABLE inbox_mail (
   UNIQUE (player_id, source_key));
 CREATE INDEX inbox_mail_live ON inbox_mail (player_id, id DESC) WHERE deleted_at IS NULL;
 
-CREATE TABLE inbox_gift_claims (gift_id uuid PRIMARY KEY, claimed_at timestamptz NOT NULL);   -- 2.1, order-proof
-CREATE TABLE inbox_processed_events (event_id uuid PRIMARY KEY, group_name text NOT NULL, processed_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE inbox_gift_claims (gift_id uuid PRIMARY KEY, claimed_at timestamptz NOT NULL);   -- 2.1: claims before their mail
+CREATE TABLE inbox_processed_events (event_id uuid PRIMARY KEY, group_name text NOT NULL, processed_at timestamptz NOT NULL DEFAULT now());   -- a shortcut, swept (I15)
 -- inbox_parked_events: the shape of Economy's economy_parked_events (FactParking<T>, FactRedrive<T>)
 CREATE TABLE inbox_cutover (id int PRIMARY KEY CHECK (id = 1), enabled_at timestamptz NOT NULL DEFAULT now());
 INSERT INTO inbox_cutover (id) VALUES (1);
@@ -269,7 +287,7 @@ compatible. Analytics (4k) reads `GiftSent` later.
 | Endpoint | Service (proxy) | Auth | Answer | Rate limit |
 |---|---|---|---|---|
 | `GET /api/v1/inbox/summary` | Inbox (`InboxProxy`) | player | 200 `InboxSummaryResponse`; 503 1501 | none (polled, I9) |
-| `GET /api/v1/inbox/mail?limit=` | Inbox | player | 200 `InboxMailResponse`; 400 1701 | none |
+| `GET /api/v1/inbox/mail?limit=&before=` | Inbox | player | 200 `InboxMailResponse`; 400 1701 | none |
 | `POST /api/v1/inbox/prompts/ack` | Inbox | player | 204; 400 1701 | `actions` |
 | `POST /api/v1/inbox/mail/read` | Inbox | player | 204; 400 1701 | `actions` |
 | `POST /api/v1/inbox/mail/delete` | Inbox | player | 204; 400 1701 | `actions` |
@@ -283,7 +301,9 @@ compatible. Analytics (4k) reads `GiftSent` later.
   `Inbox:MaxTitle` (80), `Inbox:MaxBody` (2,000), `Inbox:Senders` (`developers`, `support`), `Inbox:MaxBatch` / `BatchWait` /
   `MaxAttempts` (as 4b), readiness (Postgres), Postgres unreachable → 503 1501 (Economy's `PostgresUnavailableHandler`), its
   own lag monitor. Economy uses the same text limits for gifts (`EconomyGifts:MaxTitle`, `MaxBody`, `Senders`).
-- API: section `Inbox` (`BaseUrl` `http://localhost:5500`, `ProxyTimeout` 10 s), validated on start.
+- API: section `Inbox` (`BaseUrl` **required, no default**: Development sets `http://127.0.0.1:5500`; `ProxyTimeout` 10 s),
+  validated on start. `Economy:BaseUrl` loses its default the same way (review 2026-12-09): a deployment that forgets an
+  address does not start.
 - `infra/docker-compose.yml`: `inbox-postgres` (:5436) and `inbox` (:5500, `infra/inbox/Dockerfile`) under an **`inbox`**
   profile, `INBOX_POSTGRES_PASSWORD`; `tools/dev_stack.sh` runs it after Economy; Prometheus scrapes `rpg-inbox`.
 - `tools/e2e.sh`: opt-in with a `#! inbox` line (as 4j's `#! challenges`): its own Inbox on port 5500 + index, its own
@@ -330,8 +350,19 @@ compatible. Analytics (4k) reads `GiftSent` later.
   and credited: screen header `delapouite/mailbox`, mail `delapouite/scroll-quill`, gems `lorc/cut-diamond`, delete
   `delapouite/trash-can`, claimed `delapouite/check-mark`.
 - **Console (tool parity):** `inbox` (the summary), `inbox prompts`, `inbox ack <id|all>`, `inbox mail`, `inbox read
-  <id|all>`, `inbox claim <id|all>`, `inbox delete <id|read>`, `open inbox`, `server inbox mail <player|me> "<title>"
-  "<body>"`, `server gift <player|me> <gems> "<title>" "<body>"`, `wait inbox prompts <n> [s]`, `wait inbox claimed <id> [s]`.
+  <id|all>`, `inbox claim <id|all>`, `inbox delete <id|read>`, `inbox open`, `inbox screen`, `inbox notice`, `server mail
+  <player|me> "<title>" "<body>" [sender]`, `server gift <player|me> <gems> "<title>" "<body>" [sender]`, `inbox wait prompts
+  <n> [s]`, `inbox wait claimed <id> [s]`. (Built 2026-12-09: `open` is already the chest command and `wait` the run's, so the
+  mailbox and the waits are `inbox` subcommands; `server mail` is shorter than `server inbox mail`.)
+- **Built (2026-12-09):** the system half in `game/`: `InboxWords` (pure), `InboxPrompts` (the poll and the queue, a node the
+  main menu hosts), `UINoticeQueue` (`game/ui/`), `ServerLink`'s inbox section (summary, mail pages, the versioned ack and
+  the read and delete, each retried up to `inbox_retry_attempts`; `inbox_acked` remembers acknowledged prompts at their
+  version for the session; the claim with its fence), `CardAccount.CLAIM` (the gift ids comma-separated as the target).
+  The looks in `presentation/demo/ui/inbox/`. Every look uses the theme's existing variations (`Title`, `HeaderLarge`,
+  `Gold`, `Muted`, `Caption`, `ListEntry`); no new theme entries. "Older mail" at the end of the list loads the next page
+  (2.5); the header's "to claim" and Claim all cover the loaded pages (past 100 waiting mail a gift on an older page is
+  counted and claimed once "Older mail" loads it; nothing is lost, Economy decides every claim; user 2026-12-09). Tests: `tests/game/test_inbox.gd` (the words, each component, the menu, the screen, the console), the fake
+  bridge's inbox methods in `test_server_mode.gd`, `inbox` in `test_tool_parity`.
 
 ## 4. Failure modes
 
@@ -359,6 +390,11 @@ compatible. Analytics (4k) reads `GiftSent` later.
 | F20 | A gift above `EconomyGrants:MaxAmount` | 400 1703, nothing held | `GiftOverCap_Is400` |
 | F21 | A prompt ack lost | retried; at most shown again in a later session | client `test_inbox_prompts` |
 | F22 | A service client's token on a player path | 403 1304 | `AServiceClientsToken_IsRefused` |
+| F23 | A late mark lands between the summary read and the player's OK | the ack names the old version and acknowledges nothing; the prompt shows again with its total | `AStaleAck_LeavesTheChangedPromptWaiting` |
+| F24 | More than 100 mail waiting (unread or unclaimed: the cap never removes them) | the list pages by id (`before`); every gift can be reached and claimed | `Mail_Pages_ReachEveryMessage` |
+| F25 | The Inbox database rebuilt from `economy.facts` | claimed gifts stay claimed, held ones held, no old prompts; text mail and read and delete state are not restored (I14) | `ARebuiltDatabase_KeepsClaimedGiftsClaimed` |
+| F26 | A mark handled again after the sweep removed its processed row (an offset reset, a replayed topic) | its character is counted already: nothing added (I15) | `AMarkReplayedAfterTheSweep_AddsNothing` |
+| F27 | A send repeated with the same request key but other gems or text | 409 1407, nothing of the call written; the same body is `alreadySent` | `GiftKeyReused_WithOtherGems_Is409`, `SendKeyReused_WithOtherText_Is409` |
 
 Acceptance 1 (F1, F3), 2 (F2), 3 (F4), 5 (F6); 4 not applicable; 6 and 7 not touched.
 
@@ -381,7 +417,8 @@ Acceptance 1 (F1, F3), 2 (F2), 3 (F4), 5 (F6); 4 not applicable; 6 and 7 not tou
 
 Never a player, message, gift, challenge or event id as a label. Grafana: an "Inbox" row (lag, fact-to-prompt delay p95,
 prompts and mail per minute, held gems, parked). Alerts with unit tests in `infra/prometheus/alerts.test.yml`: `InboxLagging`,
-`InboxDown` (`up{job="rpg-inbox"}`), `InboxParked` (any parked row).
+`InboxDown` (`up{job="rpg-inbox"}`, **warning**: prompts and mail show late, but runs, rewards and claims go on; Economy's
+outage is critical because no run can start), `InboxParked` (any parked row).
 
 ## 6. Test plan
 
@@ -402,6 +439,8 @@ prompts and mail per minute, held gems, parked). Alerts with unit tests in `infr
   and on the poll, one at a time, OK, OK to all, the ack retry, never in a run or in local mode), `test_inbox_screen` (list,
   open marks read, Claim and Claim all with the count-up and the gems, Claims paused, Delete only read and claimed, Delete
   read, unavailable), `test_main_menu` (the Inbox button: "Inbox (n)" and "Inbox" in the theme's button style, offline text), the console commands.
+  Built (2026-12-09, confirmed by the user): all of these are functions of one file, `tests/game/test_inbox.gd`, which shares one
+  fake server and its helpers; the console's waits are `inbox wait prompts|mail|claimed`.
 - **e2e (`tools/e2e.sh`, `#! inbox`):** `inbox_rewards` (a bot run beats a paid boss: one prompt with the party's gems
   summed; `inbox ack all` clears it; it never shows in the mail list; a tampered battle adds none), `inbox_gift` (`server gift
   me 50 …`: mail with 50 to claim, the wallet unchanged; `inbox claim all`: the wallet + 50, the mail claimed; claim again:
@@ -442,3 +481,8 @@ prompts and mail per minute, held gems, parked). Alerts with unit tests in `infr
   headline is "WEEKLY COMPLETED!" or "CHALLENGE COMPLETED!" with nothing top left; only challenge rewards are prompts, and
   they never appear in the mailbox; challenges grant their gems automatically, **mail gems must be claimed**; the Inbox
   button reads "Inbox (n)" exactly like "Open packs (n)" (no gold, glow or outline).** This rewrite.
+- 2026-12-09 (user, after the Part A server review): gift facts are not skipped by the cutover (I8); what the Inbox owns and
+  what a rebuild restores (I14); prompts carry a version and the ack names it; the mail list pages by id (`before`); the claim
+  answers the account version and checks replay, the session, then the pause; the pause stays 409 1704 (2.3). Then: every
+  write idempotent by its own key, the processed-events table swept (I15); a reused send key with other content is 409 1407
+  (F27); the API's service addresses have no default; `InboxDown` is a warning.

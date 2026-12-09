@@ -28,7 +28,7 @@ public static class EconomyProxy
             .Validate(o => Uri.TryCreate(o.BaseUrl, UriKind.Absolute, out _) && o.Timeout > TimeSpan.Zero
                            && o.ProxyTimeout > TimeSpan.Zero && o.RunWriteTimeout > TimeSpan.Zero && o.BreakerFailures >= 1 && o.BreakerOpenFor > TimeSpan.Zero
                            && (string.IsNullOrWhiteSpace(o.TokenEndpoint) || Uri.TryCreate(o.TokenEndpoint, UriKind.Absolute, out _)),
-                "Economy: BaseUrl an absolute URL, TokenEndpoint empty or absolute, Timeout, ProxyTimeout, RunWriteTimeout and BreakerOpenFor positive, BreakerFailures at least 1.")
+                "Economy: BaseUrl required (an absolute URL), TokenEndpoint empty or absolute, Timeout, ProxyTimeout, RunWriteTimeout and BreakerOpenFor positive, BreakerFailures at least 1.")
             // Review round 3: a deployment without a token would send Economy unauthenticated calls, each a 401 read as an outage.
             .Validate<IHostEnvironment>((o, environment) => !(environment.IsProduction() || environment.IsStaging())
                                                             || (!string.IsNullOrWhiteSpace(o.TokenEndpoint) && !string.IsNullOrWhiteSpace(o.ClientSecret)),
@@ -68,6 +68,7 @@ public static class EconomyProxy
         Forward(api.MapPost("/packs/{packId}/open", ForwardAsync)).RateLimited(RateLimitOptions.Actions);
         Forward(api.MapPost("/cards/{cardId}/dust", ForwardAsync)).RateLimited(RateLimitOptions.Actions);
         Forward(api.MapPost("/cards/{cardId}/craft", ForwardAsync)).RateLimited(RateLimitOptions.Actions);
+        Forward(api.MapPost("/economy/gifts/claim", ForwardAsync)).RateLimited(RateLimitOptions.Actions);   // spec player-inbox 2.3
         // The economy admin (roles checked by Economy): reward rules and cycles, pack types, card rates, the payout and outbox redrives and the
         // Development-only gem grant (Economy maps it only in Development; elsewhere it answers 404 through here).
         Forward(api.MapMethods("/admin/reward-rules", ["GET", "PUT"], ForwardAsync));
@@ -77,6 +78,7 @@ public static class EconomyProxy
         Forward(api.MapPost("/admin/economy-runs/redrive", ForwardAsync));
         Forward(api.MapPost("/admin/economy-outbox/redrive", ForwardAsync));   // spec economy-split PR 5
         Forward(api.MapPost("/admin/gems/grant", ForwardAsync));
+        Forward(api.MapPost("/admin/economy/gifts", ForwardAsync));   // spec player-inbox 2.2
     }
 
     private static RouteHandlerBuilder Forward(RouteHandlerBuilder builder) => builder.WithTags(Route);

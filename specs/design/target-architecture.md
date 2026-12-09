@@ -69,7 +69,7 @@ outbox (`run.actions`, section 5), so the events are in both places, each for it
 | **Verifier pool** | Replay a step, deterministically | Nothing: stateless, no database access (from 4h) | Verdicts | Verification jobs |
 | **Economy** (from `Rpg.Economy`) | What the player owns and earns | Wallets, gem and dust ledgers, reward rules and cycles, completion marks, the card catalog and collection, packs, pity, the account session and version, later a card market; its outbox | Economy facts | Run facts |
 | **Challenges** (4j, added 2026-12-06) | What the player completed and what it pays | The challenge catalog and reward rules, progress counters, completions (the main-menu prompts), its outbox (spec `challenges`) | Challenge facts (`ChallengeCompleted`) | Verified run facts (`run.verified`) |
-| **Inbox** (4e) | What the player should be told | Notices, read state, admin messages | — | Run facts, economy facts |
+| **Inbox** (4e, built 2026-12-09) | What the player should be told | Notices, read state, admin messages | — | Run facts, economy facts |
 | **Analytics** (4b) | How players behave | Its own read store and aggregates, live counters, leaderboards | — | Run actions, run facts, economy facts |
 
 All publishing and consuming above is on Kafka. Verdicts belong to Runs, not to a verification service: they change run
