@@ -1,7 +1,7 @@
 # Spec: challenges (slice 4j): the Challenges service, tiered and weekly challenges counted from verified facts on Kafka
 
 Status: **draft for review (2026-12-06), revised 2026-12-09 against what 4h built** (PRs #122-#131; section 9 lists every
-change and the user's decisions). Built after 4h `economy-split` (user, 2026-12-06: Economy's own service, its payouts from facts and the shared consumer
+change and the user's decisions) **and checked against what 4e built** (PRs #134-#136; section 11). Built after 4h `economy-split` (user, 2026-12-06: Economy's own service, its payouts from facts and the shared consumer
 host and relay come first) and after 4e `player-inbox` (user, 2026-12-09: the completion prompts are inbox messages,
 section 10). Builds on 4b `game-analytics` (the fact topics, `run.verified` above all, which
 was designed for this slice: G22; the service template: its own host, Postgres container, consumer and redrive), 4d
@@ -153,8 +153,9 @@ challenge.facts ChallengeCompleted → Inbox group rpg-inbox-challenges (added i
   → one prompt message (challenge_reward: ChallengeId, Tier, TierCount, weekly from CycleKey, gems = Amount)
 main menu → the inbox's summary → UINoticeQueue (challenge_notice), one at a time (spec player-inbox 2.3)
 ```
-- Built here: the consumer group and its row of the inbox's mapping table; nothing else in the client (the prompt, its read
-  and its retry are 4e's). A retired rule (amount 0) publishes no `ChallengeCompleted`, so it makes no message (F16).
+- Built here: the consumer group and its row of the inbox's mapping table, and the prompt's name (section 11): 4e's
+  `InboxWords.title` also looks the id up in the expanded catalog (3.10). Nothing else in the client (the prompt, its read and
+  its retry are 4e's). A retired rule (amount 0) publishes no `ChallengeCompleted`, so it makes no message (F16).
 - Economy's `GemsCredited` with reason `challenge_grant` is ignored by the Inbox (its F19): one message per completion.
 
 ### 2.6 Operations
@@ -303,7 +304,7 @@ The roadmap's "chest run with the Pyromancer" is a win through **The Vault** (us
 | Topic | Producer → consumer | Key | Partitions | Retention |
 |---|---|---|---|---|
 | `run.verified` | Runs → `rpg-challenges` (new group, earliest, manual commit after the transaction) | player | 12 (exists) | forever (exists) |
-| `challenge.facts` | Challenges (outbox; **created by Challenges**, as Economy creates `economy.facts`) → `rpg-economy-grants`, `rpg-inbox-challenges` (the Inbox, J11); later Analytics (4k) | player | 12 (`Kafka:FactPartitions`) | forever (as G3) |
+| `challenge.facts` | Challenges (outbox; **created by Challenges**, as Economy creates `economy.facts`) → `rpg-economy-grants`, `rpg-inbox-challenges` (the Inbox, J11; it parks to its existing `inbox.dlq`, shared with `rpg-inbox-economy`); later Analytics (4k) | player | 12 (`Kafka:FactPartitions`) | forever (as G3) |
 | `challenges.dlq` | parked copies from `rpg-challenges` | player | 1 | 30 days |
 | `economy-grants.dlq` | parked copies from `rpg-economy-grants` | player | 1 | 30 days |
 
@@ -348,11 +349,15 @@ None (J15).
   5300 + index, its own database on challenges-postgres, the scenario's topic prefix, `Kafka__FactPartitions=2` and
   `Kafka__FactDeadLetterPartitions=1` as the others), started after the API; `.challenges-sql` checks; `e2e
   challenges-stop` / `challenges-start`. The other scenarios do not start it (Economy then simply has no grants to read).
+  The Inbox is opt-in the same way (4e's `#! inbox`): a scenario that checks the completion prompts declares both lines.
 
 ### 3.10 Godot (Part B, and the verifier pieces of Part A)
 - **Facts (Part A):** `ReplayRunner` fills `Kills` from the battle's dead enemies matched by the content's kill tag query
   (summons excluded); the step runner evaluates every `RunMilestone` after each action of the step and reports the first
   seq each holds (once per run). Facts are never hashed; goldens unchanged.
+- **Names (section 11):** the catalog, templates expanded, is indexed in `ContentIndex` beside 4d's `challenges`; one lookup
+  names a challenge for the `ChallengeRow` and for 4e's `InboxWords.title` (after 4d's challenges); an id the build does not
+  know shows as the id (4e's rule). The server never stores a name (player-inbox I6).
 - **Weekly party:** nothing in Godot's run path (J9). The catalog export writes `weeklyPartyPool` (every playable class id,
   sorted as `String`); the screen shows `weekParty` and marks the classes the account does not own.
 - **UI (Part B), CommonUI/Lyra, approved from the browser demo (user, 2026-12-06):** everything on the existing framework
@@ -430,12 +435,14 @@ touched.
 | `rpg_proxy_requests_total` | API | counter | `route` = `challenges` \| `challenges-admin`, `status_class` |
 | `rpg_economy_consumer_lag{group}` (exists) | Economy | gauge | `EconomyLagMonitor.Watched` gains `rpg-economy-grants` on `challenge.facts` |
 | `rpg_challenge_consumer_lag{group}` | Challenges | gauge | its own lag monitor (`rpg-challenges` on `run.verified`), as Economy's |
+| `rpg_inbox_consumer_lag{group}` (exists, 4e) | Inbox | gauge | `InboxMonitor.Watched` gains `rpg-inbox-challenges` on `challenge.facts` |
 
 Never a challenge, enemy, class, player or week id as a label. Grafana: a "Challenges" row (both lags, counted-to-paid delay
 p95, completions per tab, parked on both sides). Alerts (with unit tests in `infra/prometheus/alerts.test.yml`, as 4h):
 `ChallengesLagging`, `EconomyGrantsLagging` (excused while `rpg_economy_payouts_paused`, as `EconomyPayoutsLagging`),
 `EconomyGrantsParked` (any parked grant: money), `ChallengesDown` (`up{job="rpg-challenges"}`), `ChallengesFactsDeadLettered`
-(`rpg_outbox_dead_lettered{job="rpg-challenges"} > 0`, as `EconomyFactsDeadLettered`).
+(`rpg_outbox_dead_lettered{job="rpg-challenges"} > 0`, as `EconomyFactsDeadLettered`). 4e's `InboxLagging` already reads
+`rpg_inbox_consumer_lag` for every group; its description gains the challenge facts.
 
 ## 6. Test plan
 
@@ -447,13 +454,13 @@ p95, completions per tab, parked on both sides). Alerts (with unit tests in `inf
   completion and outbox (a failure injected after each insert rolls all back).
 - **Economy grants (`tests/Rpg.EconomyApi.Tests`):** F3, F4, F11, F12, F25, F26, F28; the grant's `GemsCredited` (once, none
   on redelivery, none when parked) and the wallet cache deleted. **API (`EconomyLinkTests`' style, a stand-in service):**
-  `ChallengesProxy` (F10, the listed paths only, auth and the `actions` bucket on the ack, `/internal/**` never routed).
+  `ChallengesProxy` (F10, the listed paths only, auth, no rate limit on its paths, `/internal/**` never routed).
 - **Runs (Testcontainers):** `ActionVerified` and `RunVerified` carry the new fields from the aggregator's transaction
   (chapters from the verified `next_floor` actions, kills inside `Facts` from the stored replay facts, milestones from
   `run_steps.verdict`, `RunStartedAt`, `EndedAt`); Economy's payout handler reads a `BattleFacts` with `Kills` unchanged.
 - **Godot:** `test_battle_facts` (Kills against the C# golden), `test_run_milestones`, `test_challenge_catalog` (templates
   expand; validator `bad_challenge_catalog`), `test_challenge_row`, `test_challenges_screen`, `test_challenges_unavailable`, console commands.
-- **e2e (`tools/e2e.sh`), each with `#! challenges` (opt-in, 3.9):** `challenges` (a bot run in server mode with the full stack: kill tiers complete, the inbox's prompt messages match,
+- **e2e (`tools/e2e.sh`), each with `#! challenges` (opt-in, 3.9; `challenges` and `challenges_kafka_down` also `#! inbox`, for the prompts):** `challenges` (a bot run in server mode with the full stack: kill tiers complete, the inbox's prompt messages match,
   the gems arrive in the wallet), `challenges_kafka_down` (F8), `challenges_weekly_party` (a bot run with the drawn party
   completes it; another party does not), `challenges_service_down` (runs go on; counted after restart).
 - Both suites green; the balance gate is not affected (no game rule changes, facts only).
@@ -461,7 +468,7 @@ p95, completions per tab, parked on both sides). Alerts (with unit tests in `inf
 ## 7. Delivery
 
 - **Prerequisite: 4h `economy-split`**: met (merged #122-#130; the shared consumer host and outbox, J14).
-- **Prerequisite: 4e `player-inbox`**: the Inbox service, its handler, `UINoticeQueue`, `challenge_notice` and `RewardTile`; this slice adds the group
+- **Prerequisite: 4e `player-inbox`**: met (merged #134-#136; section 11). The Inbox service, its handler, `UINoticeQueue`, `challenge_notice` and `RewardTile`; this slice adds the group
   `rpg-inbox-challenges` and its mapping row (J11, 2.5).
 - **Part A, backend (`feat/challenges-backend`), in this order:** (1) contracts and the additive facts in Runs, with the
   Godot fact pieces (kills, milestones); (2) the `Rpg.Challenges` service, its database, compose profile and Dockerfile;
@@ -495,7 +502,8 @@ noted).
    1403 of its own (3.2, 3.7, F9, F10, F19, F21).
 2. **The proxy** is 4b's per-path forwarder (`EconomyProxy.cs`), not YARP route config: `ChallengesProxy`, a `Challenges`
    options section, YARP already a package (J13, 3.7, 3.9).
-3. **Rate limits:** as 4b, GETs none, the ack POST in the `actions` bucket (3.7).
+3. **Rate limits:** as 4b, GETs none, the ack POST in the `actions` bucket (3.7). The ack left with section 10, so no Challenges
+   path has a rate limit now.
 4. **Parked grants get their own table** `economy_grant_parked_events`: `FactRedrive` replays every row of its table, and
    `economy_parked_events` is shared by the payout and lock groups (`FactRedrive.cs`, `EconomyEndpoints.cs`);
    `economy_processed_events` stays shared (keyed by event id, with `group_name`) (3.5, F26).
@@ -534,3 +542,27 @@ its index, error 1602, F19 and F20, the `ChallengeNoticeDto` / `ChallengeNotices
 the `ChallengePrompt` component and its console commands, `rpg_challenge_notices_acked_total`, `test_challenge_prompts`. Added:
 the Inbox's group `rpg-inbox-challenges` on `challenge.facts` (J11, 2.5). The approved prompt design is the inbox's
 `UINoticeQueue` (`challenge_notice`); a completion's message names only the challenge, whether it is weekly, and the reward (user, 2026-12-09).
+
+## 11. Checked against what 4e built (2026-12-09)
+
+`/sync-spec` after 4e `player-inbox` merged (#134-#136); 4j itself is not built. Decided by the user on 2026-12-09.
+
+**Already built by 4e (nothing to add here):** `InboxConsumers.ChallengesGroup` (`rpg-inbox-challenges`); `inbox_prompts` with
+`tier`, `tier_count`, `weekly` (a `ChallengeCompleted` maps onto it, `player-inbox` 2.1); the Inbox ignores `GemsCredited`
+`challenge_grant`; `challenge_notice.tscn`, `reward_tile.tscn` and `UINoticeQueue`; 16xx reserved in `ApiErrors` (4e took
+17xx); compose leaves :5435 for `challenges-postgres` (the Inbox took :5436); Economy's next migration is `0005`.
+
+**Changed here:**
+1. **e2e:** the Inbox runs in a scenario only with `#! inbox`, so the scenarios that check prompts declare it as well as
+   `#! challenges` (3.9, 6).
+2. **No rate limit** on any Challenges path: the ack that was in the `actions` bucket left with section 10 (6, 9.3).
+3. **Observability:** the Inbox's lag monitor watches `rpg-inbox-challenges` too; 4e's `InboxLagging` covers it (5).
+4. **Kafka:** the inbox group parks to 4e's `inbox.dlq` (3.6).
+5. The Challenges button stays directly under Collection (3.10).
+
+6. **A prompt's name comes from the client's content** (user, 2026-12-09; player-inbox I6 kept): 4e's `InboxWords.title`
+   looks ids up in `ContentIndex.challenges`, which holds only 4d's `ChallengeDefinition`s, so a 4j id (a template's
+   `kills.slime` above all) would show as the raw id. The expanded catalog is indexed in `ContentIndex`, and the screen and
+   the prompt share one lookup (2.5, 3.10). **Considered: the prompt carries the name** (a field on `ChallengeCompleted` and
+   a column in `inbox_prompts`): names editable without a build, but prose on the server, a second naming path beside 4d's
+   boss marks, and names frozen at completion. A challenge the build does not know is named by a new build, as any content.
