@@ -1140,5 +1140,56 @@ What was built:
 - **Docs (point 4 of the review with the user):** target architecture no longer calls the 4i numbers pending (they are in
   `kafka-jobs` 5.4).
 
-**Measurement:** pending (section 5; run with nothing else on the machine, profiles and passes as `kafka-jobs` 5.4, on a
-fresh `DEV_STACK_DB=rpg_load_split`).
+**Measurement (2026-12-07/08 overnight, section 5).** As `kafka-jobs` 5.4: R=4, P=2, 3 passes per profile, one worker with
+2 slots (C2: two workers), the same machine (AMD Ryzen 7 9800X3D, 16 logical cores, 31 GB RAM, Docker 16 CPUs / 15.2 GiB),
+nothing else running, the host worker of `dev_stack.sh`, on a fresh database (`DEV_STACK_DB=rpg_load_split`, Economy on
+`rpg_economy_rpg_load_split`). Build: this branch at `5221871`. Raw reports: `build/load/20261207_231320-*` and
+`build/load/20261208_*` (git-ignored). Cells are the median of 3, the range in brackets, times in seconds; the "4i" rows
+are `kafka-jobs` 5.4's Kafka rows.
+
+| Build | Profile | Steps | Pickup p50 / p95 / p99 | Verdict p50 / p95 | Steps/min | Backlog peak / drain | Crash recovery | Run wall p50 / p95 |
+|---|---|---|---|---|---|---|---|---|
+| 4i | A | 908 [853-916] | 25 [23-25] / 82 [73-96] / 112 [111-115] | 27 [25-27] / 66 [66-79] | 48.8 [46.8-48.9] | 74 [64-90] / 245 [157-854] | | 563 [537-575] / 599 [581-601] |
+| 4h | A | 920 [860-946] | 24 [23-25] / 83 [70-93] / 113 [110-115] | 27 [25-28] / 69 [64-73] | 46.7 [46.6-46.8] | 68 [64-74] / 355 [260-861] | | 558 [533-597] / 621 [584-702] |
+| 4i | B | 872 [862-880] | 39 [37-39] / 116 [115-126] / 239 [233-265] | 39 [38-40] / 113 [113-122] | 47.8 [45.9-48.7] | 109 [103-120] / 568 [206-712] | | 1039 [1006-1051] / 1104 [1064-1120] |
+| 4h | B | 878 [844-910] | 39 [37-49] / 208 [145-224] / 282 [269-285] | 39 [38-51] / 148 [125-152] | 46.0 [46.0-46.6] | 134 [106-148] / 547 [495-563] | | 1094 [1070-1181] / 1119 [1098-1188] |
+| 4i | C | 900 [826-928] | 26 [23-27] / 97 [60-98] / 115 [108-116] | 27 [25-29] / 76 [62-78] | 47.2 [47.2-48.2] | 76 [76-86] / 719 [133-776] | 5.7 [5.7-5.8] | 587 [516-611] / 613 [536-633] |
+| 4h | C | 904 [794-914] | 26 [23-26] / 91 [70-96] / 114 [110-117] | 28 [25-28] / 72 [64-78] | 45.6 [43.9-46.3] | 69 [62-76] / 129 [127-800] | 8.1 [8.1-8.2] | 593 [539-614] / 671 [562-674] |
+| 4i | C2 | 846 [810-910] | 21 [20-22] / 68 [63-86] / 110 [109-113] | 22 [21-24] / 64 [63-71] | 51.3 [51.0-52.3] | 72 [68-72] / 119 [108-701] | 1.6 [0.1-1.8] | 491 [476-554] / 535 [524-588] |
+| 4h | C2 | 874 [840-924] | 24 [24-24] / 94 [91-95] / 115 [114-115] | 26 [25-26] / 75 [70-78] | 49.1 [47.5-50.5] | 70 [64-76] / 334 [319-884] | 0.8 [0.4-2.0] | 541 [541-546] / 580 [577-610] |
+
+Every pass: all steps decided, none dead-lettered, none left pending; C / C2 retried 2-3 steps per pass (the killed
+worker's jobs), A / B none. Every run-start call succeeded (4 per pass, none refused, unavailable or breaker-open). One
+run lost (C2 pass 3) is a game outcome.
+
+**What the split adds, measured directly:**
+- **Run start's call to Economy:** under 25 ms in 11 of 12 passes and under 50 ms in all (4 calls a pass, so the
+  reported percentiles are interpolated inside one bucket: an upper bound, not a distribution).
+- **Payout delay** (a battle's `ActionVerified` to its payout committed in Economy): **mean 0.23-0.27 s** (exact: the
+  histogram's sum over its count), 411-487 payouts a pass, every one under 0.5 s (all in the 0.25-0.5 s bucket or below;
+  the reported p95 / p99 of 0.47 / 0.49 s are interpolation inside it). This is about one relay poll (250 ms), as 4.2 of
+  the target architecture expected.
+- **Economy's lag:** the payout group `rpg-economy-runs` peaks at 0-31 messages and drains with the pass; the lock group
+  at 0-1. Economy is never the bottleneck: Runs' `verify.steps` lag peaks at 54-139 in the same passes.
+- **The stateless worker's own cost per job** (new timers since `kafka-jobs` 5.4): 6 ms outside Godot (the input fetch
+  from Runs and the Kafka transaction with the verdict), 67-81 ms handing the result back to the poll loop. Runs applies
+  a verdict in 12-13 ms (mean).
+
+**Against 4i.**
+- **Time to verdict** (exact, Postgres timestamps): the same at the median in A, B and C (27 / 27, 39 / 39, 28 / 27 s);
+  C2 26 against 22 s. The p95 is within 4i's range in A and C; **in B it is longer: 148 [125-152] s against 113 [113-122]**,
+  and the ranges do not overlap. Not explained by this measurement. Not the split's hops: a payout happens after the
+  verdict, the run-start call is 4 calls a pass, the verdict apply is 12 ms and the verdict topic's lag stays at 1-8. The
+  spike's backlog was deeper (peak 134 against 109), so the tail is queueing in `verify.steps`; why it was deeper is not
+  isolated. Content, combat, the step verifier and the bot are unchanged since 4i's build (`5d39809`; only the bot's
+  `server` console commands changed), so the difference lies in the stack (the stateless worker, Economy and Analytics
+  now running beside it) or in the machine on the night; re-running `5d39809` on this machine would separate the two.
+- **Throughput:** 4-5 % lower at saturation (A 46.7 against 48.8, B 46.0 against 47.8). Godot's own time per step grew
+  from 2.24-2.31 s to 2.31-2.36 s with the same content (it times only the Godot process, so it is not the split's hops;
+  more services share the machine than in 4i), which lowers the 2-slot
+  ceiling from about 53 to about 51 steps/min; against that ceiling the slots reach 90-91 % in A and B, as in 4i (87-93 %).
+- **Run wall:** within 4i's range in A and C; B 5 % longer at the median (1094 against 1039 s), following its tail.
+- **Crash recovery:** C 8.1 [8.1-8.2] s against 5.7 s (the restarted worker's first verdict; 2.4 s longer, in every pass,
+  cause not isolated); C2 0.8 s against 1.6 s (the surviving worker's next verdict).
+- **Caveats** as in `kafka-jobs` 5.4: pickup is a bucket estimate (its p95 / p99 are coarse), drain time varies too widely
+  between passes to compare, the workload is closed-loop.
