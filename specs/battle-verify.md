@@ -217,6 +217,8 @@ ALTER TABLE battle_sessions ADD CONSTRAINT battle_sessions_verdict_set
 CREATE INDEX battle_sessions_pending ON battle_sessions (submitted_at)
   WHERE status = 'Submitted' AND dead_lettered_at IS NULL;
 ```
+**Since Runs' migration 0024 (2026-12-09):** `dead_lettered_at` and `dead_letter_reason` are gone. They were never written
+after run-verify (slice 4a) moved dead-lettering to `run_steps`; the index is now `WHERE status = 'Submitted'`.
 
 The `verdict_set` constraint makes "a verdict exists exactly when the status says so" a database fact. **The
 idempotency key is the primary key `battle_id` plus the guard `AND status = 'Submitted'`** on the verdict update.

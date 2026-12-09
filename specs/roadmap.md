@@ -114,7 +114,7 @@ verification). Fix one when its code is next touched, or batch them in a `fix/` 
 - **`card_ui_open` still needs the bot to win** (the same e2e gate): its gems come from beating the boss, as `card_pack`'s
   did before PR 4b; on a seed where the bot loses, `wait gems 200` fails. Fix: grant the gems with `server gems`, like
   `card_pack` and `card_ui_run_lock`.
-- **Two dead columns on `battle_sessions`** (found 2026-12-07, economy-split PR 6 schema check; user: a small cleanup
+- **Done 2026-12-09 (Runs migration 0024, `fix/battle-dead-letter-columns`): the columns, their `_voided` copies and the index condition are gone; the e2e check was in four files, not two (`verify_redis_flush.sql`, `verify_worker_kill.sql` too).** Was: **Two dead columns on `battle_sessions`** (found 2026-12-07, economy-split PR 6 schema check; user: a small cleanup
   migration after PR 6, not in it): `dead_lettered_at` and `dead_letter_reason` are never written since dead-lettering
   moved to `run_steps` (the insert in `RunStore.Actions.cs` leaves them null; the verdict update in `BattleVerdicts.cs`
   never sets them), so they are always null. Read only as "is null": the unverified-battles gauge query

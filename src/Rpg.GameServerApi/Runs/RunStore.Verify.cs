@@ -7,14 +7,14 @@ namespace Rpg.GameServerApi.Runs;
 /// <summary>Spec battle-verify 5: the gauge query on <c>battle_sessions</c>. (The sweeper left with the outbox, spec settlement-outbox 2.1.)</summary>
 public sealed partial class RunStore
 {
-    /// <summary>Submitted, not dead-lettered sessions: how many, and when the oldest was submitted.</summary>
+    /// <summary>Submitted sessions: how many, and when the oldest was submitted.</summary>
     public async Task<(long Count, DateTimeOffset? Oldest)> UnverifiedAsync(CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var command = dataSource.CreateCommand(
             """
             SELECT count(*), min(b.submitted_at) FROM battle_sessions b
-            WHERE b.status = 'Submitted' AND b.dead_lettered_at IS NULL
+            WHERE b.status = 'Submitted'
             """);
         await using var reader = await command.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
