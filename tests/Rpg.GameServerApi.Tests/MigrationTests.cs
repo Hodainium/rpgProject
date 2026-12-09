@@ -617,6 +617,47 @@ public class MigrationTests(StackFixture stack)
         Assert.Equal(ScriptsBefore(Contract).Select(s => s.Name), await AppliedAsync(dataSource));
     }
 
+    /// <summary>
+    /// 0024 (roadmap open issue, after economy-split PR 6): a database at 0023 holding a waiting battle and a voided one loses
+    /// <c>dead_lettered_at</c> and <c>dead_letter_reason</c> on both tables, keeps both rows, and the pending index covers
+    /// every submitted session.
+    /// </summary>
+    [Fact]
+    public async Task Migration0024_DropsTheBattleDeadLetterColumns_KeepsTheSessions()
+    {
+        await using var dataSource = NpgsqlDataSource.Create(await stack.NewDatabaseAsync());
+        await new RunnerBefore(dataSource, "0024").EnsureMigratedAsync(Ct);
+        var player = Guid.NewGuid();
+        var run = Guid.NewGuid();
+        await using (var connection = await dataSource.OpenConnectionAsync(Ct))
+        {
+            await ExecuteAsync(connection,
+                $$"""
+                  INSERT INTO players (player_id, display_name, created_at) VALUES ('{{player}}', 'p', now());
+                  INSERT INTO runs (run_id, player_id, ruleset_version, run_structure_id, character_ids, status, started_at)
+                  VALUES ('{{run}}', '{{player}}', 'r', 'descent', '{warrior}', 'Active', now());
+                  INSERT INTO run_actions (run_id, seq, floor, type, action, state_hash, played_at, received_at)
+                  VALUES ('{{run}}', 1, 0, 'battle', '{}', 'h', now(), now());
+                  INSERT INTO battle_sessions (battle_id, run_id, run_seq, seed, ruleset_version, conditions, action_log, status, submitted_at)
+                  VALUES ('waiting', '{{run}}', 1, 1, 'r', '{}', '{}', 'Submitted', now());
+                  INSERT INTO battle_sessions_voided (battle_id, run_id, run_seq, seed, ruleset_version, conditions, action_log, status,
+                    submitted_at, attempts, epoch)
+                  VALUES ('voided', '{{run}}', 2, 1, 'r', '{}', '{}', 'Submitted', now(), 0, 0);
+                  """);
+        }
+
+        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
+
+        Assert.Equal(MigrationRunner.Scripts.Select(s => s.Name), await AppliedAsync(dataSource));
+        Assert.Empty(await ListAsync(dataSource,
+            "SELECT table_name || '.' || column_name FROM information_schema.columns " +
+            "WHERE table_name IN ('battle_sessions', 'battle_sessions_voided') AND column_name LIKE 'dead_letter%'"));
+        Assert.Equal(["waiting"], await ListAsync(dataSource, "SELECT battle_id FROM battle_sessions"));
+        Assert.Equal(["voided"], await ListAsync(dataSource, "SELECT battle_id FROM battle_sessions_voided"));
+        Assert.Equal(["CREATE INDEX battle_sessions_pending ON public.battle_sessions USING btree (submitted_at) WHERE (status = 'Submitted'::text)"],
+            await ListAsync(dataSource, "SELECT indexdef FROM pg_indexes WHERE indexname = 'battle_sessions_pending'"));
+    }
+
     /// <summary>The contract step (spec economy-split E12): the first script that runs without the economy tables.</summary>
     private const string Contract = "0023";
 

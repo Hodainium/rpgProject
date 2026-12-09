@@ -299,9 +299,9 @@ public static class RunAggregator
         var voidedBattles = await ExecuteCountAsync(connection, transaction,
             """
             INSERT INTO battle_sessions_voided (battle_id, run_id, run_seq, seed, ruleset_version, conditions, action_log, status,
-              submitted_at, verdict, verified_at, verifier_version, attempts, dead_lettered_at, dead_letter_reason, epoch, voided_at)
+              submitted_at, verdict, verified_at, verifier_version, attempts, epoch, voided_at)
             SELECT battle_id, run_id, run_seq, seed, ruleset_version, conditions, action_log, status, submitted_at, verdict,
-              verified_at, verifier_version, attempts, dead_lettered_at, dead_letter_reason, $3, $4
+              verified_at, verifier_version, attempts, $3, $4
             FROM battle_sessions WHERE run_id = $1 AND run_seq > $2
             """,
             ct, runId, rollbackTo, run.Epoch, now.ToUniversalTime());
