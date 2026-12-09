@@ -5,17 +5,16 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 
 ## Next up
 The build order from here (user, 2026-11-29; reordered 2026-12-06). The table below is sorted by slice number, not by this order.
-1. **4b `game-analytics`**: its own service, the first Kafka fact topics and consumers.
-2. **4j `challenges`**: the Challenges service (its own database) and the main menu's Challenges screen; tiered kill
+1. **4j `challenges`**: the Challenges service (its own database) and the main menu's Challenges screen; tiered kill
    counts, weekly and one-time challenges, paid through Economy; its completion prompts are inbox messages (spec written
-   2026-12-06, trimmed 2026-12-09; check it against what 4e built first).
-3. **4k `analytics-economy`** (added 2026-12-06, user): Analytics consumes `economy.facts` (and `challenge.facts`) for
+   2026-12-06, trimmed 2026-12-09, checked against what 4e built 2026-12-09: spec section 11).
+2. **4k `analytics-economy`** (added 2026-12-06, user): Analytics consumes `economy.facts` (and `challenge.facts`) for
    its pack, dust, gem and challenge figures; 4h publishes those facts with no consumer of its own.
-4. **5k `run-completion`** (added 2026-12-09, user; a small UI slice, any time after 4e): the end of a run waits for the
+3. **5k `run-completion`** (added 2026-12-09, user; a small UI slice, any time after 4e): the end of a run waits for the
    server like the stairs, then a "Run completed!" screen; offline-finished runs upload later and show it on the main menu;
    Go offline on every wait except a hard block in a run.
 
-Design for 2: `specs/challenges.md` and `specs/design/target-architecture.md`. Built and **awaiting the user's playtest**, any time alongside:
+Design for 1: `specs/challenges.md` and `specs/design/target-architecture.md`. Built and **awaiting the user's playtest**, any time alongside:
 1f4 `event-items`, 5f `upload-compression`, 5h `item-power`, 5i `level-cap`, 5j `second-pack`, 5j2 `descent-lifebinder`.
 **Claude keeps this list current:** when a slice is done, remove it; when the order changes, change it here and in the
 change log together.
@@ -371,6 +370,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
 - 2026-12-09: added 5k `run-completion` (user): the run's end waits for the server like the stairs, then "Run completed!";
   an offline-finished run uploads later and shows that screen on the main menu; Go offline on every wait except a hard block
   in a run. Taken out of `player-inbox` (its old run-end pieces, Q2).
+- 2026-12-09: 4b left Next up (done); `specs/challenges.md` checked against what 4e built (section 11: e2e needs `#! inbox`
+  too, the Inbox's lag monitor and `inbox.dlq`, the ack wording gone; a 4j prompt is named from the client's content, as 4e's I6).
 
 
 ## Design tuning: any time, not just in breaks
