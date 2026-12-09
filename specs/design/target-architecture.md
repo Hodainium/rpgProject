@@ -147,7 +147,8 @@ it saves (restoring a ~10 KB snapshot) is small; process startup is the real cos
 4. The Inbox consumes `GemsCredited` and writes the notice; Analytics counts both facts.
 
 The split adds the two relay polls (`OutboxOptions.PollInterval`, 250 ms by default) and milliseconds per hop: well
-under a second, on top of a replay that already takes seconds (to be measured: `economy-split` section 9, PR 6). **Decided in
+under a second, on top of a replay that already takes seconds (measured in `economy-split` section 9, PR 6: a payout lands 0.23-0.27 s after its
+verdict on average, the run-start call takes under 50 ms). **Decided in
 4h:** no pending → released → voided states cross the boundary. A rollback only ever voids the tail after the verified
 prefix, so an action in the prefix is final, and Economy pays only from the verified stream: the same money at the same
 moment, with no compensation.
@@ -187,7 +188,7 @@ After 5j3 `overtime-all`:
 4. **4b `game-analytics` as its own service:** the first fact topics and consumers (`run.actions`, run facts), no saga.
 5. **4h `economy-split`: built 2026-12-07** (spec `specs/economy-split.md`, six pull requests), whole (moved first, user
    2026-12-06), with the stateless verifiers and `verify.verdicts`: its own database, payouts from verified facts, economy
-   facts, the run-start call, the dust lock, the shared consumer host and outbox relay; to be measured again (its section 9, PR 6: pending).
+   facts, the run-start call, the dust lock, the shared consumer host and outbox relay; measured again (its section 9, PR 6: time to verdict unchanged at the median, a longer B-spike tail not explained).
 6. **4j `challenges`** (added 2026-12-06): the Challenges service, paid through Economy's grant consumer.
 7. **4e `player-inbox` as a consumer** of run, economy and challenge facts.
 8. Optional: a card market inside Economy (atomic trades, `TradeCompleted` fan-out).

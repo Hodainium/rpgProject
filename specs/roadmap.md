@@ -122,6 +122,11 @@ verification). Fix one when its code is next touched, or batch them in a `fix/` 
   (`verify_battle.sql`, `verify_demo_content.sql`: `dead_lettered_at is null`); the rollback copies both into
   `battle_sessions_voided`, which has them too. Fix: one migration drops the four columns and recreates the index without
   the condition on them; the gauge query, the rollback's copy (`RunAggregator`) and the two e2e lines lose them.
+- **Two load regressions after 4h, cause not isolated** (found 2026-12-08, economy-split PR 6 measurement, spec
+  `economy-split` 9): the spike profile's verdict p95 is 148 s against 4i's 113 s, and crash recovery (C) 8.1 s against
+  5.7 s. Content and bot are unchanged since 4i's build `5d39809`, so it is the new stack or the machine. Check: rerun
+  `5d39809` on this machine (profiles B and C); if it reproduces 4i's numbers, rerun the commit before the split to narrow
+  it down. For the recovery, read the worker's startup timeline in the C logs first.
 - **Done in economy-split PR 4b (2026-12-07): `card_pack` and `card_ui_run_lock` grant themselves 100 gems with `server gems`.** Was: **two e2e scenarios need the bot to win** (found 2026-12-06, economy-split PR 2 rerun): `card_pack` and
   `card_ui_run_lock` earn their first 100 gems by beating a boss in a one-floor run on a server-issued seed. On some seeds
   the bot loses first, the run pays nothing and the pack steps fail (both failed together once in a 34-scenario batch, and
