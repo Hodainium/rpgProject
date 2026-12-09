@@ -189,8 +189,10 @@ After 5j3 `overtime-all`:
 5. **4h `economy-split`: built 2026-12-07** (spec `specs/economy-split.md`, six pull requests), whole (moved first, user
    2026-12-06), with the stateless verifiers and `verify.verdicts`: its own database, payouts from verified facts, economy
    facts, the run-start call, the dust lock, the shared consumer host and outbox relay; measured again (its section 9, PR 6: time to verdict unchanged at the median, a longer B-spike tail not explained).
-6. **4j `challenges`** (added 2026-12-06): the Challenges service, paid through Economy's grant consumer.
-7. **4e `player-inbox` as a consumer** of run, economy and challenge facts.
+6. **4e `player-inbox` as a consumer** of economy facts first, then challenge facts (moved before 4j, user 2026-12-09:
+   every main-menu prompt is an inbox message).
+7. **4j `challenges`** (added 2026-12-06): the Challenges service, paid through Economy's grant consumer; its prompts
+   through the Inbox.
 8. Optional: a card market inside Economy (atomic trades, `TradeCompleted` fan-out).
 
 ## 9. Failure at each boundary
