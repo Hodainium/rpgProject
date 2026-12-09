@@ -37,8 +37,8 @@ extends DemoMenuFrame
 const WAIT_KEY: StringName = &"inbox.screen"
 const PAGE: int = 100
 ## How often and how many times a claim is followed until the Inbox has it (_follow_claims).
-@export var follow_seconds: float = 1.0
-@export var follow_tries: int = 10
+@export var follow_seconds: float = 0.3
+@export var follow_tries: int = 30
 ## The most ids one read request may carry (the Inbox's limit, 1701 above it).
 const MAX_IDS: int = 100
 ## Review fix: state shown before the Inbox has it. A read is sent again before a delete; a claim the Inbox has not projected yet
