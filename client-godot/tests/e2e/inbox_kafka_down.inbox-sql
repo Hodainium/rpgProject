@@ -1,0 +1,4 @@
+select count(*) = 2 from inbox_mail
+select count(*) = 1 from inbox_mail where gems = 50 and claimed_at is not null
+select count(*) = 1 from inbox_mail where gems = 25 and claimed_at is null
+select count(*) = 0 from inbox_parked_events

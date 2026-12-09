@@ -1,0 +1,23 @@
+# Spec player-inbox 6 (F6, I3, I6, I9): a boss reward becomes one main-menu prompt end to end. The run's first battle is
+# tampered before the worker starts (as verify_tampered): it is rejected 2002 and rolled back, never paid and never prompted.
+# The rebuilt run is won (the fixtures' titan cannot lose); Economy pays the boss from run.verified, publishes GemsCredited
+# on economy.facts, and the Inbox turns the completion mark into one prompt with its gems. `inbox ack all` acknowledges it
+# at the version shown; a prompt never shows in the mail list.
+#! inbox
+#! env Monitors__Interval=00:00:01
+new fixture.character.titan run=fixture.run.two_floors
+wait run
+autorun policy=smart
+e2e tamper-battle
+e2e worker-start 120
+wait epoch 1 240
+autorun policy=smart
+wait floor 1 240
+autorun policy=smart
+wait ended 120
+wait verdict all 240
+wait gems 10 120
+inbox wait prompts 1 60
+inbox ack all
+inbox
+inbox mail

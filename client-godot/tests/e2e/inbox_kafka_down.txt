@@ -1,0 +1,14 @@
+# Spec player-inbox F4 (acceptance scenario 3): Kafka down while a gift is claimed and another is sent. Economy's claim and
+# send commit with their facts in its outbox; once the broker is back the relay publishes them and the Inbox marks the first
+# mail claimed and adds the second, each once. Stops the shared Redpanda: run it alone.
+#! inbox
+server wallet
+server gift me 50 "Before" "Sent before the outage."
+inbox wait mail 1 60
+e2e kafka-stop
+inbox claim all
+server gift me 25 "During" "Sent during the outage."
+e2e kafka-start 240
+inbox wait claimed 1 120
+inbox wait mail 2 120
+wait gems 50 30

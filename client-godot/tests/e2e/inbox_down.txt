@@ -1,0 +1,19 @@
+# Spec player-inbox F9: the Inbox service down. A run is played, verified and paid, and a gift is sent, all while it is
+# stopped (the API answers 503 1501 on the inbox paths only); their facts wait on economy.facts. Once it is back, the prompt
+# and the mail appear, each once.
+#! worker
+#! inbox
+#! env Monitors__Interval=00:00:01
+e2e inbox-stop
+new fixture.character.titan run=fixture.run.two_floors
+wait run
+autorun policy=smart
+wait floor 1 120
+autorun policy=smart
+wait ended 60
+wait verdict all 240
+wait gems 10 120
+server gift me 25 "During the outage" "Sent while the inbox was down."
+e2e inbox-start 120
+inbox wait prompts 1 90
+inbox wait mail 1 90

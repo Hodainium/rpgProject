@@ -212,7 +212,7 @@ func test_e2e_scenarios_lint() -> void:
 	var console := DevConsole.new(host.get_tree())
 	console.keep_history = false
 	console.load_commands(false)
-	var env_line := RegEx.create_from_string("^#! ((worker-)?env [A-Za-z_][A-Za-z0-9_]*=.*|worker|worker-stub|content real|cards|analytics)$")
+	var env_line := RegEx.create_from_string("^#! ((worker-)?env [A-Za-z_][A-Za-z0-9_]*=.*|worker|worker-stub|content real|cards|analytics|inbox)$")
 	var names := Array(DirAccess.get_files_at(SCENARIOS)).filter(func(file: String) -> bool: return file.ends_with(".txt"))
 	check(names.size() >= 4, "the scenarios are there: %s" % [names])
 	for file in names:
@@ -234,6 +234,13 @@ func test_e2e_scenarios_lint() -> void:
 			for line in FileAccess.get_file_as_string(analytics_sql).split("\n"):
 				if line.strip_edges() != "":
 					check(line.to_lower().begins_with("select") and not line.contains(";"), "%s: one select per line" % analytics_sql)
+		var inbox_sql: String = SCENARIOS + str(file).get_basename() + ".inbox-sql"   # spec player-inbox 3.7
+		if FileAccess.file_exists(inbox_sql):
+			check(FileAccess.get_file_as_string(SCENARIOS + file).contains("#! inbox"), "%s: has '#! inbox'" % file)
+			for line in FileAccess.get_file_as_string(inbox_sql).split("
+"):
+				if line.strip_edges() != "":
+					check(line.to_lower().begins_with("select") and not line.contains(";"), "%s: one select per line" % inbox_sql)
 
 
 func test_e2e_check() -> void:

@@ -11,6 +11,7 @@ using Rpg.Client.Testing;
 using Rpg.Contracts.Auth;
 using Rpg.Contracts.Cards;
 using Rpg.Contracts.Economy;
+using Rpg.Contracts.Inbox;
 using Rpg.Contracts.Presence;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
@@ -359,6 +360,42 @@ public partial class ServerBridge : Node
             return null;
         });
 
+    // --- The inbox (spec player-inbox 3.8): reads and the player's own marks through the API's InboxProxy; the claim at Economy. ---
+
+    /// <summary>GET /api/v1/inbox/summary; completes with an InboxSummaryResponse (the main menu's prompts and mail count).</summary>
+    public long GetInboxSummary() => Start(client => client.GetInboxSummaryAsync());
+
+    /// <summary>GET /api/v1/inbox/mail (before &lt;= 0: from the newest); completes with an InboxMailResponse.</summary>
+    public long GetInboxMail(int limit, long before) =>
+        Start(client => client.GetInboxMailAsync(limit, before > 0 ? before : null));
+
+    /// <summary>POST /api/v1/inbox/prompts/ack with an InboxAckRequest (ids and the versions shown); completes with "null" (204).</summary>
+    public long AckInboxPrompts(string requestJson) =>
+        Start<object?>(async client =>
+        {
+            await client.AckInboxPromptsAsync(Parse<InboxAckRequest>(requestJson));
+            return null;
+        });
+
+    /// <summary>POST /api/v1/inbox/mail/read with an InboxIdsRequest; completes with "null" (204).</summary>
+    public long MarkMailRead(string requestJson) =>
+        Start<object?>(async client =>
+        {
+            await client.MarkMailReadAsync(Parse<InboxIdsRequest>(requestJson));
+            return null;
+        });
+
+    /// <summary>POST /api/v1/inbox/mail/delete with an InboxDeleteRequest; completes with "null" (204).</summary>
+    public long DeleteMail(string requestJson) =>
+        Start<object?>(async client =>
+        {
+            await client.DeleteMailAsync(Parse<InboxDeleteRequest>(requestJson));
+            return null;
+        });
+
+    /// <summary>POST /api/v1/economy/gifts/claim with a GiftClaimRequest (an account action); completes with a GiftClaimResponse.</summary>
+    public long ClaimGifts(string requestJson) => Start(client => client.ClaimGiftsAsync(Parse<GiftClaimRequest>(requestJson)));
+
 #if DEBUG  // admin calls exist only in debug builds (dev, full, editor, tests); the player export is a release build
     /// <summary>
     /// Spec upload-compression 3: request bodies of 1 KB and up go as Brotli (on from <see cref="Configure"/>). Off sends every
@@ -403,6 +440,13 @@ public partial class ServerBridge : Node
     /// </summary>
     public long GrantGems(string requestJson) =>
         Start(client => client.GrantGemsAsync(Parse<AdminGemGrantRequest>(requestJson)));
+
+    /// <summary>POST /api/v1/admin/inbox/mail with an InboxMailSendRequest (ops-admin, spec player-inbox 2.2); completes with an InboxSendResponse.</summary>
+    public long SendInboxMail(string requestJson) =>
+        Start(client => client.SendInboxMailAsync(Parse<InboxMailSendRequest>(requestJson)));
+
+    /// <summary>POST /api/v1/admin/economy/gifts with a GiftSendRequest (economy-admin, spec player-inbox 2.2); completes with a GiftSendResponse.</summary>
+    public long SendGift(string requestJson) => Start(client => client.SendGiftAsync(Parse<GiftSendRequest>(requestJson)));
 #endif
 
     /// <summary>POST /api/v1/presence with a PresenceRequest; completes with "null" (204).</summary>

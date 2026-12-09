@@ -1,0 +1,1 @@
+select (select gems from wallets) = 10

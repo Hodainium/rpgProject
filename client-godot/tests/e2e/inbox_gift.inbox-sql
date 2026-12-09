@@ -1,0 +1,5 @@
+select count(*) = 2 from inbox_mail
+select count(*) = 1 from inbox_mail where kind = 'gift' and gems = 50 and claimed_at is not null
+select count(*) = 1 from inbox_mail where kind = 'message' and sender = 'support'
+select count(*) = 2 and bool_and(read_at is not null and deleted_at is not null) from inbox_mail
+select count(*) = 0 from inbox_prompts

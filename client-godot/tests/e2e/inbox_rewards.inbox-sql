@@ -1,0 +1,4 @@
+select count(*) = 1 from inbox_prompts
+select count(*) = 1 from inbox_prompts where kind = 'challenge_reward' and gems = 10 and acked_at is not null
+select count(*) = 0 from inbox_mail
+select count(*) = 0 from inbox_parked_events

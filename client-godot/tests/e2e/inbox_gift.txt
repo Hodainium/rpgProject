@@ -1,0 +1,16 @@
+# Spec player-inbox 6 (I4, I5, I12, F3): an operator gift is held by Economy and becomes mail with gems to claim; the wallet
+# moves only at the claim. `inbox claim all` claims it through the account (CardAccount, one request key), Economy pays it
+# once (ledger reason gift_claim, key gift:<id>) and publishes GemsCredited; the Inbox marks the mail claimed. A text mail
+# from the Inbox's own admin endpoint arrives beside it. Read, then Delete read removes both (soft: deleted_at).
+#! inbox
+server wallet
+server gift me 50 "A gift" "Thanks for testing."
+server mail me "Welcome" "Plain text mail." support
+inbox wait mail 2 60
+server wallet
+inbox claim all
+inbox wait claimed all 60
+wait gems 50 30
+inbox read all
+inbox delete read
+inbox
