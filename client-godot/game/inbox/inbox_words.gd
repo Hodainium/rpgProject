@@ -1,0 +1,50 @@
+## Spec player-inbox I6, 3.8: how a main-menu prompt reads. The server stores ids and amounts only; the words come from here and
+## from content. A prompt names the challenge completed, whether it is weekly, and the reward: nothing else (no "verified",
+## no summary of the battle, no "Boss defeated"). Pure: no node, no server, never in a hash.
+class_name InboxWords
+extends RefCounted
+
+const BOSS_PREFIX: String = "boss/"
+const WEEKLY_HEADLINE: String = "WEEKLY COMPLETED!"
+const HEADLINE: String = "CHALLENGE COMPLETED!"
+const DEFEAT: String = "Defeat %s"
+const TIER: String = "%s · Tier %s"
+const REWARDED: String = "You were rewarded"
+const ROMAN: Array[String] = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"]
+
+
+## "WEEKLY COMPLETED!" for a weekly challenge (its cycle key is an ISO week), else "CHALLENGE COMPLETED!".
+static func headline(prompt: Dictionary, words: Dictionary = {}) -> String:
+	return str(words.get("weekly", WEEKLY_HEADLINE)) if bool(prompt.get("weekly", false)) else str(words.get("headline", HEADLINE))
+
+
+## The challenge's name: a boss's mark `boss/<id>` → "Defeat <the boss's name>"; a catalog challenge → its display name, plus
+## " · Tier <roman>" when it has more than one tier; the id itself when content does not know it (a newer server).
+static func title(prompt: Dictionary, content: ContentIndex, words: Dictionary = {}) -> String:
+	var id := str(prompt.get("challengeId", ""))
+	var name := id
+	if id.begins_with(BOSS_PREFIX):
+		var boss: Variant = content.units.get(StringName(id.substr(BOSS_PREFIX.length()))) if content != null else null
+		if boss != null and str(boss.display_name) != "":
+			name = str(words.get("defeat", DEFEAT)) % boss.display_name
+	elif content != null:
+		var challenge: Variant = content.challenges.get(StringName(id))
+		if challenge != null and str(challenge.display_name) != "":
+			name = challenge.display_name
+	var tier: Variant = prompt.get("tier")
+	var count: Variant = prompt.get("tierCount")
+	if tier != null and count != null and int(count) > 1:
+		name = str(words.get("tier", TIER)) % [name, roman(int(tier))]
+	return name
+
+
+## 1..10 as Roman numerals ("III"); other numbers as digits.
+static func roman(value: int) -> String:
+	return ROMAN[value] if value >= 1 and value < ROMAN.size() else str(value)
+
+
+## The item a notice's content scene shows: {headline, title, gems}. `words` overrides the defaults above (the screen's exports:
+## weekly, headline, defeat, tier).
+static func notice(prompt: Dictionary, content: ContentIndex, words: Dictionary = {}) -> Dictionary:
+	return {"id": int(prompt["id"]), "version": int(prompt.get("version", 1)), "headline": headline(prompt, words),
+		"title": title(prompt, content, words), "gems": int(prompt.get("gems", 0))}

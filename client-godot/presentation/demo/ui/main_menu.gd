@@ -25,6 +25,9 @@ extends UIScreen
 ## Spec card-ui 1.7: the Open packs button, with the unopened count when the account has some.
 @export var open_packs_text: String = "Open packs"
 @export var open_packs_count_text: String = "Open packs (%d)"
+## Spec player-inbox I10: the Inbox button, with the count of mail unread or unclaimed (styled exactly like Open packs).
+@export var inbox_text: String = "Inbox"
+@export var inbox_count_text: String = "Inbox (%d)"
 ## Card-ui playtest (2026-11-18): only in local mode with a server in the Settings; links it again behind the connecting
 ## pop-up (whose Go offline returns here).
 @export var go_online_text: String = "Go online"
@@ -49,6 +52,7 @@ func bind(context: UIContext) -> void:
 	%GoOnline.pressed.connect(_go_online)
 	context.main.server_changed.connect(_watch)
 	context.main.mode_changed.connect(_mode_changed)
+	%InboxPrompts.summary_changed.connect(_show_inbox)
 	_watch(context.main.server)
 
 
@@ -61,6 +65,7 @@ func _watch(link: ServerLink) -> void:
 	if active:
 		refresh()
 		_show_unopened()
+		%InboxPrompts.start(ctx, _server)
 
 
 func _mode_changed(_mode: String) -> void:
@@ -77,6 +82,17 @@ func on_activated() -> void:
 	%Error.text = ""
 	refresh()
 	_show_unopened()
+	%InboxPrompts.start(ctx, _server)   # spec player-inbox I9: now, then every 15 s while the menu stays active
+
+
+func on_deactivated() -> void:
+	%InboxPrompts.stop()
+
+
+## Spec player-inbox I10: "Inbox (n)" while n mail are unread or unclaimed, else "Inbox" (as Open packs; no colour, no badge).
+func _show_inbox(summary: Dictionary) -> void:
+	var waiting := int(summary.get("mailWaiting", 0))
+	%Inbox.text = inbox_count_text % waiting if waiting > 0 else inbox_text
 
 
 func refresh() -> void:

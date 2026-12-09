@@ -1,5 +1,5 @@
 ## Spec card-ui 2.5 (the client half of acceptance scenarios 1 and 2; Hearthstone's model: reconnect, never resume): the one
-## account action of a player in flight (buy, open, dust, craft) over `ServerLink`. Its request key lives in memory until the
+## account action of a player in flight (buy, open, dust, craft; player-inbox: claim) over `ServerLink`. Its request key lives in memory until the
 ## server answers: a call with no answer, a 5xx or a 429 emits `reconnecting` (the connecting pop-up blocks the game) and is
 ## re-sent with the same key until an answer comes, so a double click or a lost answer charges once (the server answers a
 ## known key with the response it stored, `replayed`). `give_up()` stops waiting; nothing is stored, so after a crash, a quit
@@ -20,7 +20,11 @@ const BUY: String = "buy"
 const OPEN: String = "open"
 const DUST: String = "dust"
 const CRAFT: String = "craft"
-const KINDS: Array[String] = [BUY, OPEN, DUST, CRAFT]
+## Spec player-inbox 2.3: claiming mail gifts (the target: the gift ids, comma-separated).
+const CLAIM: String = "claim"
+const KINDS: Array[String] = [BUY, OPEN, DUST, CRAFT, CLAIM]
+## Spec player-inbox 2.3: settlement is paused (409); nothing was claimed.
+const CLAIMS_PAUSED: int = 1704
 ## The ServerLink wait a screen holds while its account action is on its way: the connecting pop-up offers its give-up
 ## button only while this wait is the one it shows.
 const WAIT_KEY: StringName = &"cards.account"
@@ -203,6 +207,8 @@ func _call(action: Dictionary) -> Dictionary:
 			result = await link.open_pack(target, key, fence)
 		DUST:
 			result = await link.dust_card(target, key, fence)
+		CLAIM:
+			result = await link.claim_gifts(Array(target.split(",", false)), key, fence)
 		_:
 			result = await link.craft_card(target, key, fence)
 	if fence.is_empty() and result.get("fence") is Dictionary:

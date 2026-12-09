@@ -4,8 +4,8 @@ extends DevCommand
 
 func _init() -> void:
 	name = "server"
-	usage = "server [<url> [player [admin]] | off | ruleset | check | compression [on|off] | verdict [seq] | wallet | session [steal] | go-offline | go-online | reward [...] | reward-reset ... | pack-type [...] | card-rate [...] | resume | forget | conflict]"
-	help = "No argument: the mode, server, floor seeds and upload queue. session: start a new account session (a login; spec account-session) and print it; session steal: start one as another device would, without telling this game, so its next account call is refused with 1412. go-offline: the connecting pop-up's Go offline (local mode for this session, the Settings keep the url, back to the main menu). go-online: the main menu's Go online (links the Settings' server again, retrying until it answers). <url> [player [admin]]: server mode as the test realm's account <player> (debug builds; created if missing; admin gives it the economy-admin and ops-admin roles; spec player-auth A6). With no player, the player's own account (the sign-in screen). off: local mode. ruleset: the version. compression [on|off]: whether uploads of 1 KB and up go as Brotli (on by default; off sends them plain, as an old client; spec upload-compression; a new link starts with it on). check: the server agrees with the run. steps: the run's verification steps and their state (a Development server; spec run-verify). verdict [seq]: the verifier's verdict on the run's battles (spec battle-verify). wallet: the player's gems and last ledger rows (spec settlement-outbox). reward: list the server's reward ladders; reward <challenge id> <amount> [cycle=once|weekly] [ends=<UTC ISO>]: set a challenge's reward (a new version; 0 retires it); reward boss <boss id> <amount>: the same for the challenge boss/<boss id> (needs the economy-admin realm role: link with `server <url> <player> admin`, spec player-auth A8). reward-reset [boss] <id> [player=me|<player id>] [reason]: the next clear pays the ladder again, for everyone or one player. pack-type: list the server's pack types; pack-type <id> [price=<gems>] [cards=5 (every pack holds 5)] [odds=common:7210,rare:2200,...] [sets=descent,...] [pity=epic:10,legendary:20,...] [first=epic:5,...] [min=rare|none] [retired=true|false] [refund=true (with retired=true: every unopened pack is paid back in gems, and the version may break the openability rules; spec pack-shop 2.5)]: a new version (fields you leave out keep the latest version's value; a new pack needs price, cards, odds and sets). card-rate: list the dust value and craft cost per rarity; card-rate <rarity> <dust value> <craft cost>: a new version (spec card-collection 2.7; both need the economy-admin role). gems <amount> [player=me|<player id>]: the admin gem grant (economy-admin; a Development Economy only, spec economy-split PR 4b). resume: continue the server's current run (local save or the server's log), checking the state hash. forget: delete the local save. conflict: resend an acknowledged action with another hash (a 1103)."
+	usage = "server [<url> [player [admin]] | off | ruleset | check | compression [on|off] | verdict [seq] | wallet | session [steal] | go-offline | go-online | reward [...] | reward-reset ... | pack-type [...] | card-rate [...] | gems <n> [player=me|<id>] | mail <player|me> \"<title>\" \"<body>\" [sender] | gift <player|me> <gems> \"<title>\" \"<body>\" [sender] | resume | forget | conflict]"
+	help = "No argument: the mode, server, floor seeds and upload queue. session: start a new account session (a login; spec account-session) and print it; session steal: start one as another device would, without telling this game, so its next account call is refused with 1412. go-offline: the connecting pop-up's Go offline (local mode for this session, the Settings keep the url, back to the main menu). go-online: the main menu's Go online (links the Settings' server again, retrying until it answers). <url> [player [admin]]: server mode as the test realm's account <player> (debug builds; created if missing; admin gives it the economy-admin and ops-admin roles; spec player-auth A6). With no player, the player's own account (the sign-in screen). off: local mode. ruleset: the version. compression [on|off]: whether uploads of 1 KB and up go as Brotli (on by default; off sends them plain, as an old client; spec upload-compression; a new link starts with it on). check: the server agrees with the run. steps: the run's verification steps and their state (a Development server; spec run-verify). verdict [seq]: the verifier's verdict on the run's battles (spec battle-verify). wallet: the player's gems and last ledger rows (spec settlement-outbox). reward: list the server's reward ladders; reward <challenge id> <amount> [cycle=once|weekly] [ends=<UTC ISO>]: set a challenge's reward (a new version; 0 retires it); reward boss <boss id> <amount>: the same for the challenge boss/<boss id> (needs the economy-admin realm role: link with `server <url> <player> admin`, spec player-auth A8). reward-reset [boss] <id> [player=me|<player id>] [reason]: the next clear pays the ladder again, for everyone or one player. pack-type: list the server's pack types; pack-type <id> [price=<gems>] [cards=5 (every pack holds 5)] [odds=common:7210,rare:2200,...] [sets=descent,...] [pity=epic:10,legendary:20,...] [first=epic:5,...] [min=rare|none] [retired=true|false] [refund=true (with retired=true: every unopened pack is paid back in gems, and the version may break the openability rules; spec pack-shop 2.5)]: a new version (fields you leave out keep the latest version's value; a new pack needs price, cards, odds and sets). card-rate: list the dust value and craft cost per rarity; card-rate <rarity> <dust value> <craft cost>: a new version (spec card-collection 2.7; both need the economy-admin role). gems <amount> [player=me|<player id>]: the admin gem grant (economy-admin; a Development Economy only, spec economy-split PR 4b). resume: continue the server's current run (local save or the server's log), checking the state hash. forget: delete the local save. conflict: resend an acknowledged action with another hash (a 1103). mail <player|me> \"<title>\" \"<body>\" [sender]: text mail through the Inbox (ops-admin; spec player-inbox 2.2). gift <player|me> <gems> \"<title>\" \"<body>\" [sender]: a gift Economy holds until the player claims it (economy-admin)."
 	cheat = false
 
 
@@ -32,6 +32,8 @@ func run(ctx: DevContext, args: PackedStringArray) -> String:
 		return await _card_rate(ctx, args)
 	if args.size() > 0 and args[0] == "gems":
 		return await _gems(ctx, args)
+	if args.size() > 0 and args[0] in ["mail", "gift"]:
+		return await _send_mail(ctx, args)
 	if args.size() > 0 and args[0] in ["resume", "forget", "conflict"]:
 		return await _part_b(ctx, args[0])
 	if args.size() > 0 and args[0] == "compression":
@@ -413,6 +415,34 @@ func _gems(ctx: DevContext, args: PackedStringArray) -> String:
 	var data: Dictionary = answer["data"]
 	return "granted %d gems to %s: %d now%s" % [int(args[1]), str(data.get("playerId", "?")), int(data.get("gems", 0)),
 		" (a replay: nothing added)" if data.get("replayed", false) else ""]
+
+
+## Spec player-inbox 3.8: `server mail <player|me> "<title>" "<body>" [sender]` (ops-admin: text mail through the Inbox) and
+## `server gift <player|me> <gems> "<title>" "<body>" [sender]` (economy-admin: a gift Economy holds until it is claimed). One
+## request key per call; a repeated key is alreadySent.
+func _send_mail(ctx: DevContext, args: PackedStringArray) -> String:
+	if ctx.game == null or ctx.game.server == null:
+		return ctx.fail("not in server mode")
+	var link: ServerLink = ctx.game.server
+	var gift := args[0] == "gift"
+	var usage := "usage: server gift <player|me> <gems> \"<title>\" \"<body>\" [sender]" if gift else "usage: server mail <player|me> \"<title>\" \"<body>\" [sender]"
+	var first := 3 if gift else 2   # the title's index
+	if args.size() < first + 2 or args.size() > first + 3 or (gift and not args[2].is_valid_int()):
+		return ctx.fail(usage)
+	var player := link.player_id if args[1] == "me" else args[1]
+	if player == "":
+		return ctx.fail("no player id yet: sign in first (server check)")
+	var body := {"requestKey": ServerLink.new_request_key(), "playerIds": [player], "title": args[first], "body": args[first + 1]}
+	if args.size() > first + 2:
+		body["sender"] = args[first + 2]
+	if gift:
+		body["gems"] = int(args[2])
+	var answer: Dictionary = await link.request("SendGift" if gift else "SendInboxMail", [WireJson.stringify(body)])
+	if not answer["ok"]:
+		return ctx.fail("POST %s: %s" % ["admin/economy/gifts" if gift else "admin/inbox/mail", ServerLink.describe(answer["error"])])
+	var data: Dictionary = answer["data"]
+	return "%s to %s: %d sent, %d already sent" % ["gift of %d gems" % int(args[2]) if gift else "mail", player,
+		int(data.get("sent", 0)), int(data.get("alreadySent", 0))]
 
 
 ## Spec economy-challenges 2.2: `server reward-reset [boss] <id> [player=me|<player id>] [reason...]`.

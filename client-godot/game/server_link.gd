@@ -411,6 +411,94 @@ func abandon_run(run_id: String) -> Dictionary:
 	return _watch_fence(await _request("AbandonRun", [run_id, WireJson.stringify({"session": account_session})]))
 
 
+# --- The inbox (spec player-inbox 2.4, 2.5, 3.8): prompts and mail from the Inbox, the claim at Economy. ----------------------
+
+## How often an ack, read or delete is tried before giving up (each try waits the link's backoff); the next summary shows the truth.
+var inbox_retry_attempts: int = 6
+## Spec player-inbox 2.4: the prompts acknowledged in this session (id → the version acknowledged), so a prompt is not shown
+## twice while its ack is still being retried. A prompt shown again with a higher version (a late mark, F23) is shown.
+var inbox_acked: Dictionary = {}
+
+
+## GET /api/v1/inbox/summary: data = InboxSummaryResponse {prompts, mailWaiting, mailTotal}.
+func get_inbox_summary() -> Dictionary:
+	return await _request("GetInboxSummary", [])
+
+
+## GET /api/v1/inbox/mail: data = InboxMailResponse {mail (newest first), waiting, total, max, nextBefore}; `before` 0 = the newest.
+func get_inbox_mail(limit: int = 100, before: int = 0) -> Dictionary:
+	return await _request("GetInboxMail", [limit, before])
+
+
+## The waiting prompts of a summary not yet acknowledged in this session (at their version).
+func unacknowledged(summary: Dictionary) -> Array:
+	return summary.get("prompts", []).filter(func(prompt: Dictionary) -> bool:
+		return int(inbox_acked.get(int(prompt["id"]), 0)) < int(prompt["version"]))
+
+
+## POST /api/v1/inbox/prompts/ack for `prompts` ({id, version} each, the versions shown). Remembered at once (2.4), then sent,
+## retried with backoff while there is no answer. Returns the last answer; callers need not await it.
+func ack_inbox_prompts(prompts: Array) -> Dictionary:
+	var seen: Array = []
+	for prompt: Dictionary in prompts:
+		inbox_acked[int(prompt["id"])] = int(prompt["version"])
+		seen.append({"id": int(prompt["id"]), "version": int(prompt["version"])})
+	var result := await _retried("AckInboxPrompts", [WireJson.stringify({"prompts": seen})])
+	if not result["ok"]:
+		# Review fix: never stored, so the next summary shows these again (at least once across sessions, 2.4).
+		for prompt: Dictionary in seen:
+			if int(inbox_acked.get(prompt["id"], 0)) == int(prompt["version"]):
+				inbox_acked.erase(prompt["id"])
+	return result
+
+
+## POST /api/v1/inbox/mail/read: opening a mail marks it read (retried like the ack).
+func mark_mail_read(ids: Array) -> Dictionary:
+	return await _retried("MarkMailRead", [WireJson.stringify({"ids": ids.map(func(id: Variant) -> int: return int(id))})])
+
+
+## POST /api/v1/inbox/mail/delete: these read and claimed mail (`ids`), or every such mail (`all_read`).
+func delete_mail(ids: Array, all_read: bool = false) -> Dictionary:
+	var body: Dictionary = {"allReadAndClaimed": true} if all_read else {"ids": ids.map(func(id: Variant) -> int: return int(id))}
+	return await _retried("DeleteMail", [WireJson.stringify(body)])
+
+
+## POST /api/v1/economy/gifts/claim (spec player-inbox 2.3): an account action, run through CardAccount (kind `claim`), so the
+## same key, session and fence go with every try. data = GiftClaimResponse {claimed, alreadyClaimed, gems, balance,
+## accountVersion}. Each paid gift raises the account version by one: the answer's version is kept when it is exactly that.
+func claim_gifts(gift_ids: Array, key: String, fence: Dictionary = {}) -> Dictionary:
+	var account := card_account()
+	var session := int(fence.get("session", 0))
+	var before := int(fence.get("accountVersion", -1))
+	if fence.is_empty():
+		var fenced := await _fenced()
+		if not fenced.is_empty():
+			return fenced
+		session = account_session
+		before = account.account_version
+	var result := _watch_fence(await _request("ClaimGifts",
+		[WireJson.stringify({"requestKey": key, "giftIds": gift_ids, "session": session})]))
+	result["fence"] = {"session": session, "accountVersion": before}
+	if result["ok"] and result["data"] is Dictionary:
+		var now := int(result["data"].get("accountVersion", -1))
+		var paid: int = result["data"].get("claimed", []).size()
+		account.account_version = now if before >= 0 and now == before + paid else -1
+	return result
+
+
+## A call that changes nothing of the account (an ack, a read, a delete): tried until answered, `inbox_retry_attempts` at most.
+func _retried(method: String, args: Array) -> Dictionary:
+	var result := await _request(method, args)
+	var delay := retry_base_seconds
+	var attempts := 1
+	while not result["ok"] and retryable(result["error"]) and attempts < inbox_retry_attempts and not retired:
+		await retry_wait(result["error"], delay, retry_max_seconds)
+		delay = minf(delay * 2.0, retry_max_seconds)
+		attempts += 1
+		result = await _request(method, args)
+	return result
+
+
 # --- The account session (spec account-session) ----------------------------------------------------------------------
 
 ## POST /api/v1/account/session: the account login. data = AccountSessionResponse {session, collection}. Keeps the session, takes

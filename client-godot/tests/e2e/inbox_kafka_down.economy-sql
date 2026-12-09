@@ -1,0 +1,2 @@
+select (select gems from wallets) = 50
+select count(*) = 0 from economy_outbox where published_at is null

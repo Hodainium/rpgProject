@@ -1,0 +1,55 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://presentation/demo/ui/inbox/message_view.gd" id="1_view"]
+[ext_resource type="Script" path="res://game/ui/ui_list.gd" id="2_list"]
+[ext_resource type="PackedScene" path="res://presentation/demo/ui/inbox/reward_tile.tscn" id="3_tile"]
+[ext_resource type="PackedScene" path="res://presentation/demo/ui/action_button.tscn" id="4_action"]
+
+[node name="MessageView" type="VBoxContainer"]
+size_flags_horizontal = 3
+size_flags_vertical = 3
+theme_override_constants/separation = 10
+script = ExtResource("1_view")
+
+[node name="Title" type="Label" parent="."]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Title"
+autowrap_mode = 3
+
+[node name="Meta" type="Label" parent="."]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Caption"
+
+[node name="Scroll" type="ScrollContainer" parent="."]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="Body" type="Label" parent="Scroll"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+autowrap_mode = 3
+
+[node name="Attachments" type="HBoxContainer" parent="."]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+
+[node name="Rewards" type="HBoxContainer" parent="Attachments"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 16
+script = ExtResource("2_list")
+entry_scene = ExtResource("3_tile")
+
+[node name="Actions" type="HBoxContainer" parent="."]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_constants/separation = 8
+script = ExtResource("2_list")
+entry_scene = ExtResource("4_action")

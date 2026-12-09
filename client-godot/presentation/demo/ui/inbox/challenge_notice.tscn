@@ -1,0 +1,35 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://presentation/demo/ui/inbox/challenge_notice.gd" id="1_notice"]
+[ext_resource type="PackedScene" path="res://presentation/demo/ui/inbox/reward_tile.tscn" id="2_tile"]
+
+[node name="ChallengeNotice" type="VBoxContainer"]
+theme_override_constants/separation = 10
+script = ExtResource("1_notice")
+
+[node name="Headline" type="Label" parent="."]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Title"
+text = "CHALLENGE COMPLETED!"
+horizontal_alignment = 1
+
+[node name="Name" type="Label" parent="."]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"HeaderLarge"
+text = "Defeat The Lich"
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="Rewarded" type="Label" parent="."]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Muted"
+text = "You were rewarded"
+horizontal_alignment = 1
+
+[node name="Reward" parent="." instance=ExtResource("2_tile")]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 4

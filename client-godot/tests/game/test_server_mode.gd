@@ -134,6 +134,31 @@ class FakeBridge:
 	func GrantGems(json: String) -> int:
 		return _answer("GrantGems", [json])
 
+	# Spec player-inbox 3.8: the inbox and the gift claim.
+	func GetInboxSummary() -> int:
+		return _answer("GetInboxSummary", [])
+
+	func GetInboxMail(limit: int, before: int) -> int:
+		return _answer("GetInboxMail", [limit, before])
+
+	func AckInboxPrompts(json: String) -> int:
+		return _answer("AckInboxPrompts", [json])
+
+	func MarkMailRead(json: String) -> int:
+		return _answer("MarkMailRead", [json])
+
+	func DeleteMail(json: String) -> int:
+		return _answer("DeleteMail", [json])
+
+	func ClaimGifts(json: String) -> int:
+		return _answer("ClaimGifts", [json])
+
+	func SendInboxMail(json: String) -> int:
+		return _answer("SendInboxMail", [json])
+
+	func SendGift(json: String) -> int:
+		return _answer("SendGift", [json])
+
 	func Heartbeat(json: String) -> int:
 		return _answer("Heartbeat", [json])
 
@@ -184,8 +209,12 @@ class FakeBridge:
 			"SendActions":
 				var batch: Dictionary = JSON.parse_string(args[1])
 				return [true, {"lastSeq": int(batch["actions"][-1]["seq"])}]
-			"Heartbeat":
+			"Heartbeat", "AckInboxPrompts", "MarkMailRead", "DeleteMail":
 				return [true, null]
+			"GetInboxSummary":   # spec player-inbox: the main menu polls it; an empty inbox unless a test answers otherwise
+				return [true, {"prompts": [], "mailWaiting": 0, "mailTotal": 0}]
+			"GetInboxMail":
+				return [true, {"mail": [], "waiting": 0, "total": 0, "max": 100}]
 			"EndRun":
 				return [true, {"runId": args[0], "status": "Won"}]
 			"StartAccountSession":

@@ -1,0 +1,3 @@
+select (select gems from wallets) = 50
+select count(*) = 1 and bool_and(claimed_at is not null and gems = 50) from gifts
+select count(*) = 1 from wallet_ledger where reason = 'gift_claim' and delta = 50

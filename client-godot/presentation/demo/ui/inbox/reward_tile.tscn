@@ -1,0 +1,39 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://presentation/demo/ui/inbox/reward_tile.gd" id="1_tile"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/lorc/cut-diamond.svg" id="2_gem"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/delapouite/check-mark.svg" id="3_check"]
+
+[node name="RewardTile" type="HBoxContainer"]
+theme_override_constants/separation = 6
+script = ExtResource("1_tile")
+gem_icon = ExtResource("2_gem")
+
+[node name="Icon" type="TextureRect" parent="."]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(24, 24)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("2_gem")
+expand_mode = 1
+stretch_mode = 5
+self_modulate = Color(0.55, 0.85, 1, 1)
+
+[node name="Amount" type="Label" parent="."]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Gold"
+text = "0"
+
+[node name="Check" type="TextureRect" parent="."]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(18, 18)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("3_check")
+expand_mode = 1
+stretch_mode = 5
+self_modulate = Color(0.25, 1, 0.35, 1)

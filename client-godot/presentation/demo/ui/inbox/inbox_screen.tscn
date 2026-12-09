@@ -1,0 +1,132 @@
+[gd_scene format=3]
+
+[ext_resource type="PackedScene" path="res://presentation/demo/ui/menu_frame.tscn" id="1_frame"]
+[ext_resource type="Script" path="res://presentation/demo/ui/inbox/inbox_screen.gd" id="2_inbox"]
+[ext_resource type="Script" path="res://game/ui/ui_list.gd" id="3_list"]
+[ext_resource type="PackedScene" path="res://presentation/demo/ui/inbox/mail_row.tscn" id="4_row"]
+[ext_resource type="PackedScene" path="res://presentation/demo/ui/inbox/message_view.tscn" id="5_view"]
+[ext_resource type="PackedScene" path="res://presentation/demo/ui/action_button.tscn" id="6_action"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/delapouite/mailbox.svg" id="7_mailbox"]
+
+[node name="InboxScreen" instance=ExtResource("1_frame")]
+script = ExtResource("2_inbox")
+focus_on_activate = NodePath("Back")
+
+[node name="Header" type="HBoxContainer" parent="Content/Stack"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Icon" type="TextureRect" parent="Content/Stack/Header"]
+custom_minimum_size = Vector2(32, 32)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("7_mailbox")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Title" type="Label" parent="Content/Stack/Header"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Title"
+text = "Inbox"
+
+[node name="Counts" type="Label" parent="Content/Stack/Header"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_type_variation = &"Caption"
+text = "0 / 100 · 0 to claim"
+
+[node name="Gems" type="Label" parent="Content/Stack/Header"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Gold"
+text = "0 gems"
+
+[node name="Main" type="HBoxContainer" parent="Content/Stack"]
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_constants/separation = 16
+
+[node name="ListWindow" type="PanelContainer" parent="Content/Stack/Main"]
+custom_minimum_size = Vector2(440, 0)
+layout_mode = 2
+
+[node name="Margin" type="MarginContainer" parent="Content/Stack/Main/ListWindow"]
+layout_mode = 2
+theme_override_constants/margin_left = 12
+theme_override_constants/margin_top = 10
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 12
+
+[node name="Box" type="VBoxContainer" parent="Content/Stack/Main/ListWindow/Margin"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="ListTitle" type="Label" parent="Content/Stack/Main/ListWindow/Margin/Box"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Caption"
+text = "Mail"
+
+[node name="Scroll" type="ScrollContainer" parent="Content/Stack/Main/ListWindow/Margin/Box"]
+layout_mode = 2
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="Rows" type="VBoxContainer" parent="Content/Stack/Main/ListWindow/Margin/Box/Scroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 4
+
+[node name="Mail" type="VBoxContainer" parent="Content/Stack/Main/ListWindow/Margin/Box/Scroll/Rows"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 4
+script = ExtResource("3_list")
+entry_scene = ExtResource("4_row")
+
+[node name="Older" type="Button" parent="Content/Stack/Main/ListWindow/Margin/Box/Scroll/Rows"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_type_variation = &"ListEntry"
+text = "Older mail"
+
+[node name="Buttons" type="HBoxContainer" parent="Content/Stack/Main/ListWindow/Margin/Box"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="DeleteRead" parent="Content/Stack/Main/ListWindow/Margin/Box/Buttons" instance=ExtResource("6_action")]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="ClaimAll" parent="Content/Stack/Main/ListWindow/Margin/Box/Buttons" instance=ExtResource("6_action")]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="ViewWindow" type="PanelContainer" parent="Content/Stack/Main"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="Margin" type="MarginContainer" parent="Content/Stack/Main/ViewWindow"]
+layout_mode = 2
+theme_override_constants/margin_left = 16
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 16
+theme_override_constants/margin_bottom = 12
+
+[node name="View" parent="Content/Stack/Main/ViewWindow/Margin" instance=ExtResource("5_view")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="Message" type="Label" parent="Content/Stack"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+autowrap_mode = 3

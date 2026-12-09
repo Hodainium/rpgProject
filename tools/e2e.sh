@@ -32,6 +32,10 @@
 # .economy-metrics lines (regexes against Economy's /metrics) are checked after the script; `e2e economy-stop` and
 # `e2e economy-start` stop and start it (spec economy-split F10). Spec economy-split PR 5: .economy-facts lines ("<FactType> <n>")
 # need at least n messages of that type on the scenario's economy.facts (read with rpk, retried for 30 s: nothing consumes it yet).
+# Spec player-inbox 3.7: a "#! inbox" line also runs Rpg.Inbox for the scenario (its own database e2e_<stamp>_<scenario> on
+# inbox-postgres, port 5500 + index, the scenario's topic prefix); its .inbox-sql lines (selects against that database, retried
+# like .sql) are checked after the script; `e2e inbox-stop` and `e2e inbox-start` stop and start it (F9). Every scenario's server
+# points at its own Inbox port, so without "#! inbox" the inbox paths answer 503 1501 and never reach a dev Inbox on :5500.
 # Output in build/e2e/<stamp>/<scenario>/; one "ok|FAIL <scenario>" line each. Exit 0 all ok, 1 any failure (incl.
 # infra down), 124 a stalled Godot. Never touches the dev database, Redis index 0 or user://game_main.cfg.
 set -uo pipefail
@@ -64,12 +68,12 @@ validate() {  # <scenario>
 	[[ $name =~ ^[a-z0-9_]+$ ]] || { echo "e2e.sh: $name: scenario names are lower case, digits and _"; problems=$((problems + 1)); }
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
-		if [[ $line == "#! "* && ! $line =~ ^#!\ (worker-)?env\ [A-Za-z_][A-Za-z0-9_]*=.*$ && $line != "#! worker" && $line != "#! worker-stub" && $line != "#! content real" && $line != "#! cards" && $line != "#! analytics" ]]; then
-			echo "e2e.sh: $name: bad directive '$line' (only '#! env KEY=VALUE', '#! worker', '#! worker-stub', '#! worker-env KEY=VALUE' , '#! content real', '#! cards' and '#! analytics')"; problems=$((problems + 1))
+		if [[ $line == "#! "* && ! $line =~ ^#!\ (worker-)?env\ [A-Za-z_][A-Za-z0-9_]*=.*$ && $line != "#! worker" && $line != "#! worker-stub" && $line != "#! content real" && $line != "#! cards" && $line != "#! analytics" && $line != "#! inbox" ]]; then
+			echo "e2e.sh: $name: bad directive '$line' (only '#! env KEY=VALUE', '#! worker', '#! worker-stub', '#! worker-env KEY=VALUE' , '#! content real', '#! cards', '#! analytics' and '#! inbox')"; problems=$((problems + 1))
 		fi
 	done < "$file"
 	local sql_file
-	for sql_file in "$scenarios_dir/$name.sql" "$scenarios_dir/$name.economy-sql" "$scenarios_dir/$name.analytics-sql"; do
+	for sql_file in "$scenarios_dir/$name.sql" "$scenarios_dir/$name.economy-sql" "$scenarios_dir/$name.analytics-sql" "$scenarios_dir/$name.inbox-sql"; do
 		[[ -f $sql_file ]] || continue
 		while IFS= read -r line || [[ -n $line ]]; do
 			line=${line%$'\r'}
@@ -86,6 +90,9 @@ validate() {  # <scenario>
 	fi
 	if [[ -f $scenarios_dir/$name.analytics-sql ]] && ! grep -qE '^#! analytics' "$file"; then
 		echo "e2e.sh: $name: has .analytics-sql but no '#! analytics' line"; problems=$((problems + 1))
+	fi
+	if [[ -f $scenarios_dir/$name.inbox-sql ]] && ! grep -qE '^#! inbox' "$file"; then
+		echo "e2e.sh: $name: has .inbox-sql but no '#! inbox' line"; problems=$((problems + 1))
 	fi
 	if [[ -f $scenarios_dir/$name.worker-metrics ]] && ! grep -qE '^#! worker(-stub)?$|e2e worker-start' "$file"; then
 		echo "e2e.sh: $name: has .worker-metrics but never starts the worker"; problems=$((problems + 1))
@@ -158,6 +165,17 @@ if grep -lqE '^#! analytics' $(for name in "${picked[@]}"; do echo "$scenarios_d
 		dotnet build "$root/src/Rpg.Analytics/Rpg.Analytics.csproj" -v q \
 		|| { echo "e2e.sh: build failed, see $out/build-analytics.log"; exit 1; }
 fi
+# Spec player-inbox 3.7: a scenario with "#! inbox" needs inbox-postgres (compose profile inbox) and the service.
+inbox_dir="$root/src/Rpg.Inbox/bin/Debug/net10.0"
+ipsql() { "${compose[@]}" exec -T inbox-postgres psql -U inbox -v ON_ERROR_STOP=1 -tA "$@" < /dev/null; }
+if grep -lqE '^#! inbox' $(for name in "${picked[@]}"; do echo "$scenarios_dir/$name.txt"; done) 2> /dev/null; then
+	[[ -n ${INBOX_POSTGRES_PASSWORD:-} ]] || { echo "e2e.sh: INBOX_POSTGRES_PASSWORD is not in infra/.env (see .env.example)"; exit 1; }
+	ipsql -d rpg_inbox -c "SELECT 1" > /dev/null 2>&1 \
+		|| { echo "e2e.sh: inbox-postgres is not running: cd infra && docker compose --profile inbox up -d inbox-postgres"; exit 1; }
+	"$root/tools/watch.sh" --name e2e-build-inbox --timeout 600 --log "$out/build-inbox.log" -- \
+		dotnet build "$root/src/Rpg.Inbox/Rpg.Inbox.csproj" -v q \
+		|| { echo "e2e.sh: build failed, see $out/build-inbox.log"; exit 1; }
+fi
 "$root/tools/watch.sh" --name e2e-ruleset --timeout 300 --log "$out/ruleset.log" -- \
 	"$godot" --headless --path "$root/client-godot" --quit-after 100000 res://game/tools/print_ruleset_version.tscn
 ruleset=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+\.[a-z0-9.]+\+[0-9a-f]{16}' "$out/ruleset.log")
@@ -197,6 +215,7 @@ run_scenario() {  # <name> <index 1-15>
 	local content_root="res://tests/fixtures/" cards=0
 	local analytics=0 aport=$((5300 + $2)) analytics_pid_file="$dir/analytics.pid"
 	local eport=$((5400 + $2)) economy_pid_file="$dir/economy.pid"
+	local inbox=0 iport=$((5500 + $2)) inbox_pid_file="$dir/inbox.pid"
 	mkdir -p "$control"
 	local -a env=(ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=http://127.0.0.1:$port"
 		"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$db;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"
@@ -207,7 +226,8 @@ run_scenario() {  # <name> <index 1-15>
 		"Ruleset__Accepted__0=$ruleset"
 		# Spec economy-split E2, E7, E11: Economy is the scenario's own, asked with rpg-runs' token from the test realm.
 		"Economy__BaseUrl=http://127.0.0.1:$eport" "Economy__TokenEndpoint=$authority/protocol/openid-connect/token"
-		Economy__ClientSecret=rpg-runs-secret-not-for-production)
+		Economy__ClientSecret=rpg-runs-secret-not-for-production
+		"Inbox__BaseUrl=http://127.0.0.1:$iport")   # spec player-inbox 3.7: the scenario's own Inbox (503 1501 without "#! inbox")
 	# Spec economy-split PR 4b: the Economy service of the scenario (its own database; the server for its orphan check).
 	local -a economy_env=(ASPNETCORE_ENVIRONMENT=Development "Urls=http://127.0.0.1:$eport"
 		"ConnectionStrings__Economy=Host=127.0.0.1;Port=5434;Database=$db;Username=economy;Password=$ECONOMY_POSTGRES_PASSWORD"
@@ -237,6 +257,7 @@ run_scenario() {  # <name> <index 1-15>
 		[[ $line == "#! content real" ]] && content_root=""
 		[[ $line == "#! cards" ]] && cards=1
 		[[ $line == "#! analytics" ]] && analytics=1
+		[[ $line == "#! inbox" ]] && inbox=1
 	done < "$scenarios_dir/$name.txt"
 	# Spec game-analytics 6.4: Rpg.Analytics on the scenario's prefix (group <prefix>rpg-analytics), its own database.
 	start_analytics() {
@@ -253,6 +274,22 @@ run_scenario() {  # <name> <index 1-15>
 		done
 		return 1
 	}
+	# Spec player-inbox 3.7: Rpg.Inbox on the scenario's prefix (group <prefix>rpg-inbox-economy), its own database.
+	start_inbox() {
+		(cd "$inbox_dir" && exec env ASPNETCORE_ENVIRONMENT=Development "Urls=http://127.0.0.1:$iport" \
+			"ConnectionStrings__Inbox=Host=127.0.0.1;Port=5436;Database=$db;Username=inbox;Password=$INBOX_POSTGRES_PASSWORD" \
+			Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__FactPartitions=2 Kafka__FactDeadLetterPartitions=1 \
+			"Auth__Authority=$authority" Auth__RequireHttpsMetadata=false Inbox__MonitorInterval=00:00:02 \
+			dotnet Rpg.Inbox.dll >> "$dir/inbox.log" 2>&1) &
+		echo $! > "$inbox_pid_file"
+		local tries
+		for tries in $(seq 1 120); do
+			curl -sf -m 2 "http://127.0.0.1:$iport/health/ready" > /dev/null 2>&1 && return 0
+			sleep 0.5
+		done
+		return 1
+	}
+	stop_inbox() { [[ -s $inbox_pid_file ]] && kill_tree "$(cat "$inbox_pid_file")"; : > "$inbox_pid_file"; }
 	stop_analytics() { [[ -s $analytics_pid_file ]] && kill_tree "$(cat "$analytics_pid_file")"; : > "$analytics_pid_file"; }
 	# Spec card-collection: "#! cards" gives Economy the real catalog and seed files (use it with "#! content real": the catalog is
 	# the demo content's). Without it Economy has no catalog: a run start gets no pool (fixture content, as before the split).
@@ -366,6 +403,8 @@ run_scenario() {  # <name> <index 1-15>
 						else start_worker || answer="worker not ready"; fi ;;
 					analytics-stop) stop_analytics ;;   # spec game-analytics F6: runs go on, their facts wait on the topics
 					analytics-start) start_analytics || answer="analytics not live" ;;
+					inbox-stop) stop_inbox ;;   # spec player-inbox F9: runs, the economy and claims go on; facts wait on economy.facts
+					inbox-start) start_inbox || answer="inbox not ready" ;;
 					economy-stop) stop_economy ;;   # spec economy-split F10: run starts are refused 503 1501, runs in play go on
 					economy-start) start_economy || answer="economy not ready" ;;
 					worker-stop)  # the kill came at the first busy slot, in worker-start (start_worker_kill_first)
@@ -442,6 +481,10 @@ run_scenario() {  # <name> <index 1-15>
 			echo "the card catalog and packs never appeared (Economy's CardSeeder runs in the background)" > "$result"
 		elif (( want_worker )) && ! start_worker; then
 			echo "worker never ready: $(tail -40 "$dir/worker.log" | tr '\n' ' ')" > "$result"
+		elif (( inbox )) && ! ipsql -d rpg_inbox -c "CREATE DATABASE $db" > /dev/null; then
+			echo "setup failed (the inbox database)" > "$result"
+		elif (( inbox )) && ! start_inbox; then   # after Economy: it reads economy.facts, which Economy creates
+			echo "inbox never ready: $(tail -40 "$dir/inbox.log" | tr '\n' ' ')" > "$result"
 		elif (( analytics )) && ! apsql -d rpg_analytics -c "CREATE DATABASE $db" > /dev/null; then
 			echo "setup failed (the analytics database)" > "$result"
 		elif (( analytics )) && ! start_analytics; then
@@ -483,6 +526,19 @@ run_scenario() {  # <name> <index 1-15>
 					echo "$value | $line" >> "$dir/economy-sql.txt"
 					[[ $value == t ]] || failures+=("economy sql: $line → $value")
 				done < "$scenarios_dir/$name.economy-sql"
+			fi
+			if (( inbox )) && [[ -f $scenarios_dir/$name.inbox-sql ]]; then   # spec player-inbox 3.7: against the Inbox's database
+				while IFS= read -r line || [[ -n $line ]]; do
+					line=${line%$'\r'}; [[ -z $line ]] && continue
+					local value sql_until=$((SECONDS + 30))
+					while true; do
+						value=$(ipsql -d "$db" -c "$line" 2>&1 | tr -d '\r')
+						[[ $value == t ]] || (( SECONDS >= sql_until )) && break
+						sleep 1
+					done
+					echo "$value | $line" >> "$dir/inbox-sql.txt"
+					[[ $value == t ]] || failures+=("inbox sql: $line → $value")
+				done < "$scenarios_dir/$name.inbox-sql"
 			fi
 			if [[ -f $scenarios_dir/$name.economy-facts ]]; then   # spec economy-split PR 5: the facts reached economy.facts
 				local facts_until=$((SECONDS + 30)) facts_missing
@@ -555,10 +611,15 @@ run_scenario() {  # <name> <index 1-15>
 		fi
 		[[ -n $loop_pid ]] && kill "$loop_pid" 2>/dev/null
 		stop_analytics
+		stop_inbox
 		stop_worker
 		stop_server
 		stop_economy
 		(( keep )) || epsql -d rpg_economy -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
+		if (( inbox )); then
+			(( keep )) || ipsql -d rpg_inbox -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
+			rpk group delete "${prefix}rpg-inbox-economy" > /dev/null 2>&1
+		fi
 		if (( analytics )); then
 			(( keep )) || apsql -d rpg_analytics -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
 			rpk group delete "${prefix}rpg-analytics" > /dev/null 2>&1
