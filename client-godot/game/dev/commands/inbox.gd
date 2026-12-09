@@ -8,8 +8,8 @@ const SCREEN: String = "res://presentation/demo/ui/inbox/inbox_screen.tscn"
 
 func _init() -> void:
 	name = "inbox"
-	usage = "inbox [prompts | ack <id>|all | mail | read <id>|all | claim <id>|all | delete <id>|read | open | screen | notice | wait prompts <n> [seconds] | wait mail <n> [seconds] | wait claimed <mail id>|all [seconds]]"
-	help = "The player's inbox (server mode). No argument: the waiting prompts and the mail counts. prompts: each prompt as the main menu shows it (headline, title, gems, version). ack <id>|all: acknowledges at the version shown. mail: the mail, newest first (id, sender, title, gems, read, claimed). read <id>|all: marks read. claim <id>|all: claims the gift of that mail (or every unclaimed one) through the account, as Claim and Claim all. delete <id>|read: deletes a read and claimed mail (or all of them). open: opens the mailbox screen over the main menu; screen: what it shows. notice: the prompt notice on screen. wait prompts <n> [s]: until n prompts wait (default 30 s). wait mail <n> [s]: until the player has n mail. wait claimed <mail id>|all [s]: until that mail (or every gift) shows claimed."
+	usage = "inbox [prompts | ack <id>|all | mail | read <id>|all | claim <id>|all | delete <id>|read | open | screen | notice | splash [ok] | wait prompts <n> [seconds] | wait mail <n> [seconds] | wait claimed <mail id>|all [seconds]]"
+	help = "The player's inbox (server mode). No argument: the waiting prompts and the mail counts. prompts: each prompt as the main menu shows it (headline, title, gems, version). ack <id>|all: acknowledges at the version shown. mail: the mail, newest first (id, sender, title, gems, read, claimed). read <id>|all: marks read. claim <id>|all: claims the gift of that mail (or every unclaimed one) through the account, as Claim and Claim all. delete <id>|read: deletes a read and claimed mail (or all of them). open: opens the mailbox screen over the main menu; screen: what it shows. notice: the prompt notice on screen. splash [ok]: the claim splash on screen (ok presses its OK). wait prompts <n> [s]: until n prompts wait (default 30 s). wait mail <n> [s]: until the player has n mail. wait claimed <mail id>|all [s]: until that mail (or every gift) shows claimed."
 	cheat = false
 
 
@@ -45,6 +45,8 @@ func run(ctx: DevContext, args: PackedStringArray) -> String:
 			return _describe_screen(screen) if screen != null else ctx.fail("the inbox screen is not open (inbox open)")
 		"notice":
 			return _notice(ctx)
+		"splash":
+			return _splash(ctx, args)
 		"wait":
 			return await _wait(ctx, link, args)
 	return ctx.fail("usage: " + usage)
@@ -201,6 +203,22 @@ func _notice(ctx: DevContext) -> String:
 	var all := queue.get_node_or_null("%OkAll") as Button
 	lines.append("waiting: %d%s" % [queue.waiting().size(), ", OK to all shown" if all != null and all.visible else ""])
 	return "\n".join(lines)
+
+
+## Spec player-inbox 3.8 (claim splash): what the splash after a claim shows; `ok` dismisses it as the player would.
+func _splash(ctx: DevContext, args: PackedStringArray) -> String:
+	var screen := _top(ctx)
+	var splash: UINoticeQueue = screen.splash() if screen != null else null
+	if splash == null:
+		return ctx.fail("no claim splash on screen")
+	var body: Node = splash.get_node("%Body").get_child(0) if splash.get_node("%Body").get_child_count() > 0 else null
+	var shown: Dictionary = body.shown() if body != null and body.has_method("shown") else {}
+	var line := "%s  %s gems%s" % [shown.get("headline", "?"), shown.get("gems", "?"),
+		("  (" + str(shown["from"]) + ")") if str(shown.get("from", "")) != "" else ""]
+	if args.size() > 1 and args[1] == "ok":
+		(splash.get_node("%Ok") as Button).pressed.emit()
+		line += "; dismissed"
+	return line
 
 
 static func _top(ctx: DevContext) -> Node:

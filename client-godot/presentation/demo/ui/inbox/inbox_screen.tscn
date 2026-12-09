@@ -7,9 +7,13 @@
 [ext_resource type="PackedScene" path="res://presentation/demo/ui/inbox/message_view.tscn" id="5_view"]
 [ext_resource type="PackedScene" path="res://presentation/demo/ui/action_button.tscn" id="6_action"]
 [ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/delapouite/mailbox.svg" id="7_mailbox"]
+[ext_resource type="PackedScene" path="res://presentation/demo/ui/inbox/notice_window.tscn" id="8_splash"]
+[ext_resource type="PackedScene" path="res://presentation/demo/ui/inbox/claim_splash.tscn" id="9_splash_content"]
 
 [node name="InboxScreen" instance=ExtResource("1_frame")]
 script = ExtResource("2_inbox")
+splash_scene = ExtResource("8_splash")
+splash_content = ExtResource("9_splash_content")
 focus_on_activate = NodePath("Back")
 
 [node name="Header" type="HBoxContainer" parent="Content/Stack"]

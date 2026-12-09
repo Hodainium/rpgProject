@@ -25,7 +25,10 @@ extends DemoMenuFrame
 @export var reconnecting_text: String = "Reconnecting to the server…"
 @export var paused_text: String = "Claiming is paused right now."
 @export var gave_up_text: String = "We couldn't confirm your claim. Your gems and mail show what the server has."
-@export var claimed_line_text: String = "Claimed %d gems."
+@export var claimed_line_text: String = "Claimed %d gems."   # only without a splash scene
+## Claim splash (user, 2026-12-09): the window a claim that paid gems shows (the notice window) and its content.
+@export var splash_scene: PackedScene
+@export var splash_content: PackedScene
 @export var today_text: String = "today"
 @export var one_day_text: String = "1 day ago"
 @export var days_text: String = "%d days ago"
@@ -57,8 +60,9 @@ var _gems: int = -1
 var _claiming: bool = false
 var _gems_counter: UICountUp
 var _claimed_here: Dictionary = {}  # gift id → when it was claimed on this screen
-var _refresh_when_free: bool = false
-var _following: bool = false  # _follow_claims is reading the page  # given up: refetch once the last try is back (it may have paid)
+var _refresh_when_free: bool = false  # given up: refetch once the last try is back (it may have paid)
+var _following: bool = false  # _follow_claims is reading the page
+var _splash: UINoticeQueue  # the claim splash on screen, if any
 
 
 func bind(_context: UIContext) -> void:
@@ -209,7 +213,7 @@ func claim(ids: Array) -> Dictionary:
 						mail["readAt"] = now
 		_set_gems(int(data.get("balance", _gems)), true)
 		if int(data.get("gems", 0)) > 0:
-			_say(claimed_line_text % int(data["gems"]))
+			_show_splash(int(data["gems"]), Array(data.get("claimed", [])).size())
 		_show_list()
 		_show_open()
 		_follow_claims()
@@ -263,6 +267,22 @@ func _follow_claims() -> void:
 			break
 	if is_instance_valid(self):
 		_following = false
+
+
+## The claim splash ("REWARDS RECEIVED", the gems, one OK) on the Modal layer; the line under the list when there is no splash scene.
+func _show_splash(gems: int, gifts: int) -> void:
+	if splash_scene == null or splash_content == null or ctx == null or ctx.ui == null:
+		_say(claimed_line_text % gems)
+		return
+	_splash = ctx.ui.push(&"UI.Layer.Modal", splash_scene,
+		{"items": [{"id": 0, "gems": gems, "gifts": maxi(1, gifts)}], "content": splash_content}) as UINoticeQueue
+
+
+## The claim splash on screen, or null (the console and the tests).
+func splash() -> UINoticeQueue:
+	if _splash == null or not is_instance_valid(_splash) or _splash.is_queued_for_deletion() or not _splash.is_inside_tree():
+		return null
+	return _splash
 
 
 func claim_open() -> Dictionary:

@@ -363,6 +363,15 @@ compatible. Analytics (4k) reads `GiftSent` later.
   (2.5); the header's "to claim" and Claim all cover the loaded pages (past 100 waiting mail a gift on an older page is
   counted and claimed once "Older mail" loads it; nothing is lost, Economy decides every claim; user 2026-12-09). Tests: `tests/game/test_inbox.gd` (the words, each component, the menu, the screen, the console), the fake
   bridge's inbox methods in `test_server_mode.gd`, `inbox` in `test_tool_parity`.
+- **Claim splash (user, 2026-12-09, after the playtest; its own small PR):** a successful Claim or Claim all that pays gems shows a
+  window the player dismisses, Honkai-style: "REWARDS RECEIVED", the gems received as a `RewardTile` (the claim's total; "from
+  n gifts" under it when more than one), one OK (Enter, a click; Back does not dismiss it). It is the prompts' notice window
+  (`UINoticeQueue`, one item) with its own content scene, `presentation/demo/ui/inbox/claim_splash.tscn`, pushed on the Modal
+  layer by the mailbox; the line "Claimed n gems." is no longer shown when the splash is. Why: the Inbox learns a claim from
+  Economy's fact about a second later, and Delete waits for it (I12); the splash makes the claim a moment of its own and covers
+  that second. The mailbox still follows the claim underneath (Delete turns on once the Inbox has it). A claim that pays
+  nothing (every gift already claimed) shows no splash. Console: `inbox splash` (what the splash shows); test in
+  `test_inbox.gd`.
 
 ## 4. Failure modes
 

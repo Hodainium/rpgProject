@@ -1,0 +1,28 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://presentation/demo/ui/inbox/claim_splash.gd" id="1_splash"]
+[ext_resource type="PackedScene" path="res://presentation/demo/ui/inbox/reward_tile.tscn" id="2_tile"]
+
+[node name="ClaimSplash" type="VBoxContainer"]
+theme_override_constants/separation = 12
+script = ExtResource("1_splash")
+
+[node name="Headline" type="Label" parent="."]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Title"
+text = "REWARDS RECEIVED"
+horizontal_alignment = 1
+
+[node name="Reward" parent="." instance=ExtResource("2_tile")]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 4
+
+[node name="From" type="Label" parent="."]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_type_variation = &"Muted"
+text = "from 3 gifts"
+horizontal_alignment = 1
