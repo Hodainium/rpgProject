@@ -7,6 +7,7 @@
   <Folder Name="/src/">
     <Project Path="src/Rpg.Client/Rpg.Client.csproj" />
     <Project Path="src/Rpg.Analytics/Rpg.Analytics.csproj" />
+    <Project Path="src/Rpg.Challenges/Rpg.Challenges.csproj" />
     <Project Path="src/Rpg.Client.Testing/Rpg.Client.Testing.csproj" />
     <Project Path="src/Rpg.Contracts/Rpg.Contracts.csproj" />
     <Project Path="src/Rpg.Economy/Rpg.Economy.csproj" />
@@ -19,6 +20,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Rpg.Analytics.Tests/Rpg.Analytics.Tests.csproj" />
+    <Project Path="tests/Rpg.Challenges.Tests/Rpg.Challenges.Tests.csproj" />
     <Project Path="tests/Rpg.Client.Tests/Rpg.Client.Tests.csproj" />
     <Project Path="tests/Rpg.Contracts.Tests/Rpg.Contracts.Tests.csproj" />
     <Project Path="tests/Rpg.EconomyApi.Tests/Rpg.EconomyApi.Tests.csproj" />

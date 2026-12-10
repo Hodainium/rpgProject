@@ -8,7 +8,8 @@ using Rpg.Contracts.Serialization;
 namespace Rpg.Inbox;
 
 /// <summary>The Inbox's database answers (F8: readiness reports it down while the consumer holds and retries).</summary>
-public sealed class InboxPostgresCheck(NpgsqlDataSource dataSource, FactConsumerHost<InboxFactsHandler> consumer) : IHealthCheck
+public sealed class InboxPostgresCheck(NpgsqlDataSource dataSource, FactConsumerHost<InboxFactsHandler> consumer,
+    FactConsumerHost<InboxChallengeFactsHandler> challenges) : IHealthCheck
 {
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
     {
@@ -17,7 +18,7 @@ public sealed class InboxPostgresCheck(NpgsqlDataSource dataSource, FactConsumer
             await using var command = dataSource.CreateCommand("SELECT 1");
             command.CommandTimeout = 2;
             await command.ExecuteScalarAsync(ct);
-            return consumer.Paused
+            return consumer.Paused || challenges.Paused
                 ? HealthCheckResult.Degraded("reachable, but the consumer still holds a batch from an outage")
                 : HealthCheckResult.Healthy();
         }

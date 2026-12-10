@@ -1,0 +1,175 @@
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using Rpg.Contracts.Facts;
+using Rpg.Contracts.Runs;
+using Rpg.Contracts.Serialization;
+using Rpg.GameServerApi.Tests.Infrastructure;
+using Rpg.Verification;
+using static Rpg.GameServerApi.Tests.RunTests;
+
+namespace Rpg.GameServerApi.Tests;
+
+/// <summary>
+/// Spec challenges 3.1, 6 (slice 4j): the additive fields Runs' facts carry, written in the aggregator's transaction:
+/// <c>ActionVerified.Milestones</c> (from the verified steps' stored verdicts, only a seq inside the step's own range) and
+/// <c>RunStartedAt</c>; <c>RunVerified.Chapters</c> (the live <c>next_floor</c> actions' chapters, in order, once each),
+/// <c>EndedAt</c> and <c>RunStructureId</c>.
+/// </summary>
+[Collection(StackCollection.Name)]
+public class ChallengeFactFieldTests(StackFixture stack)
+{
+    private static readonly RunStartRequest Start = new(ApiFactory.TestRuleset, "descent", ["warrior", "cleric", "ranger"], Session: null);
+
+    private static readonly Dictionary<string, string?> Quiet = new()
+    {
+        ["Outbox:Enabled"] = "false", ["Monitors:Interval"] = "01:00:00", ["Verdicts:Enabled"] = "false",
+    };
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static RunActionRequest NextFloor(int seq, string chapter)
+    {
+        var request = RunLog.NextFloor(seq);
+        return request with { Action = request.Action with { Chapter = chapter } };
+    }
+
+    private static async Task<IReadOnlyList<FactEnvelope<T>>> OutboxAsync<T>(ApiFactory factory, string type)
+    {
+        var facts = new List<FactEnvelope<T>>();
+        await using var command = factory.Services.GetRequiredService<NpgsqlDataSource>().CreateCommand(
+            "SELECT payload::text FROM outbox WHERE type = $1 ORDER BY seq");
+        command.Parameters.Add(new NpgsqlParameter { Value = type });
+        await using var reader = await command.ExecuteReaderAsync(Ct);
+        while (await reader.ReadAsync(Ct))
+        {
+            var json = reader.GetString(0);
+            // An actions row is an array of envelopes (G22); a run fact is one.
+            facts.AddRange(json.TrimStart().StartsWith('[')
+                ? JsonSerializer.Deserialize<List<FactEnvelope<T>>>(json, RpgJson.Options)!
+                : [JsonSerializer.Deserialize<FactEnvelope<T>>(json, RpgJson.Options)!]);
+        }
+
+        return facts;
+    }
+
+    [Fact]
+    public async Task TheVerifiedFacts_CarryMilestonesChaptersAndTimes()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
+        var client = await ClientAsync(factory, "alice");
+        var run = await client.StartFencedRunAsync(Start, Ct);
+        var runId = Guid.Parse(run.RunId);
+        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start(), RunLog.Room(2), NextFloor(3, "chapter.crypt")), Ct);
+
+        // Every step verified with the same reported milestones: each counts only the seqs inside its own range, and an id twice once.
+        await ExecuteAsync(factory, $$"""
+            UPDATE run_steps SET status = 'Verified', verdict = '{"milestones":[{"milestoneId":"milestone.b","seq":2},
+              {"milestoneId":"milestone.a","seq":2},{"milestoneId":"milestone.a","seq":2},{"milestoneId":"milestone.c","seq":99},
+              {"milestoneId":"","seq":2},{"milestoneId":7,"seq":2},{"seq":2},{"milestoneId":"milestone.d","seq":"2"},"junk"]}'::jsonb
+            WHERE run_id = '{{run.RunId}}'
+            """);
+        var data = factory.Services.GetRequiredService<NpgsqlDataSource>();
+        var player = Guid.Parse((await ScalarTextAsync(factory, $"SELECT player_id::text FROM runs WHERE run_id = '{run.RunId}'"))!);
+        await using (var connection = await data.OpenConnectionAsync(Ct))
+        await using (var transaction = await connection.BeginTransactionAsync(Ct))
+        {
+            await RunFacts.ActionsVerifiedAsync(connection, transaction, player, runId, 1, 3, DateTimeOffset.UtcNow, Ct);
+            await transaction.CommitAsync(Ct);
+        }
+
+        DateTimeOffset started;
+        await using (var command = data.CreateCommand($"SELECT started_at FROM runs WHERE run_id = '{run.RunId}'"))
+        await using (var reader = await command.ExecuteReaderAsync(Ct))
+        {
+            await reader.ReadAsync(Ct);
+            started = reader.GetFieldValue<DateTimeOffset>(0);
+        }
+
+        var actions = await OutboxAsync<ActionVerified>(factory, FactTypes.ActionVerified);
+        Assert.Equal([1, 2, 3], actions.Select(a => a.Payload.Seq));
+        Assert.All(actions, a => Assert.Equal(started, a.Payload.RunStartedAt));
+        Assert.Equal(["milestone.a", "milestone.b"], actions.Single(a => a.Payload.Seq == 2).Payload.Milestones);
+        Assert.All(actions.Where(a => a.Payload.Seq != 2), a => Assert.Null(a.Payload.Milestones));
+
+        await ExecuteAsync(factory, $"UPDATE runs SET status = 'Won', ended_at = now(), verified_seq = last_seq WHERE run_id = '{run.RunId}'");
+        await using (var connection = await data.OpenConnectionAsync(Ct))
+        await using (var transaction = await connection.BeginTransactionAsync(Ct))
+        {
+            Assert.True(await RunFacts.RunVerifiedIfCompleteAsync(connection, transaction, runId, DateTimeOffset.UtcNow, Ct));
+            await transaction.CommitAsync(Ct);
+        }
+
+        var verified = Assert.Single(await OutboxAsync<RunVerified>(factory, FactTypes.RunVerified)).Payload;
+        Assert.Equal(["chapter.crypt"], verified.Chapters);
+        Assert.Equal("descent", verified.RunStructureId);
+        Assert.NotNull(verified.EndedAt);
+        Assert.Equal(started, verified.StartedAt);
+    }
+
+    /// <summary>
+    /// A milestone counts once per run (user 2026-12-09): a later step that reports it again (its stateless replay sees it still
+    /// holding) adds nothing; only its first seq over the run's live verified steps carries it, whichever row writes it.
+    /// </summary>
+    [Fact]
+    public async Task AMilestoneReportedByLaterSteps_CountsOnce()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
+        var client = await ClientAsync(factory, "carol");
+        var run = await client.StartFencedRunAsync(Start, Ct);
+        var runId = Guid.Parse(run.RunId);
+        // Steps are cut at the snapshot-bearing actions (run-verify 2.1): genesis 0-1, the battle's 1-3, the stairs' 3-5.
+        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start(), RunLog.Room(2), RunLog.Battle(run.RunId, 3)), Ct);
+        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Room(4), RunLog.NextFloor(5)), Ct);
+        Assert.Equal(3L, await ScalarAsync(factory, $"SELECT count(*) FROM run_steps WHERE run_id = '{run.RunId}'"));
+
+        // Every step reports milestone.a at each of its seqs (only its own range counts), and milestone.b first at seq 5.
+        await ExecuteAsync(factory, $$"""
+            UPDATE run_steps SET status = 'Verified', verdict = '{"milestones":[{"milestoneId":"milestone.a","seq":2},
+              {"milestoneId":"milestone.a","seq":3},{"milestoneId":"milestone.a","seq":4},{"milestoneId":"milestone.a","seq":5},
+              {"milestoneId":"milestone.b","seq":5}]}'::jsonb
+            WHERE run_id = '{{run.RunId}}'
+            """);
+        var data = factory.Services.GetRequiredService<NpgsqlDataSource>();
+        var player = Guid.Parse((await ScalarTextAsync(factory, $"SELECT player_id::text FROM runs WHERE run_id = '{run.RunId}'"))!);
+        foreach (var (from, to) in new[] { (1, 3), (4, 5) })
+        {
+            await using var connection = await data.OpenConnectionAsync(Ct);
+            await using var transaction = await connection.BeginTransactionAsync(Ct);
+            await RunFacts.ActionsVerifiedAsync(connection, transaction, player, runId, from, to, DateTimeOffset.UtcNow, Ct);
+            await transaction.CommitAsync(Ct);
+        }
+
+        var actions = await OutboxAsync<ActionVerified>(factory, FactTypes.ActionVerified);
+        Assert.Equal([1, 2, 3, 4, 5], actions.Select(a => a.Payload.Seq));
+        Assert.Equal(["milestone.a"], actions.Single(a => a.Payload.Seq == 2).Payload.Milestones);
+        Assert.Equal(["milestone.b"], actions.Single(a => a.Payload.Seq == 5).Payload.Milestones);
+        Assert.All(actions.Where(a => a.Payload.Seq is not (2 or 5)), a => Assert.Null(a.Payload.Milestones));
+    }
+
+    /// <summary>A run that picked no chapter says so (an empty list, not a missing field: Challenges reads "no route").</summary>
+    [Fact]
+    public async Task ARunWithoutChapters_HasAnEmptyList()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
+        var client = await ClientAsync(factory, "bob");
+        var run = await client.StartFencedRunAsync(Start, Ct);
+        await ExecuteAsync(factory, $"UPDATE run_steps SET status = 'Verified', verdict = '{{}}'::jsonb WHERE run_id = '{run.RunId}' AND kind = 'genesis'");
+        await ExecuteAsync(factory, $"UPDATE runs SET status = 'Abandoned', ended_at = now() WHERE run_id = '{run.RunId}'");
+        await using (var connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync(Ct))
+        await using (var transaction = await connection.BeginTransactionAsync(Ct))
+        {
+            Assert.True(await RunFacts.RunVerifiedIfCompleteAsync(connection, transaction, Guid.Parse(run.RunId), DateTimeOffset.UtcNow, Ct));
+            await transaction.CommitAsync(Ct);
+        }
+
+        var verified = Assert.Single(await OutboxAsync<RunVerified>(factory, FactTypes.RunVerified)).Payload;
+        Assert.Equal((0, "descent", RunStatus.Abandoned), (verified.Chapters!.Count, verified.RunStructureId, verified.Status));
+    }
+
+    private static async Task<string?> ScalarTextAsync(ApiFactory factory, string sql)
+    {
+        await using var command = factory.Services.GetRequiredService<NpgsqlDataSource>().CreateCommand(sql);
+        return (string?)await command.ExecuteScalarAsync(Ct);
+    }
+}

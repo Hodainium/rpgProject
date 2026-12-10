@@ -212,7 +212,7 @@ func test_e2e_scenarios_lint() -> void:
 	var console := DevConsole.new(host.get_tree())
 	console.keep_history = false
 	console.load_commands(false)
-	var env_line := RegEx.create_from_string("^#! ((worker-)?env [A-Za-z_][A-Za-z0-9_]*=.*|worker|worker-stub|content real|cards|analytics|inbox)$")
+	var env_line := RegEx.create_from_string("^#! ((worker-)?env [A-Za-z_][A-Za-z0-9_]*=.*|worker|worker-stub|content real|cards|analytics|inbox|challenges)$")
 	var names := Array(DirAccess.get_files_at(SCENARIOS)).filter(func(file: String) -> bool: return file.ends_with(".txt"))
 	check(names.size() >= 4, "the scenarios are there: %s" % [names])
 	for file in names:
@@ -241,6 +241,12 @@ func test_e2e_scenarios_lint() -> void:
 "):
 				if line.strip_edges() != "":
 					check(line.to_lower().begins_with("select") and not line.contains(";"), "%s: one select per line" % inbox_sql)
+		var challenges_sql: String = SCENARIOS + str(file).get_basename() + ".challenges-sql"   # spec challenges 6
+		if FileAccess.file_exists(challenges_sql):
+			check(FileAccess.get_file_as_string(SCENARIOS + file).contains("#! challenges"), "%s: has '#! challenges'" % file)
+			for line in FileAccess.get_file_as_string(challenges_sql).split("\n"):
+				if line.strip_edges() != "":
+					check(line.to_lower().begins_with("select") and not line.contains(";"), "%s: one select per line" % challenges_sql)
 
 
 func test_e2e_check() -> void:

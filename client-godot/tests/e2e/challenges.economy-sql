@@ -1,0 +1,2 @@
+select count(*) = 4 from wallet_ledger where reason = 'challenge_grant' and delta = 100
+select count(*) = 0 from economy_grant_parked_events

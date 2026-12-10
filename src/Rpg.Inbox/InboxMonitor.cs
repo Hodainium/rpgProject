@@ -23,9 +23,12 @@ public sealed class InboxMonitor(IOptions<KafkaOptions> kafkaOptions, IOptions<I
     InboxMigrations migrations, InboxStore store, InboxMetrics metrics, TimeProvider clock, ILogger<InboxMonitor> logger)
     : BackgroundService
 {
-    /// <summary>The groups watched: group name → topic (both unprefixed). 4j adds rpg-inbox-challenges on challenge.facts.</summary>
+    /// <summary>The groups watched: group name → topic (both unprefixed); spec challenges 5 adds the challenge group.</summary>
     public static readonly IReadOnlyList<(string Group, string Topic)> Watched =
-        [(InboxConsumers.EconomyGroup, EconomyFactTopics.EconomyFacts)];
+    [
+        (InboxConsumers.EconomyGroup, EconomyFactTopics.EconomyFacts),
+        (InboxConsumers.ChallengesGroup, ChallengeFactTopics.ChallengeFacts),
+    ];
 
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan DeadLetterRetention = TimeSpan.FromDays(30);

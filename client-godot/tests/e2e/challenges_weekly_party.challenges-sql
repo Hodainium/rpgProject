@@ -1,0 +1,2 @@
+select count(*) = 1 from challenge_completions where challenge_id = 'e2e.clears'
+select count(*) = 0 from challenge_completions where challenge_id = 'e2e.week_party'

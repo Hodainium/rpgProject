@@ -1,0 +1,202 @@
+[gd_resource type="Resource" script_class="ChallengeCatalog" format=3]
+
+[ext_resource type="Script" path="res://game/challenges/challenge_catalog.gd" id="1_cat"]
+[ext_resource type="Script" path="res://game/challenges/challenge_catalog_entry.gd" id="2_entry"]
+[ext_resource type="Script" path="res://game/challenges/challenge_template.gd" id="3_tpl"]
+[ext_resource type="Script" path="res://addons/GodotGAS/gameplay_tag/gameplay_tag_query.gd" id="4_query"]
+
+[sub_resource type="Resource" id="Query_normal"]
+script = ExtResource("4_query")
+ignore_tags = Array[StringName]([&"Enemy.Boss"])
+
+[sub_resource type="Resource" id="Query_boss"]
+script = ExtResource("4_query")
+require_all_tags = Array[StringName]([&"Enemy.Boss"])
+
+[sub_resource type="Resource" id="Pattern_weekly"]
+script = ExtResource("2_entry")
+tab = "weekly"
+cycle = "weekly"
+criterion = "run_won"
+run_structure_id = &"demo.run.descent"
+tiers = Array[int]([1])
+group = "This week"
+icon_key = "weekly"
+weekly_pool = true
+
+[sub_resource type="Resource" id="Template_weekly"]
+script = ExtResource("3_tpl")
+source = 3
+id_pattern = "weekly.{class}.{chapter}"
+name_pattern = "Win through {chapter} with the {class}"
+entry = SubResource("Pattern_weekly")
+
+[sub_resource type="Resource" id="Entry_week_party"]
+script = ExtResource("2_entry")
+id = &"weekly.party"
+display_name = "The Week's Party"
+tab = "weekly"
+cycle = "weekly"
+criterion = "run_won"
+party_size = 4
+run_structure_id = &"demo.run.descent"
+weekly_party = true
+tiers = Array[int]([1])
+group = "This week"
+icon_key = "weekly"
+always = true
+
+[sub_resource type="Resource" id="Pattern_kills"]
+script = ExtResource("2_entry")
+tab = "kills"
+criterion = "kill"
+tiers = Array[int]([10, 50, 100, 250, 500, 1000])
+group = "Enemies"
+icon_key = "kills"
+
+[sub_resource type="Resource" id="Template_kills"]
+script = ExtResource("3_tpl")
+query = SubResource("Query_normal")
+id_pattern = "kills.{enemy}"
+name_pattern = "Defeat {enemy}"
+entry = SubResource("Pattern_kills")
+
+[sub_resource type="Resource" id="Pattern_bosses"]
+script = ExtResource("2_entry")
+tab = "bosses"
+criterion = "kill"
+tiers = Array[int]([1, 5, 10, 20, 50, 100])
+group = "Bosses"
+icon_key = "bosses"
+
+[sub_resource type="Resource" id="Template_bosses"]
+script = ExtResource("3_tpl")
+query = SubResource("Query_boss")
+exclude_ids = Array[StringName]([&"demo.enemy.heart_left", &"demo.enemy.heart_right"])
+id_pattern = "bosses.{enemy}"
+name_pattern = "Defeat {enemy}"
+entry = SubResource("Pattern_bosses")
+
+[sub_resource type="Resource" id="Entry_descent"]
+script = ExtResource("2_entry")
+id = &"win.descent"
+display_name = "Beat The Descent"
+criterion = "run_won"
+run_structure_id = &"demo.run.descent"
+tiers = Array[int]([1])
+group = "The Descent"
+icon_key = "completions"
+
+[sub_resource type="Resource" id="Pattern_route"]
+script = ExtResource("2_entry")
+criterion = "run_won"
+run_structure_id = &"demo.run.descent"
+tiers = Array[int]([1])
+group = "Routes"
+icon_key = "completions"
+
+[sub_resource type="Resource" id="Template_routes"]
+script = ExtResource("3_tpl")
+source = 2
+id_pattern = "win.chapter.{chapter}"
+name_pattern = "Beat The Descent through {chapter}"
+entry = SubResource("Pattern_route")
+
+[sub_resource type="Resource" id="Entry_floors"]
+script = ExtResource("2_entry")
+id = &"floors.descent"
+display_name = "Reach floor 5, 8 and 10"
+criterion = "floor_reached"
+run_structure_id = &"demo.run.descent"
+tiers = Array[int]([5, 8, 10])
+group = "The Descent"
+icon_key = "completions"
+
+[sub_resource type="Resource" id="Entry_party_1"]
+script = ExtResource("2_entry")
+id = &"win.party.1"
+display_name = "Win with a party of one"
+criterion = "run_won"
+party_size = 1
+tiers = Array[int]([1])
+group = "Party"
+icon_key = "completions"
+
+[sub_resource type="Resource" id="Entry_party_2"]
+script = ExtResource("2_entry")
+id = &"win.party.2"
+display_name = "Win with a party of two"
+criterion = "run_won"
+party_size = 2
+tiers = Array[int]([1])
+group = "Party"
+icon_key = "completions"
+
+[sub_resource type="Resource" id="Entry_party_3"]
+script = ExtResource("2_entry")
+id = &"win.party.3"
+display_name = "Win with a party of three"
+criterion = "run_won"
+party_size = 3
+tiers = Array[int]([1])
+group = "Party"
+icon_key = "completions"
+
+[sub_resource type="Resource" id="Pattern_class"]
+script = ExtResource("2_entry")
+criterion = "run_won"
+tiers = Array[int]([1])
+group = "Classes"
+icon_key = "completions"
+
+[sub_resource type="Resource" id="Template_classes"]
+script = ExtResource("3_tpl")
+source = 1
+id_pattern = "win.class.{class}"
+name_pattern = "Win with the {class}"
+entry = SubResource("Pattern_class")
+
+[sub_resource type="Resource" id="Entry_red_moon"]
+script = ExtResource("2_entry")
+id = &"milestone.red_moon_rising"
+display_name = "Red Moon Rising"
+criterion = "milestone"
+subjects = Array[StringName]([&"demo.milestone.red_moon_rising"])
+tiers = Array[int]([1])
+group = "Pairs"
+icon_key = "completions"
+
+[sub_resource type="Resource" id="Entry_endless_echo"]
+script = ExtResource("2_entry")
+id = &"milestone.endless_echo"
+display_name = "Endless Echo"
+criterion = "milestone"
+subjects = Array[StringName]([&"demo.milestone.endless_echo"])
+tiers = Array[int]([1])
+group = "Pairs"
+icon_key = "completions"
+
+[sub_resource type="Resource" id="Entry_open_veins"]
+script = ExtResource("2_entry")
+id = &"milestone.open_veins"
+display_name = "Open Veins"
+criterion = "milestone"
+subjects = Array[StringName]([&"demo.milestone.open_veins"])
+tiers = Array[int]([1])
+group = "Pairs"
+icon_key = "completions"
+
+[sub_resource type="Resource" id="Entry_clears"]
+script = ExtResource("2_entry")
+id = &"clears"
+display_name = "Win verified runs"
+criterion = "clears"
+tiers = Array[int]([1, 5, 10, 25, 50])
+group = "Wins"
+icon_key = "completions"
+
+[resource]
+script = ExtResource("1_cat")
+id = &"demo.challenges.catalog"
+entries = Array[ExtResource("2_entry")]([SubResource("Entry_week_party"), SubResource("Entry_descent"), SubResource("Entry_floors"), SubResource("Entry_party_1"), SubResource("Entry_party_2"), SubResource("Entry_party_3"), SubResource("Entry_red_moon"), SubResource("Entry_endless_echo"), SubResource("Entry_open_veins"), SubResource("Entry_clears")])
+templates = Array[ExtResource("3_tpl")]([SubResource("Template_weekly"), SubResource("Template_kills"), SubResource("Template_bosses"), SubResource("Template_routes"), SubResource("Template_classes")])

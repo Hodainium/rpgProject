@@ -4,8 +4,8 @@ extends DevCommand
 
 func _init() -> void:
 	name = "server"
-	usage = "server [<url> [player [admin]] | off | ruleset | check | compression [on|off] | verdict [seq] | wallet | session [steal] | go-offline | go-online | reward [...] | reward-reset ... | pack-type [...] | card-rate [...] | gems <n> [player=me|<id>] | mail <player|me> \"<title>\" \"<body>\" [sender] | gift <player|me> <gems> \"<title>\" \"<body>\" [sender] | resume | forget | conflict]"
-	help = "No argument: the mode, server, floor seeds and upload queue. session: start a new account session (a login; spec account-session) and print it; session steal: start one as another device would, without telling this game, so its next account call is refused with 1412. go-offline: the connecting pop-up's Go offline (local mode for this session, the Settings keep the url, back to the main menu). go-online: the main menu's Go online (links the Settings' server again, retrying until it answers). <url> [player [admin]]: server mode as the test realm's account <player> (debug builds; created if missing; admin gives it the economy-admin and ops-admin roles; spec player-auth A6). With no player, the player's own account (the sign-in screen). off: local mode. ruleset: the version. compression [on|off]: whether uploads of 1 KB and up go as Brotli (on by default; off sends them plain, as an old client; spec upload-compression; a new link starts with it on). check: the server agrees with the run. steps: the run's verification steps and their state (a Development server; spec run-verify). verdict [seq]: the verifier's verdict on the run's battles (spec battle-verify). wallet: the player's gems and last ledger rows (spec settlement-outbox). reward: list the server's reward ladders; reward <challenge id> <amount> [cycle=once|weekly] [ends=<UTC ISO>]: set a challenge's reward (a new version; 0 retires it); reward boss <boss id> <amount>: the same for the challenge boss/<boss id> (needs the economy-admin realm role: link with `server <url> <player> admin`, spec player-auth A8). reward-reset [boss] <id> [player=me|<player id>] [reason]: the next clear pays the ladder again, for everyone or one player. pack-type: list the server's pack types; pack-type <id> [price=<gems>] [cards=5 (every pack holds 5)] [odds=common:7210,rare:2200,...] [sets=descent,...] [pity=epic:10,legendary:20,...] [first=epic:5,...] [min=rare|none] [retired=true|false] [refund=true (with retired=true: every unopened pack is paid back in gems, and the version may break the openability rules; spec pack-shop 2.5)]: a new version (fields you leave out keep the latest version's value; a new pack needs price, cards, odds and sets). card-rate: list the dust value and craft cost per rarity; card-rate <rarity> <dust value> <craft cost>: a new version (spec card-collection 2.7; both need the economy-admin role). gems <amount> [player=me|<player id>]: the admin gem grant (economy-admin; a Development Economy only, spec economy-split PR 4b). resume: continue the server's current run (local save or the server's log), checking the state hash. forget: delete the local save. conflict: resend an acknowledged action with another hash (a 1103). mail <player|me> \"<title>\" \"<body>\" [sender]: text mail through the Inbox (ops-admin; spec player-inbox 2.2). gift <player|me> <gems> \"<title>\" \"<body>\" [sender]: a gift Economy holds until the player claims it (economy-admin)."
+	usage = "server [<url> [player [admin]] | off | ruleset | check | compression [on|off] | verdict [seq] | wallet | session [steal] | go-offline | go-online | reward [...] | reward-reset ... | pack-type [...] | card-rate [...] | gems <n> [player=me|<id>] | mail <player|me> \"<title>\" \"<body>\" [sender] | gift <player|me> <gems> \"<title>\" \"<body>\" [sender] | resume | forget | conflict | challenges catalog put [path] | challenges reward <rule id> <amount> | challenges week pin <week key> <ids...>]"
+	help = "No argument: the mode, server, floor seeds and upload queue. session: start a new account session (a login; spec account-session) and print it; session steal: start one as another device would, without telling this game, so its next account call is refused with 1412. go-offline: the connecting pop-up's Go offline (local mode for this session, the Settings keep the url, back to the main menu). go-online: the main menu's Go online (links the Settings' server again, retrying until it answers). <url> [player [admin]]: server mode as the test realm's account <player> (debug builds; created if missing; admin gives it the economy-admin and ops-admin roles; spec player-auth A6). With no player, the player's own account (the sign-in screen). off: local mode. ruleset: the version. compression [on|off]: whether uploads of 1 KB and up go as Brotli (on by default; off sends them plain, as an old client; spec upload-compression; a new link starts with it on). check: the server agrees with the run. steps: the run's verification steps and their state (a Development server; spec run-verify). verdict [seq]: the verifier's verdict on the run's battles (spec battle-verify). wallet: the player's gems and last ledger rows (spec settlement-outbox). reward: list the server's reward ladders; reward <challenge id> <amount> [cycle=once|weekly] [ends=<UTC ISO>]: set a challenge's reward (a new version; 0 retires it); reward boss <boss id> <amount>: the same for the challenge boss/<boss id> (needs the economy-admin realm role: link with `server <url> <player> admin`, spec player-auth A8). reward-reset [boss] <id> [player=me|<player id>] [reason]: the next clear pays the ladder again, for everyone or one player. pack-type: list the server's pack types; pack-type <id> [price=<gems>] [cards=5 (every pack holds 5)] [odds=common:7210,rare:2200,...] [sets=descent,...] [pity=epic:10,legendary:20,...] [first=epic:5,...] [min=rare|none] [retired=true|false] [refund=true (with retired=true: every unopened pack is paid back in gems, and the version may break the openability rules; spec pack-shop 2.5)]: a new version (fields you leave out keep the latest version's value; a new pack needs price, cards, odds and sets). card-rate: list the dust value and craft cost per rarity; card-rate <rarity> <dust value> <craft cost>: a new version (spec card-collection 2.7; both need the economy-admin role). gems <amount> [player=me|<player id>]: the admin gem grant (economy-admin; a Development Economy only, spec economy-split PR 4b). resume: continue the server's current run (local save or the server's log), checking the state hash. forget: delete the local save. conflict: resend an acknowledged action with another hash (a 1103). mail <player|me> \"<title>\" \"<body>\" [sender]: text mail through the Inbox (ops-admin; spec player-inbox 2.2). gift <player|me> <gems> \"<title>\" \"<body>\" [sender]: a gift Economy holds until the player claims it (economy-admin). challenges catalog put [path]: PUTs the challenge catalog (the content's, exported, or the file at path) as a new version (economy-admin; spec challenges). challenges reward <rule id> <amount>: a new version of a challenge reward rule (gems per tier). challenges week pin <week key> <ids...>: pins that week's set."
 	cheat = false
 
 
@@ -34,6 +34,8 @@ func run(ctx: DevContext, args: PackedStringArray) -> String:
 		return await _gems(ctx, args)
 	if args.size() > 0 and args[0] in ["mail", "gift"]:
 		return await _send_mail(ctx, args)
+	if args.size() > 0 and args[0] == "challenges":
+		return await _challenges(ctx, args)
 	if args.size() > 0 and args[0] in ["resume", "forget", "conflict"]:
 		return await _part_b(ctx, args[0])
 	if args.size() > 0 and args[0] == "compression":
@@ -415,6 +417,54 @@ func _gems(ctx: DevContext, args: PackedStringArray) -> String:
 	var data: Dictionary = answer["data"]
 	return "granted %d gems to %s: %d now%s" % [int(args[1]), str(data.get("playerId", "?")), int(data.get("gems", 0)),
 		" (a replay: nothing added)" if data.get("replayed", false) else ""]
+
+
+## Spec challenges 3.10: `server challenges catalog put [path]`, `server challenges reward <rule id> <amount>` and
+## `server challenges week pin <week key> <ids...>` (economy-admin, through the API's ChallengesProxy).
+func _challenges(ctx: DevContext, args: PackedStringArray) -> String:
+	if ctx.game == null or ctx.game.server == null:
+		return ctx.fail("not in server mode")
+	var link: ServerLink = ctx.game.server
+	var what := " ".join(args.slice(1, 3))
+	var answer: Dictionary
+	if what == "catalog put" and args.size() <= 4:
+		var body: Dictionary
+		if args.size() == 4:
+			if not FileAccess.file_exists(args[3]):
+				return ctx.fail("no file %s" % args[3])
+			var json := JSON.new()   # parse() returns an error instead of printing one (a dev_run fails on engine errors)
+			var parsed: Variant = json.data if json.parse(FileAccess.get_file_as_string(args[3])) == OK else null
+			if not parsed is Dictionary:
+				return ctx.fail("%s is not a catalog JSON" % args[3])
+			body = parsed
+		else:
+			var commands := preload("res://game/dev/commands/challenges.gd")
+			var content: ContentIndex = commands.content_of(ctx)
+			var catalog: ChallengeCatalog = commands.catalog_of(ctx, content)
+			if catalog == null:
+				return ctx.fail(ctx.error)
+			var problems := catalog.problems(content)   # as `challenges export`: never publish what it would refuse
+			if not problems.is_empty():
+				return ctx.fail("not sent, the catalog has problems:\n" + "\n".join(problems))
+			body = catalog.to_request(content)
+		answer = await link.request("PutChallengeCatalog", [WireJson.stringify(body)])
+		if not answer["ok"]:
+			return ctx.fail("PUT admin/challenges/catalog: " + ServerLink.describe(answer["error"]))
+		return "catalog v%d in force from %s (%d entries)" % [int(answer["data"]["version"]), answer["data"]["effectiveFrom"],
+			int(answer["data"]["entries"])]
+	if args.size() == 4 and args[1] == "reward" and args[3].is_valid_int():
+		answer = await link.request("PutChallengeRewardRule", [args[2], WireJson.stringify({"currency": "gems",
+			"amount": int(args[3])})])
+		if not answer["ok"]:
+			return ctx.fail("PUT admin/challenges/rewards: " + ServerLink.describe(answer["error"]))
+		return "reward rule %s v%d: %d %s per tier" % [answer["data"]["ruleId"], int(answer["data"]["version"]),
+			int(answer["data"]["amount"]), answer["data"]["currency"]]
+	if what == "week pin" and args.size() >= 5:
+		answer = await link.request("PinChallengeWeek", [args[3], WireJson.stringify({"entryIds": Array(args.slice(4))})])
+		if not answer["ok"]:
+			return ctx.fail("PUT admin/challenges/weeks: " + ServerLink.describe(answer["error"]))
+		return "week %s pinned: %s" % [args[3], ", ".join(PackedStringArray(answer["data"]["entryIds"]))]
+	return ctx.fail("usage: server challenges catalog put [path] | reward <rule id> <amount> | week pin <week key> <ids...>")
 
 
 ## Spec player-inbox 3.8: `server mail <player|me> "<title>" "<body>" [sender]` (ops-admin: text mail through the Inbox) and

@@ -679,6 +679,35 @@
                 ]
               },
               "default": null
+            },
+            "kills": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "enemyId": {
+                    "type": "string"
+                  },
+                  "count": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$"
+                  }
+                },
+                "required": [
+                  "enemyId",
+                  "count"
+                ]
+              },
+              "default": null
             }
           },
           "required": [
@@ -696,6 +725,27 @@
             "Ongoing",
             null
           ],
+          "default": null
+        },
+        "milestones": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default": null
+        },
+        "runStartedAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
           "default": null
         }
       },

@@ -514,6 +514,7 @@ public class EconomyLinkTests(StackFixture stack)
     [Theory]
     [InlineData("Economy:BaseUrl")]
     [InlineData("Inbox:BaseUrl")]
+    [InlineData("Challenges:BaseUrl")]
     public async Task AMissingServiceAddress_RefusesToStart(string key)
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: new Dictionary<string, string?> { [key] = "" });
@@ -577,6 +578,94 @@ public class EconomyLinkTests(StackFixture stack)
         Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
         Assert.Equal((HttpStatusCode.OK, HttpStatusCode.TooManyRequests), (first.StatusCode, second.StatusCode));
         Assert.Single(factory.Inbox.RequestsTo("/api/v1/inbox/mail/read"));
+    }
+
+    /// <summary>
+    /// Spec challenges J13 (4j): the listed challenge paths reach Challenges unchanged (token, query, body), under the route labels
+    /// challenges and challenges-admin; a path not listed, and /internal/**, is never forwarded.
+    /// </summary>
+    [Fact]
+    public async Task ChallengesProxy_ForwardsTheListedPathsOnly()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack);
+        var token = factory.TokenFor("alice").AccessToken;
+        using var http = factory.CreateClient();
+        http.DefaultRequestHeaders.Authorization = new("Bearer", token);
+
+        foreach (var (method, path) in new[]
+                 {
+                     (HttpMethod.Get, "/api/v1/challenges"), (HttpMethod.Get, "/api/v1/admin/challenges/catalog"),
+                     (HttpMethod.Put, "/api/v1/admin/challenges/catalog"), (HttpMethod.Put, "/api/v1/admin/challenges/rewards/standard"),
+                     (HttpMethod.Put, "/api/v1/admin/challenges/weeks/2026-W50"), (HttpMethod.Delete, "/api/v1/admin/challenges/weeks/2026-W50"),
+                     (HttpMethod.Post, "/api/v1/admin/challenges/redrive"),
+                 })
+        {
+            using var request = new HttpRequestMessage(method, path);
+            if (method == HttpMethod.Put || method == HttpMethod.Post)
+            {
+                request.Content = JsonContent.Create(new { amount = 7 });
+            }
+
+            using var response = await http.SendAsync(request, Ct);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        foreach (var path in new[] { "/api/v1/challenges/other", "/internal/challenges", "/api/v1/internal/challenges", "/api/v1/admin/challenges/other" })
+        {
+            using var response = await http.GetAsync(path, Ct);
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+
+        var forwarded = factory.Challenges.Requests.ToList();
+        Assert.Equal(7, forwarded.Count);
+        Assert.All(forwarded, r => Assert.Equal($"Bearer {token}", r.Authorization));
+        Assert.Contains(forwarded, r => r.PathAndQuery == "/api/v1/admin/challenges/rewards/standard" && r.Body!.Contains("\"amount\":7", StringComparison.Ordinal));
+        Assert.Empty(factory.Inbox.Requests);
+        var metrics = await PollMetricsAsync(factory, text => text.Contains("route=\"challenges-admin\""));
+        Assert.Contains("route=\"challenges\"", metrics);
+    }
+
+    /// <summary>F10: Challenges unreachable answers 503 1501 with a Retry-After on its paths only; runs, the economy and the inbox are untouched.</summary>
+    [Fact]
+    public async Task ProxyAnswers503_WhenServiceDown()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack);
+        var client = await ClientAsync(factory, "alice");
+        factory.Challenges.Down = true;
+
+        var refused = await RefusedAsync(() => client.GetChallengesAsync(Ct));
+
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, ApiErrors.ServiceUnavailable), (refused.StatusCode, refused.ErrorCode));
+        Assert.Equal(TimeSpan.FromSeconds(5), refused.RetryAfter);
+        await client.GetCurrentRunAsync(Ct);
+        await client.GetWalletAsync(Ct);
+        await client.GetInboxSummaryAsync(Ct);
+    }
+
+    /// <summary>3.7: the challenge paths need a token at the API and are never rate-limited (no bucket, however many calls).</summary>
+    [Fact]
+    public async Task ChallengesProxy_AnonymousAndNoRateLimit()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: new Dictionary<string, string?>
+        {
+            ["RateLimit:Buckets:actions:Capacity"] = "1", ["RateLimit:Buckets:actions:RefillPerSecond"] = "0.001",
+            ["RateLimit:Buckets:runs:Capacity"] = "1", ["RateLimit:Buckets:runs:RefillPerSecond"] = "0.001",
+            ["RateLimit:Buckets:floors:Capacity"] = "1", ["RateLimit:Buckets:floors:RefillPerSecond"] = "0.001",
+        });
+        using var anonymous = await factory.CreateClient().GetAsync("/api/v1/challenges", Ct);
+        using var http = factory.CreateClient();
+        http.DefaultRequestHeaders.Authorization = new("Bearer", factory.TokenFor($"rl-{Guid.NewGuid():N}").AccessToken);
+
+        for (var i = 0; i < 4; i++)
+        {
+            using var read = await http.GetAsync("/api/v1/challenges", Ct);
+            using var put = await http.PutAsJsonAsync("/api/v1/admin/challenges/rewards/standard", new { amount = 1 }, Ct);
+            Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), (read.StatusCode, put.StatusCode));
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Equal(4, factory.Challenges.RequestsTo("/api/v1/challenges").Count);
+        Assert.Equal(4, factory.Challenges.RequestsTo("/api/v1/admin/challenges/rewards").Count);
     }
 
     /// <summary>E2: the API keeps the per-player rate limits on the forwarded account actions; a refused request never reaches Economy.</summary>

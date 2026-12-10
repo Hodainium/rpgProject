@@ -59,6 +59,15 @@ static func validate(content_index: ContentIndex, options: Dictionary = {}) -> A
 		validator._check_chest(content_index.chests[id])
 	for id in _sorted(content_index.challenges):
 		validator._check_challenge(content_index.challenges[id])
+	# Spec challenges 3.3: the run milestones and the catalog the Challenges service counts against.
+	for id in _sorted(content_index.milestones):
+		var milestone: RunMilestone = content_index.milestones[id]
+		if milestone.conditions.is_empty() or milestone.conditions.has(null):
+			validator._error("bad_run_milestone", milestone.resource_path, "milestone %s needs conditions (and no empty slot)" % id)
+	for id in _sorted(content_index.challenge_catalogs):
+		var catalog: ChallengeCatalog = content_index.challenge_catalogs[id]
+		for problem in catalog.problems(content_index):
+			validator._error("bad_challenge_catalog", catalog.resource_path, problem)
 	for id in _sorted(content_index.runs):
 		validator._check_run(content_index.runs[id], int(options.get("generate_seeds", 0)))
 	validator._check_default_run()

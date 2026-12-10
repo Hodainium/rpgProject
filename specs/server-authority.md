@@ -419,7 +419,10 @@ the same row. The seed column is parsed from the conditions for indexing and the
   seed and a label.
 - **Ruleset version (Part A).** `<godot version>+<first 16 hex of SHA-256>` over the sorted paths and **source**
   bytes of `res://combat/`, `res://game/`, `res://content/`, `res://godot_gas/` and the GodotGAS addon, minus the
-  dev-only and tool paths the player preset excludes (`export_presets.cfg`). Those paths never affect rules. An
+  dev-only and tool paths the player preset excludes (`export_presets.cfg`). Those paths never affect rules. Also left out
+  (user, 2026-12-09, spec `challenges` 12): live-ops data that no rule reads, `RulesetVersion.LIVE_OPS_PATTERNS` (the
+  challenge catalog and the scripts only its export uses; the Challenges service owns the live copy), pinned by
+  `test_the_catalog_stays_out_of_the_ruleset` (no hashed script names those types). An
   exported pack can't recompute it: scripts ship as binary tokens, text resources ship converted to binary, and
   presets exclude different files. So it is **computed at export time**: `tools/export.sh` writes it into the pack,
   and `game/ruleset_version.gd` reads it there. The editor and headless runs from the project compute it live with the

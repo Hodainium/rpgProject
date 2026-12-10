@@ -51,6 +51,25 @@ groups:
         annotations:
           summary: "A verified battle's fact could not be paid"
           description: "The payout consumer parked a run fact (economy_parked_events, copy on economy-runs.dlq): its battle is unpaid. Fix the cause, then POST /api/v1/admin/economy-runs/redrive (ops-admin; the API forwards it to Economy); a fact paid since is a duplicate."
+      # Spec challenges 5 (4j): the grant consumer (group rpg-economy-grants on challenge.facts). Excused by its own switch
+      # (rpg_economy_grants_paused: settlement or EconomyGrants:Enabled), not the payouts'.
+      - alert: EconomyGrantsLagging
+        expr: (rpg_economy_consumer_lag{group="rpg-economy-grants"} > 0 and deriv(rpg_economy_consumer_lag{group="rpg-economy-grants"}[10m]) > 0) unless on() (max(rpg_economy_grants_paused) == 1)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Challenge grants are paid late"
+          description: "The rpg-economy-grants backlog on challenge.facts keeps growing: completed challenges' gems arrive late (nothing is lost: the facts wait on the topic). Check Rpg.EconomyApi (/health/ready, its logs: grant.apply spans) and its Postgres."
+      # Spec challenges F12: any parked grant is money a player was promised and did not get.
+      - alert: EconomyGrantsParked
+        expr: rpg_economy_grants_parked > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A challenge grant could not be paid"
+          description: "The grant consumer parked a ChallengeCompleted (economy_grant_parked_events, copy on economy-grants.dlq): an amount above EconomyGrants:MaxAmount, a currency that is not gems, or a fact it cannot read. Nothing was paid. Fix the cause (the reward rule in Challenges, or the cap), then POST /api/v1/admin/economy-grants/redrive (ops-admin; refused while settlement is paused)."
       # Spec economy-split PR 5 (review): an economy fact that cannot be published is dead-lettered in economy_outbox (economy.facts
       # missing for 10 s, or an unreadable row); later facts go on, so nothing else shows it.
       - alert: EconomyFactsDeadLettered
@@ -182,7 +201,8 @@ groups:
           summary: "The analytics views have not been refreshed for 10 minutes"
           description: "The dashboard's numbers are stale: no replica holds the refresher's lock or every refresh fails (see the Rpg.Analytics log, rpg_analytics_refresh_seconds)."
 
-  # Spec player-inbox 5 (4e): the Inbox service (consumer group rpg-inbox-economy on economy.facts, its own database).
+  # Spec player-inbox 5 (4e): the Inbox service (consumer groups rpg-inbox-economy on economy.facts and, since 4j,
+  # rpg-inbox-challenges on challenge.facts; its own database).
   - name: inbox
     rules:
       - alert: InboxLagging
@@ -191,8 +211,8 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "The Inbox is behind on the economy facts"
-          description: "The rpg-inbox-economy backlog on economy.facts keeps growing: reward prompts and gift mail show late (nothing is lost: the facts wait on the topic, and claims still pay through Economy). Check Rpg.Inbox (:5500 /health/ready, its logs: inbox.apply spans) and its Postgres."
+          summary: "The Inbox is behind on the economy or challenge facts"
+          description: "The {{ $labels.group }} backlog (economy.facts or challenge.facts) keeps growing: reward and challenge prompts and gift mail show late (nothing is lost: the facts wait on their topic, and claims and grants still pay through Economy). Check Rpg.Inbox (:5500 /health/ready, its logs: inbox.apply spans) and its Postgres."
       - alert: InboxDown
         expr: up{job="rpg-inbox"} == 0
         for: 1m
@@ -208,8 +228,46 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "The Inbox parked an economy fact"
+          summary: "The Inbox parked a fact"
           description: "A fact failed for its content: it is in inbox_parked_events (reason, attempts) and on inbox.dlq, and its prompt or mail is missing. Fix the cause, then POST /api/v1/admin/inbox/redrive (ops-admin; the API forwards it to the Inbox)."
+
+  # Spec challenges 5 (4j): the Challenges service (consumer group rpg-challenges on run.verified, its own database and outbox).
+  - name: challenges
+    rules:
+      - alert: ChallengesLagging
+        expr: rpg_challenge_consumer_lag > 0 and deriv(rpg_challenge_consumer_lag[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Challenges is behind on the verified run facts"
+          description: "The rpg-challenges backlog on run.verified keeps growing: challenge progress, completions and their gems show late (nothing is lost: the facts wait on the topic). Check Rpg.Challenges (:5300 /health/ready, its logs: challenges.count spans) and its Postgres. Degraded and \"No challenge catalog yet\" in the logs: the consumer waits for a first catalog (seed or PUT /api/v1/admin/challenges/catalog)."
+      - alert: ChallengesDown
+        expr: up{job="rpg-challenges"} == 0
+        for: 1m
+        labels:
+          # Warning, not critical: progress shows late, but runs, rewards and the inbox go on (spec challenges F10).
+          severity: warning
+        annotations:
+          summary: "The Challenges service is down"
+          description: "Prometheus cannot scrape Rpg.Challenges (:5300). The challenge paths answer 503 1501 (the screen says Challenges are unavailable); runs go on and their facts wait on run.verified. Check the service and its Postgres."
+      - alert: ChallengesFactsDeadLettered
+        expr: rpg_outbox_dead_lettered{job="rpg-challenges"} > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Challenge facts are dead-lettered in challenge_outbox"
+          description: "Challenges' relay gave up on ChallengeCompleted facts (challenge.facts missing, or a row it cannot read): their gems are not granted and their prompts not shown. Recreate challenge.facts if it is gone (or restart Challenges, which creates it), then put the rows back (UPDATE challenge_outbox SET dead_lettered_at = NULL, dead_letter_reason = NULL, attempts = 0 WHERE published_at IS NULL)."
+      # Review (beyond spec 5's list): a parked run fact is a player's missing progress, as InboxParked and EconomyGrantsParked.
+      - alert: ChallengesParked
+        expr: rpg_challenge_parked > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Challenges parked a run fact"
+          description: "A fact failed for its content: it is in challenge_parked_events (reason, attempts) and on challenges.dlq, and the progress it carried is missing. Fix the cause, then POST /api/v1/admin/challenges/redrive (ops-admin; the API forwards it to Challenges); a fact counted since is a duplicate."
 
   # Spec player-auth 5: identity.
   - name: identity

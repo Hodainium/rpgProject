@@ -179,7 +179,28 @@ func _facts(battle: Battle, encounter_id: String) -> Dictionary:
 	var completions: Array = _completions(battle, encounter_id) if won else []
 	if not completions.is_empty():
 		facts["completions"] = completions
+	# Spec challenges 3.10 (slice 4j): the enemies that died, per enemy id, won or lost. Absent when none died.
+	var kills: Array = kill_counts(battle)
+	if not kills.is_empty():
+		facts["kills"] = kills
 	return facts
+
+
+## The battle's dead enemies as the server's `KillCount(EnemyId, Count)` list, sorted by id as String (never StringName: its
+## order is the pointer's). Every enemy counts: the catalog decides which enemies have a ladder (there are no summons yet).
+static func kill_counts(battle: Battle) -> Array:
+	var counts := {}
+	for unit in battle.units():
+		if unit.side == BattleUnit.Side.ENEMY and not unit.alive:
+			var id := str(unit.definition.id)
+			counts[id] = int(counts.get(id, 0)) + 1
+	var ids: Array[String] = []
+	ids.assign(counts.keys())
+	ids.sort()
+	var kills: Array = []
+	for id in ids:
+		kills.append({"enemyId": id, "count": counts[id]})
+	return kills
 
 
 ## The stars `battle` earned, one `completion_fact` per star under its own reward id "<challenge>.<star>" (spec

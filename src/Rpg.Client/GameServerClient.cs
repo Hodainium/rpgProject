@@ -6,6 +6,7 @@ using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Auth;
 using Rpg.Contracts.Battle;
 using Rpg.Contracts.Cards;
+using Rpg.Contracts.Challenges;
 using Rpg.Contracts.Economy;
 using Rpg.Contracts.Inbox;
 using Rpg.Contracts.Presence;
@@ -234,6 +235,33 @@ public sealed class GameServerClient(HttpClient http, string? accessToken = null
     /// <summary>POST /api/v1/presence: the heartbeat (204).</summary>
     public Task HeartbeatAsync(PresenceRequest request, CancellationToken ct = default) =>
         SendAsync<object>(HttpMethod.Post, "api/v1/presence", JsonContent.Create(request, options: RpgJson.Options), ct,
+            allowNoContent: true);
+
+    // ---- challenges (spec challenges 3.7, slice 4j; through the API's ChallengesProxy) ---------------------------------
+
+    /// <summary>GET /api/v1/challenges: this week's set and party, and every challenge with the player's progress.</summary>
+    public Task<ChallengesResponse> GetChallengesAsync(CancellationToken ct = default) =>
+        RequiredAsync<ChallengesResponse>(HttpMethod.Get, "api/v1/challenges", null, ct);
+
+    /// <summary>PUT /api/v1/admin/challenges/catalog (economy-admin): a new catalog version, in force from now.</summary>
+    public Task<ChallengeCatalogResponse> PutChallengeCatalogAsync(ChallengeCatalogRequest request, CancellationToken ct = default) =>
+        RequiredAsync<ChallengeCatalogResponse>(HttpMethod.Put, "api/v1/admin/challenges/catalog",
+            JsonContent.Create(request, options: RpgJson.Options), ct);
+
+    /// <summary>PUT /api/v1/admin/challenges/rewards/{ruleId} (economy-admin): a new version of a reward rule (0 retires it).</summary>
+    public Task<ChallengeRewardRuleResponse> PutChallengeRewardRuleAsync(string ruleId, ChallengeRewardRuleRequest request,
+        CancellationToken ct = default) =>
+        RequiredAsync<ChallengeRewardRuleResponse>(HttpMethod.Put, $"api/v1/admin/challenges/rewards/{Uri.EscapeDataString(ruleId)}",
+            JsonContent.Create(request, options: RpgJson.Options), ct);
+
+    /// <summary>PUT /api/v1/admin/challenges/weeks/{weekKey} (economy-admin): pins a week's set; answers the set now pinned.</summary>
+    public Task<ChallengeWeekRequest> PinChallengeWeekAsync(string weekKey, ChallengeWeekRequest request, CancellationToken ct = default) =>
+        RequiredAsync<ChallengeWeekRequest>(HttpMethod.Put, $"api/v1/admin/challenges/weeks/{Uri.EscapeDataString(weekKey)}",
+            JsonContent.Create(request, options: RpgJson.Options), ct);
+
+    /// <summary>DELETE /api/v1/admin/challenges/weeks/{weekKey} (economy-admin, 204): the week is drawn again.</summary>
+    public Task UnpinChallengeWeekAsync(string weekKey, CancellationToken ct = default) =>
+        SendAsync<object>(HttpMethod.Delete, $"api/v1/admin/challenges/weeks/{Uri.EscapeDataString(weekKey)}", null, ct,
             allowNoContent: true);
 
     private async Task<T> RequiredAsync<T>(HttpMethod method, string route, HttpContent? content, CancellationToken ct)

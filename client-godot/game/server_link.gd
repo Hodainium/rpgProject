@@ -425,6 +425,11 @@ func get_inbox_summary() -> Dictionary:
 	return await _request("GetInboxSummary", [])
 
 
+## GET /api/v1/challenges (spec challenges 3.7): data = ChallengesResponse {weekKey, weekEndsAt, weekParty, weekly, challenges}.
+func get_challenges() -> Dictionary:
+	return await _request("GetChallenges", [])
+
+
 ## GET /api/v1/inbox/mail: data = InboxMailResponse {mail (newest first), waiting, total, max, nextBefore}; `before` 0 = the newest.
 func get_inbox_mail(limit: int = 100, before: int = 0) -> Dictionary:
 	return await _request("GetInboxMail", [limit, before])

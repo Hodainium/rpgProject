@@ -184,8 +184,8 @@ tests:
         job: rpg-inbox
         group: rpg-inbox-economy
       exp_annotations:
-        summary: The Inbox is behind on the economy facts
-        description: "The rpg-inbox-economy backlog on economy.facts keeps growing: reward prompts and gift mail show late (nothing is lost: the facts wait on the topic, and claims still pay through Economy). Check Rpg.Inbox (:5500 /health/ready, its logs: inbox.apply spans) and its Postgres."
+        summary: The Inbox is behind on the economy or challenge facts
+        description: "The rpg-inbox-economy backlog (economy.facts or challenge.facts) keeps growing: reward and challenge prompts and gift mail show late (nothing is lost: the facts wait on their topic, and claims and grants still pay through Economy). Check Rpg.Inbox (:5500 /health/ready, its logs: inbox.apply spans) and its Postgres."
   - eval_time: 30m
     alertname: InboxLagging
     exp_alerts: []
@@ -225,8 +225,133 @@ tests:
         severity: warning
         job: rpg-inbox
       exp_annotations:
-        summary: The Inbox parked an economy fact
+        summary: The Inbox parked a fact
         description: "A fact failed for its content: it is in inbox_parked_events (reason, attempts) and on inbox.dlq, and its prompt or mail is missing. Fix the cause, then POST /api/v1/admin/inbox/redrive (ops-admin; the API forwards it to the Inbox)."
   - eval_time: 4m
     alertname: InboxParked
+    exp_alerts: []
+# Spec challenges 5 (4j): the grants (paused with the payouts), the parked grants, and the Challenges service.
+- interval: 1m
+  input_series:
+  - series: rpg_economy_consumer_lag{job="rpg-economy",group="rpg-economy-grants"}
+    values: 0 0 5+5x20 0x10
+  - series: rpg_economy_grants_paused{job="rpg-economy"}
+    values: 0x22 1x10
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: EconomyGrantsLagging
+    exp_alerts: []
+  - eval_time: 15m
+    alertname: EconomyGrantsLagging
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-economy
+        group: rpg-economy-grants
+      exp_annotations:
+        summary: Challenge grants are paid late
+        description: "The rpg-economy-grants backlog on challenge.facts keeps growing: completed challenges' gems arrive late (nothing is lost: the facts wait on the topic). Check Rpg.EconomyApi (/health/ready, its logs: grant.apply spans) and its Postgres."
+- interval: 1m
+  input_series:
+  - series: rpg_economy_consumer_lag{job="rpg-economy",group="rpg-economy-grants"}
+    values: 0 0 5+5x20
+  # Review: the grant consumer paused on its own (EconomyGrants:Enabled false) while payouts run: no page.
+  - series: rpg_economy_grants_paused{job="rpg-economy"}
+    values: 1x22
+  - series: rpg_economy_payouts_paused{job="rpg-economy"}
+    values: 0x22
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: EconomyGrantsLagging
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: rpg_economy_grants_parked{job="rpg-economy"}
+    values: 0 0 1 1 0x5
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: EconomyGrantsParked
+    exp_alerts: []
+  - eval_time: 3m
+    alertname: EconomyGrantsParked
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-economy
+      exp_annotations:
+        summary: A challenge grant could not be paid
+        description: "The grant consumer parked a ChallengeCompleted (economy_grant_parked_events, copy on economy-grants.dlq): an amount above EconomyGrants:MaxAmount, a currency that is not gems, or a fact it cannot read. Nothing was paid. Fix the cause (the reward rule in Challenges, or the cap), then POST /api/v1/admin/economy-grants/redrive (ops-admin; refused while settlement is paused)."
+- interval: 1m
+  input_series:
+  - series: rpg_challenge_consumer_lag{job="rpg-challenges",group="rpg-challenges"}
+    values: 0 0 5+5x20 0x10
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: ChallengesLagging
+    exp_alerts: []
+  - eval_time: 15m
+    alertname: ChallengesLagging
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-challenges
+        group: rpg-challenges
+      exp_annotations:
+        summary: Challenges is behind on the verified run facts
+        description: "The rpg-challenges backlog on run.verified keeps growing: challenge progress, completions and their gems show late (nothing is lost: the facts wait on the topic). Check Rpg.Challenges (:5300 /health/ready, its logs: challenges.count spans) and its Postgres. Degraded and \"No challenge catalog yet\" in the logs: the consumer waits for a first catalog (seed or PUT /api/v1/admin/challenges/catalog)."
+- interval: 1m
+  input_series:
+  - series: up{job="rpg-challenges",instance="host.docker.internal:5300"}
+    values: 1 1 0 0 0 1x5
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: ChallengesDown
+    exp_alerts: []
+  - eval_time: 4m
+    alertname: ChallengesDown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-challenges
+        instance: host.docker.internal:5300
+      exp_annotations:
+        summary: The Challenges service is down
+        description: "Prometheus cannot scrape Rpg.Challenges (:5300). The challenge paths answer 503 1501 (the screen says Challenges are unavailable); runs go on and their facts wait on run.verified. Check the service and its Postgres."
+- interval: 1m
+  input_series:
+  - series: rpg_outbox_dead_lettered{job="rpg-challenges",destination="kafka"}
+    values: 0 0 1 1 0x5
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: ChallengesFactsDeadLettered
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-challenges
+        destination: kafka
+      exp_annotations:
+        summary: Challenge facts are dead-lettered in challenge_outbox
+        description: "Challenges' relay gave up on ChallengeCompleted facts (challenge.facts missing, or a row it cannot read): their gems are not granted and their prompts not shown. Recreate challenge.facts if it is gone (or restart Challenges, which creates it), then put the rows back (UPDATE challenge_outbox SET dead_lettered_at = NULL, dead_letter_reason = NULL, attempts = 0 WHERE published_at IS NULL)."
+  - eval_time: 6m
+    alertname: ChallengesFactsDeadLettered
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: rpg_challenge_parked{job="rpg-challenges"}
+    values: 0 0 1 1 0x5
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: ChallengesParked
+    exp_alerts: []
+  - eval_time: 3m
+    alertname: ChallengesParked
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-challenges
+      exp_annotations:
+        summary: Challenges parked a run fact
+        description: "A fact failed for its content: it is in challenge_parked_events (reason, attempts) and on challenges.dlq, and the progress it carried is missing. Fix the cause, then POST /api/v1/admin/challenges/redrive (ops-admin; the API forwards it to Challenges); a fact counted since is a duplicate."
+  - eval_time: 6m
+    alertname: ChallengesParked
     exp_alerts: []

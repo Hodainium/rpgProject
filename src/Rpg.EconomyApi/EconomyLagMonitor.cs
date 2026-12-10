@@ -7,11 +7,13 @@ using Rpg.Hosting.Kafka;
 namespace Rpg.EconomyApi;
 
 /// <summary>
-/// Spec economy-split 5 (user 2026-12-07): every <c>Monitors:Interval</c>, the lag of Economy's two consumer groups,
+/// Spec economy-split 5 (user 2026-12-07): every <c>Monitors:Interval</c>, the lag of Economy's consumer groups,
 /// <c>rpg_economy_consumer_lag{group}</c>: rpg-economy-runs on run.verified (the payouts; paused by settlement, which its
-/// alert excuses in 4b) and rpg-economy-locks on run.facts (never paused, always alerts). The kafka-jobs K9 technique, as
+/// alert excuses in 4b), rpg-economy-locks on run.facts (never paused, always alerts) and, since spec challenges 5,
+/// rpg-economy-grants on challenge.facts (paused by settlement or EconomyGrants:Enabled). The kafka-jobs K9 technique, as
 /// Analytics reads it: end offsets from the admin client, each group's committed offsets from an unsubscribed consumer.
-/// Both topics are written by Runs' outbox without transactions, so no commit marker inflates the lag.
+/// Every topic is written by an outbox relay without transactions (run.verified and run.facts by Runs', challenge.facts by
+/// Challenges'), so no commit marker inflates the lag.
 /// </summary>
 public sealed class EconomyLagMonitor(IOptions<KafkaOptions> kafkaOptions, IOptions<MonitorOptions> options, EconomyMetrics metrics,
     ILogger<EconomyLagMonitor> logger) : BackgroundService
@@ -21,6 +23,7 @@ public sealed class EconomyLagMonitor(IOptions<KafkaOptions> kafkaOptions, IOpti
     [
         (EconomyRunFacts.Group, FactTopics.RunVerified),
         (RunFactsHandler.LockGroup, FactTopics.RunFacts),
+        (ChallengeConsumers.GrantsGroup, ChallengeFactTopics.ChallengeFacts),   // spec challenges 5
     ];
 
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);

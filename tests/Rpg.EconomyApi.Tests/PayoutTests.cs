@@ -196,7 +196,8 @@ public class PayoutTests(StackFixture stack)
         await Eventually.TrueAsync(() => Task.FromResult(
                 monitor.Lag.GetValueOrDefault(EconomyRunFacts.Group, -1) == 1
                 && monitor.Lag.GetValueOrDefault(RunFactsHandler.LockGroup, -1) == 0
-                && monitor.Lag.Count == 2),
+                && monitor.Lag.GetValueOrDefault(ChallengeConsumers.GrantsGroup, -1) == 0   // spec challenges 5: challenge.facts missing
+                && monitor.Lag.Count == EconomyLagMonitor.Watched.Count),
             "the paused payout group lags by the win, the lock group by nothing");
     }
 

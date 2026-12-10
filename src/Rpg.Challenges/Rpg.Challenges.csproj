@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- Spec challenges J2 (slice 4j): the Challenges service on :5300. Counts verified run facts (run.verified) against a catalog of
+       criteria and tiers in its own database (challenges-postgres, rpg_challenges), decides what each completed tier pays, and
+       publishes ChallengeCompleted on challenge.facts through its own outbox: Economy grants it, the Inbox makes a prompt of it.
+       Never connects to another service's database and calls no other service; no game logic (ids and numbers only, J3). -->
+  <PropertyGroup>
+    <UserSecretsId>rpg-challenges</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rpg.Challenges.Tests" />
+    <ProjectReference Include="..\Rpg.Contracts\Rpg.Contracts.csproj" />
+    <ProjectReference Include="..\Rpg.Hosting\Rpg.Hosting.csproj" />
+    <ProjectReference Include="..\Rpg.Verification\Rpg.Verification.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Applied in name order by ChallengeMigrations (the shared runner). -->
+    <EmbeddedResource Include="Migrations\*.sql" LogicalName="Rpg.Challenges.Migrations.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Rpg.Hosting.Auth" />
+    <Using Include="Rpg.Hosting.Facts" />
+    <Using Include="Rpg.Hosting.Kafka" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Confluent.Kafka" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
+    <PackageReference Include="OpenTelemetry.Exporter.Prometheus.AspNetCore" />
+  </ItemGroup>
+
+</Project>

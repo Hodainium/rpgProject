@@ -855,3 +855,49 @@ func test_a_malformed_pool_is_exit_3() -> void:
 		request["cardPool"] = bad
 		var verdict := await _verify(content, request)
 		eq(verdict["_exit"], StepRunner.EXIT_MALFORMED, "cardPool %s is malformed" % [bad])
+
+
+# --- Spec challenges 3.10 (slice 4j): run milestones in the verdict ----------------------------------------------------------
+
+## A milestone whose conditions hold is reported with the first seq it held after, once per step; one that never holds is not;
+## a step with none has no key (every verdict before stays the same). A later step reports it again from its own first action
+## (it replays without memory of earlier steps): the server keeps the first seq over the run. Never hashed.
+func test_milestones_report_their_first_seq_per_step() -> void:
+	var base := fixtures()
+	var deep := RunMilestone.new()
+	deep.id = &"fixture.milestone.second_floor"
+	var floor_two := FloorAtLeast.new()
+	floor_two.min_floor = 2
+	deep.conditions.assign([floor_two])
+	var never := RunMilestone.new()
+	never.id = &"fixture.milestone.never"
+	never.conditions.assign([HasItem.new()])  # no item: never holds
+	var content := base.overlay([deep, never])
+	var played := await _play(content, TWO_FLOORS)
+	var steps := _steps(content, TWO_FLOORS, played)
+	var verdicts := await _all_verify(content, steps, "milestones")
+	var first_seq := -1
+	for index in verdicts.size():
+		var verdict: Dictionary = verdicts[index]
+		var reported: Array = verdict.get("milestones", [])
+		for fact: Dictionary in reported:
+			eq(fact.keys(), ["milestoneId", "seq"], "a MilestoneFact")
+			eq(fact["milestoneId"], "fixture.milestone.second_floor", "only the milestone that held")
+			var seq := int(fact["seq"])
+			var actions: Array = steps[index]["actions"]
+			check(seq >= int(actions[0]["seq"]) and seq <= int(actions[-1]["seq"]), "a seq inside the step's own range")
+			if first_seq < 0:
+				first_seq = seq
+				var entered := actions.filter(func(item: Dictionary) -> bool: return int(item["seq"]) == seq)
+				eq(entered[0]["action"]["type"], "next_floor", "first held after the stairs to floor 2")
+		var distinct := {}
+		for fact: Dictionary in reported:
+			distinct[fact["milestoneId"]] = true
+		eq(reported.size(), distinct.size(), "once per step")
+		if index == 0:
+			check(not verdict.has("milestones"), "the first floor's step: no key")
+	check(first_seq > 0, "reported")
+	var plain := await _all_verify(base, _steps(base, TWO_FLOORS, await _play(base, TWO_FLOORS)), "no milestones")
+	for verdict in plain:
+		check(not verdict.has("milestones"), "content without milestones: no key")
+	eq(played["run"].state.run_hash(), (await _play(base, TWO_FLOORS))["run"].state.run_hash(), "milestones never change the hash")

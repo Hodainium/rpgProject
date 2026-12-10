@@ -1,0 +1,1 @@
+{"id":"week_party_win","tab":"weekly","cycle":"weekly","criterion":{"type":"run_won","partySize":4,"runStructureId":"run.the_descent","weeklyParty":true},"tiers":[1],"rewardRule":"standard","always":true}

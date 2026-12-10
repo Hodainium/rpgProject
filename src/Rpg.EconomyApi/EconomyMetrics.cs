@@ -129,6 +129,9 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
         meter.CreateObservableGauge("rpg.economy_payouts_paused",
             () => _payoutsPaused is { } paused ? [new Measurement<int>(paused() ? 1 : 0)] : Array.Empty<Measurement<int>>(),
             description: "1 while settlement (or EconomyRuns:Enabled) pauses the payout consumer: rpg-economy-runs' lag then grows by design (spec economy-split PR 4b alerts).");
+        meter.CreateObservableGauge("rpg.economy_grants_paused",
+            () => _grantsPaused is { } paused ? [new Measurement<int>(paused() ? 1 : 0)] : Array.Empty<Measurement<int>>(),
+            description: "1 while settlement (or EconomyGrants:Enabled) pauses the challenge grant consumer: rpg-economy-grants' lag then grows by design (spec challenges).");
         // Spec economy-split E15, F27: Economy's outbox, under the shared relay's names (Runs' are the same: the job label tells them apart).
         _outboxPublished = meter.CreateCounter<long>("rpg.outbox_published",
             description: "Outbox rows the relay tried to publish, by destination, type and result (economy facts onto economy.facts).");
@@ -151,6 +154,65 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
             () => Interlocked.Read(ref _giftsHeldGems) is var gems and >= 0 ? [new Measurement<long>(gems)] : Array.Empty<Measurement<long>>(),
             description: "Gems held in gifts not claimed yet.");
         RunFacts = new RunFactsConsumerMetrics(meter);
+        // Spec challenges 5 (slice 4j): the grants of ChallengeCompleted. Their events count in rpg_economy_consumer_* (topic
+        // challenge.facts); their parked rows have their own table and gauge (never the payouts' alert, F12, F26).
+        _grants = meter.CreateCounter<long>("rpg.economy_grants", description: "ChallengeCompleted grants, by result (paid | duplicate | parked).");
+        _grantDelay = meter.CreateHistogram<double>("rpg.economy_grant_delay", unit: "s",
+            description: "From a ChallengeCompleted's change (its occurred-at) to its grant committed.",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 300] });
+        meter.CreateObservableGauge("rpg.economy_grants_parked",
+            () => Interlocked.Read(ref _grantsParked) is var rows and >= 0 ? [new Measurement<long>(rows)] : Array.Empty<Measurement<long>>(),
+            description: "Rows in economy_grant_parked_events (challenge grants waiting for an operator: money).");
+        Grants = new GrantConsumerMetrics(RunFacts, this);
+    }
+
+    private readonly Counter<long> _grants;
+    private readonly Histogram<double> _grantDelay;
+    private long _grantsParked = -1;
+
+    /// <summary>The grant consumer's shared-host instruments: the run facts' (by topic), with its own parked gauge.</summary>
+    public IFactConsumerMetrics Grants { get; }
+
+    /// <param name="result">paid | duplicate | parked.</param>
+    public void Grant(string result, long gems, TimeSpan? delay)
+    {
+        _grants.Add(1, new KeyValuePair<string, object?>("result", result));
+        if (gems > 0)
+        {
+            _gemsPaid.Add(gems);
+        }
+
+        if (delay is { } d)
+        {
+            _grantDelay.Record(Math.Max(0, d.TotalSeconds));
+        }
+    }
+
+    public void SetGrantsParked(long rows) => Interlocked.Exchange(ref _grantsParked, rows);
+
+    /// <summary>The shared host's calls for the grant group: everything as the run facts', but parking counts as a grant result too.</summary>
+    private sealed class GrantConsumerMetrics(IFactConsumerMetrics inner, EconomyMetrics owner) : IFactConsumerMetrics
+    {
+        public void Event(string topic, string type, string result)
+        {
+            inner.Event(topic, type, result);
+            if (result == FactResults.Parked)
+            {
+                owner.Grant("parked", 0, null);
+            }
+        }
+
+        public void Process(string mode, TimeSpan elapsed) => inner.Process(mode, elapsed);
+
+        public void BatchSize(int messages) => inner.BatchSize(messages);
+
+        public void EndToEnd(string topic, TimeSpan delay) => inner.EndToEnd(topic, delay);
+
+        public void CommitFailure() => inner.CommitFailure();
+
+        public void DlqFailure() => inner.DlqFailure();
+
+        public void SetParked(long rows) => owner.SetGrantsParked(rows);
     }
 
     /// <param name="result">sent | duplicate | invalid | reused.</param>
@@ -199,9 +261,14 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
     /// <summary>Wires <c>rpg_economy_payouts_paused</c> (read from the options at startup: settlement is a deployment setting).</summary>
     public void WatchPayoutsPaused(Func<bool> paused) => _payoutsPaused = paused;
 
+    private Func<bool>? _grantsPaused;
+
+    /// <summary>Wires <c>rpg_economy_grants_paused</c> (read from the options at startup, as the payouts').</summary>
+    public void WatchGrantsPaused(Func<bool> paused) => _grantsPaused = paused;
+
     private readonly ConcurrentDictionary<string, long> _consumerLag = new();
 
-    /// <param name="group">The unprefixed group name (two values): never an id.</param>
+    /// <param name="group">The unprefixed group name (three values): never an id.</param>
     public void SetConsumerLag(string group, long messages) => _consumerLag[group] = messages;
 
     /// <summary>The run-facts consumer's shared-host instruments (spec economy-split E14), <c>rpg_economy_consumer_*</c>.</summary>

@@ -1,0 +1,1 @@
+{"id":"weekly_kills","tab":"weekly","cycle":"weekly","criterion":{"type":"kill","subjects":["enemy.slime"]},"tiers":[25],"rewardRule":"standard","weeklyPool":true}

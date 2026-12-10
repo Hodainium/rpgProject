@@ -34,14 +34,19 @@ public static class InboxResults
 /// <item><c>GemsCredited</c>, reason <c>gift_claim</c>: the mail with that gift is <b>claimed</b> (and read); remembered in
 /// <c>inbox_gift_claims</c> for a mail that has not arrived yet (F14).</item>
 /// <item><c>GiftSent</c>: <b>mail</b> with the gift, unread and unclaimed (or claimed, after a redrive, F14); then the cap (I12).</item>
+/// <item><c>ChallengeCompleted</c> (spec challenges 2.5, slice 4j, in the group <c>rpg-inbox-challenges</c> on <c>challenge.facts</c>):
+/// a <b>prompt</b> per completed tier, source key <c>challenge:{eventId}</c>, with its tier, tier count, weekly (an ISO week cycle
+/// key) and gems.</item>
 /// <item>Any other reason or type: <c>ignored</c>, nothing written.</item>
 /// </list>
+/// Both groups run this handling (each consumer is its own subclass, <see cref="InboxChallengeFactsHandler"/>) and park into the one
+/// <c>inbox_parked_events</c>, so the redrive handles a row whichever group parked it.
 /// A completion mark that occurred before <c>inbox_cutover</c> makes nothing (I8, F13): the history since 4h is no prompt. Gift facts
 /// are never skipped by the cutover (review: a gift sent before the Inbox's first migration, or before its database was rebuilt,
 /// would lose its only way to the player, and its gems would stay held); there are none before 4e. An unreadable fact throws
 /// (parked by the host).
 /// </summary>
-public sealed partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrations migrations, IOptions<InboxOptions> options,
+public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrations migrations, IOptions<InboxOptions> options,
     InboxMetrics metrics, TimeProvider clock) : IFactHandler
 {
     /// <summary>Tests: runs between the commit and the return, where the consumer could die before its offset commit (F2).</summary>
@@ -117,12 +122,18 @@ public sealed partial class InboxFactsHandler(NpgsqlDataSource dataSource, Inbox
         DateTimeOffset cutover, CancellationToken ct, StrongBox<int>? capped = null)
     {
         var type = message.Type ?? throw new PoisonFactException("the fact-type header is missing");
-        if (type is not (EconomyFactTypes.GemsCredited or EconomyFactTypes.GiftSent))
+        if (type is not (EconomyFactTypes.GemsCredited or EconomyFactTypes.GiftSent or ChallengeFactTypes.ChallengeCompleted))
         {
             return InboxResults.Ignored;   // another economy fact, or a newer producer's type: read what it knows
         }
 
         var eventId = message.MessageId ?? throw new PoisonFactException("the message-id header is missing or not a uuid");
+        if (type == ChallengeFactTypes.ChallengeCompleted)
+        {
+            return await ChallengeCompletedAsync(connection, transaction, eventId, Read<ChallengeCompleted>(message, type), message,
+                cutover, ct);
+        }
+
         return type == EconomyFactTypes.GiftSent
             ? await GiftSentAsync(connection, transaction, eventId, Read<GiftSent>(message, type), message, capped, ct)
             : await GemsCreditedAsync(connection, transaction, eventId, Read<GemsCredited>(message, type), message, cutover, ct);
@@ -150,14 +161,15 @@ public sealed partial class InboxFactsHandler(NpgsqlDataSource dataSource, Inbox
     /// Duplicate (the event was handled before): nothing to do; otherwise the event is recorded as processed. Called only for a fact
     /// that is handled, so the history before the cutover leaves no rows.
     /// </summary>
+    /// <param name="group">The group whose fact this is (by its topic, so a redrive through either handler names it right).</param>
     private static async Task<string?> DuplicateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid eventId,
-        CancellationToken ct)
+        CancellationToken ct, string group = InboxConsumers.EconomyGroup)
     {
         await using var processed = new NpgsqlCommand(
             "INSERT INTO inbox_processed_events (event_id, group_name) VALUES ($1, $2) ON CONFLICT (event_id) DO NOTHING",
             connection, transaction);
         processed.Parameters.Add(new NpgsqlParameter { Value = eventId });
-        processed.Parameters.Add(new NpgsqlParameter { Value = InboxConsumers.EconomyGroup });
+        processed.Parameters.Add(new NpgsqlParameter { Value = group });
         return await processed.ExecuteNonQueryAsync(ct) == 0 ? InboxResults.Duplicate : null;
     }
 
@@ -244,6 +256,46 @@ public sealed partial class InboxFactsHandler(NpgsqlDataSource dataSource, Inbox
         };
     }
 
+    /// <summary>
+    /// Spec challenges 2.5: a completed tier is one prompt (its gems are already granted by Economy, whose <c>challenge_grant</c> credit
+    /// is ignored above). Idempotent by its own key, <c>challenge:{eventId}</c>, whatever <c>inbox_processed_events</c> remembers.
+    /// </summary>
+    private async Task<string> ChallengeCompletedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid eventId,
+        FactEnvelope<ChallengeCompleted> envelope, FactMessage message, DateTimeOffset cutover, CancellationToken ct)
+    {
+        var completed = envelope.Payload;
+        var occurred = OccurredAt(message, envelope);
+        if (occurred < cutover)
+        {
+            return InboxResults.BeforeCutover;
+        }
+
+        if (string.IsNullOrEmpty(completed.ChallengeId) || completed.Tier < 1 || completed.TierCount < completed.Tier
+            || string.IsNullOrEmpty(completed.CycleKey) || completed.Amount < 0)
+        {
+            throw new PoisonFactException("a completion without its challenge, tier or cycle, or a negative amount");
+        }
+
+        if (await DuplicateAsync(connection, transaction, eventId, ct, InboxConsumers.ChallengesGroup) is { } skipped)
+        {
+            return skipped;
+        }
+
+        await using var insert = new NpgsqlCommand(
+            """
+            INSERT INTO inbox_prompts (player_id, kind, challenge_id, tier, tier_count, weekly, gems, source_key, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            ON CONFLICT (player_id, source_key) DO NOTHING
+            """, connection, transaction);
+        foreach (var value in new object[] { envelope.PlayerId, InboxPromptKinds.ChallengeReward, completed.ChallengeId, completed.Tier,
+                     completed.TierCount, IsWeekly(completed.CycleKey), completed.Amount, $"challenge:{eventId:D}", occurred })
+        {
+            insert.Parameters.Add(new NpgsqlParameter { Value = value });
+        }
+
+        return await insert.ExecuteNonQueryAsync(ct) == 0 ? InboxResults.Duplicate : InboxResults.Prompt;
+    }
+
     private async Task<string> GiftSentAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid eventId,
         FactEnvelope<GiftSent> envelope, FactMessage message, StrongBox<int>? capped, CancellationToken ct)
     {
@@ -300,3 +352,10 @@ public sealed partial class InboxFactsHandler(NpgsqlDataSource dataSource, Inbox
         return await command.ExecuteNonQueryAsync(ct);
     }
 }
+
+/// <summary>
+/// Spec challenges 2.5 (slice 4j): the same handling, hosted in the group <c>rpg-inbox-challenges</c> on <c>challenge.facts</c> (a
+/// consumer of its own, so its offsets and lag are apart from the economy group's).
+/// </summary>
+public sealed class InboxChallengeFactsHandler(NpgsqlDataSource dataSource, InboxMigrations migrations, IOptions<InboxOptions> options,
+    InboxMetrics metrics, TimeProvider clock) : InboxFactsHandler(dataSource, migrations, options, metrics, clock);

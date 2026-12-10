@@ -1,0 +1,294 @@
+{
+  "description": "Spec challenges J8, J9: the week draw. entries = the pool sorted on SHA-256(weekKey + ':' + id) as lower-case hex, then id (ordinal), the first count; party = the class pool sorted on SHA-256(weekKey + ':party:' + classId), the first size. Computed with Python's hashlib (tests/Rpg.Challenges.Tests, regenerate only with a deliberate change of the draw).",
+  "entries": [
+    {
+      "weekKey": "2026-W49",
+      "pool": [
+        "weekly_kills",
+        "weekly_floors",
+        "weekly_bosses",
+        "weekly_clears",
+        "weekly_slimes",
+        "weekly_milestone",
+        "weekly_crypt",
+        "weekly_runs"
+      ],
+      "count": 3,
+      "expected": [
+        "weekly_runs",
+        "weekly_clears",
+        "weekly_milestone"
+      ]
+    },
+    {
+      "weekKey": "2026-W50",
+      "pool": [
+        "weekly_kills",
+        "weekly_floors",
+        "weekly_bosses",
+        "weekly_clears",
+        "weekly_slimes",
+        "weekly_milestone",
+        "weekly_crypt",
+        "weekly_runs"
+      ],
+      "count": 3,
+      "expected": [
+        "weekly_kills",
+        "weekly_clears",
+        "weekly_slimes"
+      ]
+    },
+    {
+      "weekKey": "2026-W53",
+      "pool": [
+        "weekly_kills",
+        "weekly_floors",
+        "weekly_bosses",
+        "weekly_clears",
+        "weekly_slimes",
+        "weekly_milestone",
+        "weekly_crypt",
+        "weekly_runs"
+      ],
+      "count": 3,
+      "expected": [
+        "weekly_bosses",
+        "weekly_kills",
+        "weekly_crypt"
+      ]
+    },
+    {
+      "weekKey": "2027-W01",
+      "pool": [
+        "weekly_kills",
+        "weekly_floors",
+        "weekly_bosses",
+        "weekly_clears",
+        "weekly_slimes",
+        "weekly_milestone",
+        "weekly_crypt",
+        "weekly_runs"
+      ],
+      "count": 3,
+      "expected": [
+        "weekly_clears",
+        "weekly_milestone",
+        "weekly_floors"
+      ]
+    },
+    {
+      "weekKey": "2026-W50",
+      "pool": [
+        "weekly_kills",
+        "weekly_floors",
+        "weekly_bosses",
+        "weekly_clears",
+        "weekly_slimes",
+        "weekly_milestone",
+        "weekly_crypt",
+        "weekly_runs"
+      ],
+      "count": 0,
+      "expected": []
+    },
+    {
+      "weekKey": "2026-W50",
+      "pool": [
+        "weekly_kills",
+        "weekly_floors",
+        "weekly_bosses",
+        "weekly_clears",
+        "weekly_slimes",
+        "weekly_milestone",
+        "weekly_crypt",
+        "weekly_runs"
+      ],
+      "count": 20,
+      "expected": [
+        "weekly_kills",
+        "weekly_clears",
+        "weekly_slimes",
+        "weekly_runs",
+        "weekly_milestone",
+        "weekly_floors",
+        "weekly_bosses",
+        "weekly_crypt"
+      ]
+    },
+    {
+      "weekKey": "2027-W26",
+      "pool": [
+        "weekly_kills",
+        "weekly_floors",
+        "weekly_bosses",
+        "weekly_clears",
+        "weekly_slimes",
+        "weekly_milestone",
+        "weekly_crypt",
+        "weekly_runs"
+      ],
+      "count": 5,
+      "expected": [
+        "weekly_slimes",
+        "weekly_runs",
+        "weekly_clears",
+        "weekly_crypt",
+        "weekly_floors"
+      ]
+    }
+  ],
+  "party": [
+    {
+      "weekKey": "2026-W49",
+      "pool": [
+        "warrior",
+        "cleric",
+        "rogue",
+        "mage",
+        "lich",
+        "ranger",
+        "vlad",
+        "hunter",
+        "bloodbinder",
+        "werewolf",
+        "bloodletter",
+        "lifebinder"
+      ],
+      "size": 4,
+      "expected": [
+        "rogue",
+        "werewolf",
+        "lifebinder",
+        "bloodletter"
+      ]
+    },
+    {
+      "weekKey": "2026-W50",
+      "pool": [
+        "warrior",
+        "cleric",
+        "rogue",
+        "mage",
+        "lich",
+        "ranger",
+        "vlad",
+        "hunter",
+        "bloodbinder",
+        "werewolf",
+        "bloodletter",
+        "lifebinder"
+      ],
+      "size": 4,
+      "expected": [
+        "bloodbinder",
+        "vlad",
+        "rogue",
+        "werewolf"
+      ]
+    },
+    {
+      "weekKey": "2026-W53",
+      "pool": [
+        "warrior",
+        "cleric",
+        "rogue",
+        "mage",
+        "lich",
+        "ranger",
+        "vlad",
+        "hunter",
+        "bloodbinder",
+        "werewolf",
+        "bloodletter",
+        "lifebinder"
+      ],
+      "size": 4,
+      "expected": [
+        "vlad",
+        "warrior",
+        "hunter",
+        "werewolf"
+      ]
+    },
+    {
+      "weekKey": "2027-W01",
+      "pool": [
+        "warrior",
+        "cleric",
+        "rogue",
+        "mage",
+        "lich",
+        "ranger",
+        "vlad",
+        "hunter",
+        "bloodbinder",
+        "werewolf",
+        "bloodletter",
+        "lifebinder"
+      ],
+      "size": 4,
+      "expected": [
+        "vlad",
+        "werewolf",
+        "cleric",
+        "lifebinder"
+      ]
+    },
+    {
+      "weekKey": "2026-W50",
+      "pool": [
+        "warrior",
+        "cleric",
+        "rogue",
+        "mage",
+        "lich",
+        "ranger",
+        "vlad",
+        "hunter",
+        "bloodbinder",
+        "werewolf",
+        "bloodletter",
+        "lifebinder"
+      ],
+      "size": 3,
+      "expected": [
+        "bloodbinder",
+        "vlad",
+        "rogue"
+      ]
+    },
+    {
+      "weekKey": "2026-W50",
+      "pool": [
+        "warrior",
+        "cleric",
+        "rogue",
+        "mage",
+        "lich",
+        "ranger",
+        "vlad",
+        "hunter",
+        "bloodbinder",
+        "werewolf",
+        "bloodletter",
+        "lifebinder"
+      ],
+      "size": 12,
+      "expected": [
+        "bloodbinder",
+        "vlad",
+        "rogue",
+        "werewolf",
+        "warrior",
+        "ranger",
+        "lich",
+        "cleric",
+        "hunter",
+        "bloodletter",
+        "mage",
+        "lifebinder"
+      ]
+    }
+  ]
+}

@@ -68,7 +68,7 @@ outbox (`run.actions`, section 5), so the events are in both places, each for it
 | **Runs** (run authority; today's `Rpg.GameServerApi` minus the economy) | What really happened in a run | Players (by Keycloak id), runs, floors and seeds, the ordered action log, battle sessions, steps, verdicts, epochs, rollbacks, its outbox | Verification jobs, run actions, run facts | Verdicts |
 | **Verifier pool** | Replay a step, deterministically | Nothing: stateless, no database access (from 4h) | Verdicts | Verification jobs |
 | **Economy** (from `Rpg.Economy`) | What the player owns and earns | Wallets, gem and dust ledgers, reward rules and cycles, completion marks, the card catalog and collection, packs, pity, the account session and version, later a card market; its outbox | Economy facts | Run facts |
-| **Challenges** (4j, added 2026-12-06) | What the player completed and what it pays | The challenge catalog and reward rules, progress counters, completions (the main-menu prompts), its outbox (spec `challenges`) | Challenge facts (`ChallengeCompleted`) | Verified run facts (`run.verified`) |
+| **Challenges** (4j, added 2026-12-06; backend built 2026-12-09) | What the player completed and what it pays | The challenge catalog and reward rules, progress counters, completions (the main-menu prompts), its outbox (spec `challenges`) | Challenge facts (`ChallengeCompleted`) | Verified run facts (`run.verified`) |
 | **Inbox** (4e, built 2026-12-09) | What the player should be told | Notices, read state, admin messages | — | Run facts, economy facts |
 | **Analytics** (4b) | How players behave | Its own read store and aggregates, live counters, leaderboards | — | Run actions, run facts, economy facts |
 
@@ -100,7 +100,7 @@ no connections, and settlement left it (Economy pays from `run.verified`).
 | `run.actions` | Runs | Every accepted action, with its seq and floor | `playerId` | Analytics |
 | Run facts | Runs | `run.facts`: `RunStarted`, `PrefixAdvanced`, `FloorVerified`, `RunRolledBack`, `RunEnded`; `run.verified`: `ActionVerified`, and one final fact per ended run, `RunVerified` or `RunRejected` (4h E19) | `playerId` | Economy (payouts from `run.verified`; `RunStarted` / `RunEnded` for the dust lock), Analytics, Challenges, Inbox |
 | Economy facts (`economy.facts`, built in 4h) | Economy | `GemsCredited`, `PackBought`, `PackOpened`, `PackRefunded`, `CardDusted`, `CardCrafted`, `PlayerSessionStarted` (no `GemsVoided`: nothing is voided since payouts come from verified facts, 4h E3) | `playerId` | Analytics (4k), Inbox |
-| `challenge.facts` (4j) | Challenges | `ChallengeCompleted` (a tier completed, with its amount) | `playerId` | Economy (applies the grant, capped), Inbox (the prompt), Analytics |
+| `challenge.facts` (4j, built 2026-12-09) | Challenges | `ChallengeCompleted` (a tier completed, with its amount) | `playerId` | Economy (applies the grant, capped), Inbox (the prompt), Analytics |
 | Trade facts (later, with a card market) | Economy | `TradeCompleted` | `playerId` | Analytics (price history), Inbox, fraud review |
 
 Rules for every fact topic (fixed in each slice's spec):
@@ -191,8 +191,9 @@ After 5j3 `overtime-all`:
    facts, the run-start call, the dust lock, the shared consumer host and outbox relay; measured again (its section 9, PR 6: time to verdict unchanged at the median, a longer B-spike tail not explained).
 6. **4e `player-inbox` as a consumer** of economy facts first, then challenge facts (moved before 4j, user 2026-12-09:
    every main-menu prompt is an inbox message).
-7. **4j `challenges`** (added 2026-12-06): the Challenges service, paid through Economy's grant consumer; its prompts
-   through the Inbox.
+7. **4j `challenges`** (added 2026-12-06; Part A, the backend, built 2026-12-09, spec `challenges` 12): the Challenges service, paid
+   through Economy's grant consumer; its prompts through the Inbox. Deploy order: Runs before Challenges (a fact without the 4j
+   fields is parked).
 8. Optional: a card market inside Economy (atomic trades, `TradeCompleted` fan-out).
 
 ## 9. Failure at each boundary

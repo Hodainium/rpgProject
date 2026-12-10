@@ -7,15 +7,17 @@ const DEFAULT_SECONDS: float = 30.0
 
 func _init() -> void:
 	name = "wait"
-	usage = "wait run | floor <n> | epoch <n> | stopped | ended | verdict all|<seq> | gems <n> | notice <text> | popup <text> [seconds]"
-	help = "Waits (default 30 s) until a run is playable, floor n is entered, the run is at epoch n or later (the verifier rolled it back and the client rebuilt it, spec run-verify), the run stopped, the run ended (a win only once the server says Won), the verifier decided the battles (verdict all, or one battle's seq: Verified or Rejected, polled from the server), the wallet holds at least n gems (spec settlement-outbox, polled from the server), a notice arrived, or the connecting pop-up shows a text (playtest-fixes B9/B10: the stairs wait, \"Connecting to the server…\", shows there, not as a notice; ServerLink.waiting_text())."
+	usage = "wait run | floor <n> | epoch <n> | stopped | ended | verdict all|<seq> | gems <n> | challenge <id> [tier] [seconds] | notice <text> | popup <text> [seconds]"
+	help = "Waits (default 30 s) until a run is playable, floor n is entered, the run is at epoch n or later (the verifier rolled it back and the client rebuilt it, spec run-verify), the run stopped, the run ended (a win only once the server says Won), the verifier decided the battles (verdict all, or one battle's seq: Verified or Rejected, polled from the server), the wallet holds at least n gems (spec settlement-outbox, polled from the server), a notice arrived, the player's challenge <id> reached tier n (default 1; spec challenges, polled from the server), or the connecting pop-up shows a text (playtest-fixes B9/B10: the stairs wait, \"Connecting to the server…\", shows there, not as a notice; ServerLink.waiting_text())."
 	cheat = false
 	arg_kinds.assign(["text", "text", "int"])
 
 
 func run(ctx: DevContext, args: PackedStringArray) -> String:
-	if args.is_empty() or not ["run", "floor", "epoch", "stopped", "ended", "verdict", "gems", "notice", "popup"].has(args[0]):
+	if args.is_empty() or not ["run", "floor", "epoch", "stopped", "ended", "verdict", "gems", "challenge", "notice", "popup"].has(args[0]):
 		return ctx.fail("usage: " + usage)
+	if args[0] == "challenge":
+		return await _challenge(ctx, args)
 	var kind := args[0]
 	var rest := args.slice(1)
 	var target := ""
@@ -63,6 +65,37 @@ static func _poll(ctx: DevContext, deadline: int, label: String, interval: float
 		Watchdog.beat(label)
 		await ctx.console.tree.create_timer(minf(interval, remaining / 1000.0)).timeout
 	return false
+
+
+## Spec challenges 3.10: `wait challenge <id> [tier] [seconds]` polls GET /challenges until the entry reached `tier` (the
+## Challenges service counts a verified fact about a second after it lands).
+func _challenge(ctx: DevContext, args: PackedStringArray) -> String:
+	if args.size() < 2 or args.size() > 4:
+		return ctx.fail("usage: wait challenge <id> [tier] [seconds]")
+	if ctx.game == null or ctx.game.server == null:
+		return ctx.fail("wait challenge needs server mode")
+	var bad_tier := args.size() > 2 and not (args[2].is_valid_int() and int(args[2]) >= 1)
+	if bad_tier or (args.size() > 3 and not args[3].is_valid_float()):
+		return ctx.fail("usage: wait challenge <id> [tier] [seconds]")
+	var tier := int(args[2]) if args.size() > 2 else 1
+	var seconds := float(args[3]) if args.size() > 3 else DEFAULT_SECONDS
+	var deadline := Time.get_ticks_msec() + int(seconds * 1000.0)
+	var state := {"last": "no answer", "row": {}}
+	var reached := func() -> bool:
+		var answer: Dictionary = await ctx.game.server.get_challenges()
+		if not answer["ok"]:
+			state["last"] = ServerLink.describe(answer["error"])
+			return false
+		for row: Dictionary in answer["data"].get("weekly", []) + answer["data"].get("challenges", []):
+			if str(row["entry"]["id"]) == args[1]:
+				state["row"] = row
+				state["last"] = "tier %d (%d)" % [int(row.get("tiersDone", 0)), int(row.get("value", 0))]
+				return int(row.get("tiersDone", 0)) >= tier
+		state["last"] = "no challenge %s in the catalog or this week's set" % args[1]
+		return false
+	if not await _poll(ctx, deadline, "wait challenge", 0.5, reached):
+		return ctx.fail("waited %s s for %s tier %d: %s" % [seconds, args[1], tier, state["last"]])
+	return preload("res://game/dev/commands/challenges.gd").describe_row(state["row"])
 
 
 ## Spec settlement-outbox: polls GET /wallet until it holds at least `wanted` gems (the worker grants them after the

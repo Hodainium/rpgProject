@@ -1,0 +1,21 @@
+[gd_resource type="Resource" script_class="RunMilestone" format=3]
+
+[ext_resource type="Script" path="res://game/challenges/run_milestone.gd" id="1_ms"]
+[ext_resource type="Script" path="res://game/defs/conditions/has_item.gd" id="2_has"]
+[ext_resource type="Script" path="res://game/defs/conditions/run_condition.gd" id="3_cond"]
+[ext_resource type="Resource" path="res://content/demo/items/hollow_crown.tres" id="4_a"]
+[ext_resource type="Resource" path="res://content/demo/items/echo_crown.tres" id="5_b"]
+
+[sub_resource type="Resource" id="Resource_a"]
+script = ExtResource("2_has")
+item = ExtResource("4_a")
+
+[sub_resource type="Resource" id="Resource_b"]
+script = ExtResource("2_has")
+item = ExtResource("5_b")
+
+[resource]
+script = ExtResource("1_ms")
+id = &"demo.milestone.endless_echo"
+display_name = "Endless Echo"
+conditions = Array[ExtResource("3_cond")]([SubResource("Resource_a"), SubResource("Resource_b")])

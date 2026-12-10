@@ -1,0 +1,3 @@
+select count(*) = 4 from inbox_prompts where challenge_id like 'e2e.%' and gems = 100
+select count(*) = 5 from inbox_prompts
+select count(*) = 0 from inbox_parked_events

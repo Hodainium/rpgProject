@@ -10,6 +10,7 @@ using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Battle;
 using Rpg.GameServerApi.Economy;
 using Rpg.GameServerApi.Health;
+using Rpg.GameServerApi.Challenges;
 using Rpg.GameServerApi.Inbox;
 using Rpg.GameServerApi.Infrastructure;
 using Rpg.GameServerApi.Migrations;
@@ -95,6 +96,8 @@ builder.Services.AddStepVerification();
 builder.Services.AddEconomyLink();
 // Spec player-inbox I11 (4e): the Inbox is its own service (Rpg.Inbox, :5500); the API forwards the inbox paths to it.
 builder.Services.AddInboxLink();
+// Spec challenges J13 (4j): the Challenges service (Rpg.Challenges, :5300); the API forwards the challenge paths to it.
+builder.Services.AddChallengesLink();
 // Spec game-analytics G12: the one-time, throttled backfill of the run facts before the cutover (started by an operator).
 builder.Services.AddOptions<BackfillOptions>().BindConfiguration(BackfillOptions.Section)
     .Validate(o => o.BatchRuns >= 1 && o.MaxUnpublished >= 0 && o.Interval > TimeSpan.Zero && o.IdlePoll > TimeSpan.Zero
@@ -188,6 +191,7 @@ app.MapAuthEndpoints();
 app.MapRunEndpoints();
 app.MapEconomyProxy();   // spec economy-split E2: the economy paths, forwarded to Economy (never /internal/**)
 app.MapInboxProxy();     // spec player-inbox I11: the inbox paths, forwarded to the Inbox
+app.MapChallengesProxy();   // spec challenges J13: the challenge paths, forwarded to Challenges
 app.MapPresenceEndpoints();
 app.MapRedriveEndpoints();
 app.MapRunRejectEndpoints();   // spec economy-split E19

@@ -35,6 +35,10 @@ var _current_controller: ReplayRunner.ReplayController
 var _current_conditions: Dictionary = {}
 var _current_log: Dictionary = {}
 var _digest: Dictionary = {}
+# Spec challenges 3.10: the run milestones this step saw hold, id -> the first seq; reported in the verdict, never hashed.
+var _milestones_held: Dictionary = {}
+## The content's milestones in order, read once per request (the content is the request's).
+var _milestones_order: Array[RunMilestone] = []
 
 
 ## Reads the request file, runs it and writes the verdict file. Returns the exit code.
@@ -73,6 +77,8 @@ func run_on(request: Dictionary, content: ContentIndex, host: Node) -> Dictionar
 		_server_seeds[str(floor_key).to_int()] = str(request["floorSeeds"][floor_key]).to_int()
 	_battles = []
 	_digest = {}
+	_milestones_held = {}   # a genesis verdict reads it without a replay
+	_milestones_order = []
 	_run = RunController.new()
 	_run.name = "StepRun"
 	host.add_child(_run)
@@ -184,6 +190,7 @@ func _replay(request: Dictionary) -> Dictionary:
 	if foreign != "":
 		return _reject("ForeignSeed", from_seq, foreign)
 	_digest = {}
+	_milestones_held = {}
 	for item in request["actions"]:
 		var seq := int(item["seq"])
 		var wire: Dictionary = item["action"]
@@ -197,6 +204,7 @@ func _replay(request: Dictionary) -> Dictionary:
 		if not RunWire.hash_matches(_run, str(item["stateHash"]), _server_seeds):
 			return _reject("StateHashMismatch", seq, "the replay reaches %s, the log claims %s" % [_run.state.run_hash(),
 				item["stateHash"]])
+		_note_milestones(seq)
 	var last_seq := int(request["actions"][-1]["seq"])
 	if str(request["kind"]) == "End":
 		if _run.state.status != RunState.WON:
@@ -308,7 +316,35 @@ func _verified(start_hash: String, end_hash: String, end_snapshot: Dictionary, f
 	verdict["battles"] = _battles
 	if not floor_digest.is_empty():
 		verdict["floorDigest"] = floor_digest   # the step entered a floor: the server keeps what it looked like (2.7)
+	var held := milestone_facts(_milestones_held)
+	if not held.is_empty():
+		verdict["milestones"] = held   # spec challenges 3.10: absent when none, so every verdict before stays the same
 	return _finish(verdict)
+
+
+## Spec challenges 3.10 (slice 4j): after an action at `seq` replayed and matched its hash, the milestones that hold and were not
+## seen yet in this step get `seq`. A step replays from its snapshot without memory of earlier steps, so a milestone still holding
+## is reported again by a later step: the server keeps only its first seq over the run (once per run).
+func _note_milestones(seq: int) -> void:
+	if _milestones_order.is_empty() and not _content.milestones.is_empty():
+		_milestones_order = _content.milestones_in_order()   # once per request, not per action
+	for milestone in _milestones_order:
+		var key := String(milestone.id)
+		if not _milestones_held.has(key) and milestone.holds(_run):
+			_milestones_held[key] = seq
+
+
+## The verdict's `milestones`: the server's `MilestoneFact(MilestoneId, Seq)` list, by seq then id (String order).
+static func milestone_facts(held: Dictionary) -> Array:
+	var keys: Array[String] = []
+	for key in held:
+		keys.append(String(key))
+	keys.sort()
+	var facts: Array = []
+	for key in keys:
+		facts.append({"milestoneId": key, "seq": held[key]})
+	facts.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["seq"]) < int(b["seq"]) or 		(int(a["seq"]) == int(b["seq"]) and String(a["milestoneId"]) < String(b["milestoneId"])))
+	return facts
 
 
 func _reject(reason: String, seq: int, detail: String) -> Dictionary:

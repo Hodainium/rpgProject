@@ -26,6 +26,8 @@ var chests: Dictionary = {}      # StringName -> ChestDefinition (spec keys-and-
 var challenges: Dictionary = {}  # StringName -> ChallengeDefinition (spec economy-challenges)
 var card_rules: Dictionary = {}  # StringName -> CardRules (spec card-collection; none = no card checks)
 var battle_rules: Dictionary = {}  # StringName -> BattleRules (spec second-pack B6 / B7; none = no Bleed on hit, no lifesteal)
+var milestones: Dictionary = {}  # StringName -> RunMilestone (spec challenges 3.3: the step runner reports them)
+var challenge_catalogs: Dictionary = {}  # StringName -> ChallengeCatalog (spec challenges 3.3: exported for the server)
 var problems := PackedStringArray()
 
 
@@ -49,7 +51,7 @@ func overlay(resources: Array) -> ContentIndex:
 	var copy := ContentIndex.new("")
 	copy.root = root
 	for name in ["units", "characters", "encounters", "loadouts", "variants", "equipment", "items", "events", "rooms",
-			"chapters", "scaling", "floor_rules", "runs", "layouts", "chests", "challenges", "card_rules", "battle_rules"]:
+			"chapters", "scaling", "floor_rules", "runs", "layouts", "chests", "challenges", "card_rules", "battle_rules", "milestones", "challenge_catalogs"]:
 		copy.set(name, get(name).duplicate())
 	copy.problems = problems.duplicate()
 	for resource in resources:
@@ -107,6 +109,10 @@ func _table_for(resource: Resource) -> Array:
 		return [card_rules, "card rules"]
 	if resource is BattleRules:
 		return [battle_rules, "battle rules"]
+	if resource is RunMilestone:
+		return [milestones, "milestone"]
+	if resource is ChallengeCatalog:
+		return [challenge_catalogs, "challenge catalog"]
 	return []
 
 
@@ -117,6 +123,18 @@ func battle_rules_first() -> BattleRules:
 	var ids: Array = battle_rules.keys()
 	ids.sort_custom(func(a, b) -> bool: return String(a) < String(b))
 	return battle_rules[ids[0]]
+
+
+## The run milestones in id order (as String), for the step runner (spec challenges 3.10).
+func milestones_in_order() -> Array[RunMilestone]:
+	var ids: Array[String] = []
+	for key in milestones:
+		ids.append(String(key))
+	ids.sort()
+	var ordered: Array[RunMilestone] = []
+	for key in ids:
+		ordered.append(milestones[StringName(key)])
+	return ordered
 
 
 ## The challenges played on `encounter_id`, in id order (spec economy-challenges).

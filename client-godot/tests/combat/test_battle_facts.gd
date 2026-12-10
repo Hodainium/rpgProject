@@ -102,7 +102,8 @@ func test_a_battle_with_no_challenge_reports_no_completions_key() -> void:
 	var request: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(GOLDEN + "boss-seed-5.json"))
 	var result := await replay(request)
 	check(not (result["facts"] as Dictionary).has("completions"), "no key at all, so every fact written before stays byte-identical")
-	eq((result["facts"] as Dictionary).keys(), ["encounterId", "bossIds", "partyCharacterIds"], "the slice 4 shape")
+	# Spec challenges 3.10: the won court's dead enemies follow, last (the C# record's order).
+	eq((result["facts"] as Dictionary).keys(), ["encounterId", "bossIds", "partyCharacterIds", "kills"], "the slice 4 shape, then kills")
 
 
 func test_completions_use_the_wire_shape_the_server_reads() -> void:
@@ -122,3 +123,39 @@ func test_a_lost_battle_reports_no_completions() -> void:
 	battle.outcome = "Defeat"
 	var facts: Dictionary = _TrialRunner.new()._facts(battle, "x")
 	check(not facts.has("completions"), "a challenge is completed by winning")
+
+
+## Spec challenges 3.10 (slice 4j): `kills` counts every enemy that died, per enemy id, sorted as String, in the shape the C#
+## `KillCount` golden pins; never hashed.
+func test_kills_count_the_dead_enemies_in_the_server_shape() -> void:
+	var request: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(GOLDEN + "squad-seed-42.json"))
+	var result := await replay(request)
+	eq(result.get("outcome"), "Victory", "the squad is beaten")
+	var kills: Array = result["facts"]["kills"]
+	var total := 0
+	var ids: Array[String] = []
+	for kill in kills:
+		eq((kill as Dictionary).keys(), ["enemyId", "count"], "a KillCount")
+		total += int(kill["count"])
+		ids.append(str(kill["enemyId"]))
+	var sorted_ids := ids.duplicate()
+	sorted_ids.sort()
+	eq(ids, sorted_ids, "sorted by id as String")
+	check(total > 0, "a won battle killed its enemies")
+	if skip_in_export():
+		return
+	var golden: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(
+		ProjectSettings.globalize_path("res://").path_join("../tests/Rpg.Contracts.Tests/golden/challenge-battle-facts-kills.json")))
+	eq((golden["kills"][0] as Dictionary).keys(), ["enemyId", "count"], "the C# golden's field names")
+	var committed: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(GOLDEN + "squad-seed-42.result.json"))
+	eq(result["finalStateHash"], committed["finalStateHash"], "kills never change the hash")
+
+
+func test_a_lost_battle_counts_only_the_enemies_that_died() -> void:
+	var battle := _won_boss_battle()
+	battle.outcome = "Defeat"
+	eq(ReplayRunner.kill_counts(battle), [], "nobody died: no kills")
+	check(not ReplayRunner.new()._facts(battle, "x").has("kills"), "no key when nothing died")
+	var enemy: BattleUnit = battle.units().filter(func(unit: BattleUnit) -> bool: return unit.side == BattleUnit.Side.ENEMY)[0]
+	enemy.alive = false
+	eq(ReplayRunner.kill_counts(battle), [{"enemyId": str(enemy.definition.id), "count": 1}], "a death counts, won or lost")
