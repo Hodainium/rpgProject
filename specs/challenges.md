@@ -566,3 +566,70 @@ the Inbox's group `rpg-inbox-challenges` on `challenge.facts` (J11, 2.5). The ap
    the prompt share one lookup (2.5, 3.10). **Considered: the prompt carries the name** (a field on `ChallengeCompleted` and
    a column in `inbox_prompts`): names editable without a build, but prose on the server, a second naming path beside 4d's
    boss marks, and names frozen at completion. A challenge the build does not know is named by a new build, as any content.
+
+## 12. Part A as built (`feat/challenges-backend`, 2026-12-09)
+
+Built in the order of 7. The user approved each departure below on 2026-12-09, before the PR.
+
+**What exists**
+- **Contracts:** `src/Rpg.Contracts/Challenges/` (the catalog, rule, week, progress and redrive records); `ChallengeCompleted`
+  (`Facts/ChallengeFacts.cs`, schema `ChallengeCompleted.v1.json`); the additive fields on `ActionVerified` / `RunVerified`
+  (`RunStartedAt`, `RunStructureId`, `Chapters`, `Milestones`, `EndedAt`) and `BattleFacts.Kills`; error 1601.
+- **Runs:** `RunFacts` fills the new fields in the aggregator's transaction; milestones come from the verified steps' verdicts.
+- **`src/Rpg.Challenges`** (:5300, `rpg_challenges` on `challenges-postgres` :5435, compose profile `challenges`): migration 0001;
+  `ChallengeFactsHandler` on the shared `FactConsumerHost` (group `rpg-challenges` on `run.verified`); `CriterionMatcher`; the
+  catalog validator; the week draw; its outbox to `challenge.facts`; read, admin and redrive endpoints; lag monitor and health.
+  The service seeds itself at startup from `Challenges:SeedCatalog` / `SeedRewardRules`: `infra/challenges/challenge_catalog.json`
+  (the export of the demo catalog) and `reward_rules.json`. Tests: `tests/Rpg.Challenges.Tests`.
+- **Economy:** `ChallengeGrantsHandler` (group `rpg-economy-grants`, migration `0005_challenge_grants.sql`, parked table
+  `economy_grant_parked_events`, cap `EconomyGrants:MaxAmount`), gauge `rpg_economy_grants_paused`. **API:** `ChallengesProxy`.
+  **Inbox:** the `rpg-inbox-challenges` consumer maps a `ChallengeCompleted` onto `inbox_prompts`.
+- **Godot:** `BattleFacts.kills` (`replay_runner.gd`, `kill_counts`); milestones in the step verdict (`step_runner.gd`);
+  `game/challenges/` (`RunMilestone`, `ChallengeCatalog`, `ChallengeCatalogEntry`, `ChallengeTemplate`), indexed in
+  `ContentIndex` (`milestones`, `challenge_catalogs`) and checked by the content validator (`bad_run_milestone`,
+  `bad_challenge_catalog`). `ChallengeCatalog.problems` mirrors the server's `ChallengeValidator` (the filters each type takes,
+  20 tiers, a weekly-party pool of at least 4, the service's default party size) and adds the ids the content does not know;
+  `challenges export` and `server challenges catalog put` refuse a catalog with problems; `ServerBridge.GetChallenges` and, under `#if DEBUG`, the catalog, rule and week PUTs.
+- **Console:** `challenges [weekly|kills|bosses|completions] | export [path] | check`;
+  `server challenges catalog put [path] | reward <rule> <amount> | week pin <weekKey> <ids...>`;
+  `wait challenge <id> [tier] [seconds]`.
+- **Content** (`content/demo/challenges/`): three milestones (`red_moon_rising`, `endless_echo`, `open_veins`) and the
+  catalog `catalog/catalog.tres`. It holds five templates: weekly class × chapter, kills, bosses, chapter wins and class wins. It also holds the
+  fixed entries: the weekly party, the Descent's win and floors, party wins, the three milestones and clears. All entries use the `standard` rule.
+- **e2e:** `tools/e2e.sh` takes `#! challenges`. With it, the scenario gets its own Challenges on port 5600 + index and its own database,
+  seeded from `client-godot/tests/fixtures/challenges/catalog.json` with a week's party of one (the titan). The line also enables the
+  `.challenges-sql` checks and the `e2e challenges-stop` / `challenges-start` control commands. Scenarios: `challenges`,
+  `challenges_weekly_party`, `challenges_service_down`, `challenges_kafka_down`.
+
+**Departures from the plan (approved 2026-12-09)**
+1. **Deploy order: Runs before Challenges.** A fact after the cutover that lacks the 4j fields can only come from an older Runs,
+   and it will never gain them. So it is **parked** (`PoisonFactException`), never waited on and never counted without its fields.
+   The new alert `ChallengesParked` (`rpg_challenge_parked > 0`) reports it. A fact older than the cutover is still `before_cutover`.
+2. **No catalog yet → wait.** The consumer pauses (classified Down), so nothing is lost or marked processed. Health is
+   Degraded, and the description of `ChallengesLagging` names the cause. `dev_stack.sh` warns when the export file is missing.
+3. **`run_ended` counts only Won and Lost**, never an abandon.
+4. **Milestones count once per run, on the server.** `RunFacts.ReadMilestonesAsync` takes each milestone's first seq over the
+   run's live verified steps. Each step's verdict reports a milestone at its first seq in that step (`step_runner.gd`).
+5. **`floor_reached` is 1-based.** Runs' `current_floor` counts `next_floor` actions from 0, so the matcher adds 1. "Floor 10"
+   is the tenth floor.
+6. **Every reached tier completes.** After an increment, every tier from the first up to the new value is offered. The unique key makes
+   a repeat a no-op, so a lowered threshold completes on the next increment, once.
+7. **Kills count every dead enemy**, by definition id, with no kill tag query. **`HasItem` is reused** for milestones (no
+   `RunHoldsItemsCondition`). The planned `test_run_milestones` is in `test_step_runner`.
+8. **Grant order:** Economy checks for a duplicate before the currency and cap checks, so a redelivered grant is never parked (2.3).
+9. **Alerts:** `EconomyGrantsLagging` is excused by its own gauge `rpg_economy_grants_paused`, not the payouts' pause.
+   `ChallengesParked` is new. `InboxParked` now reads "The Inbox parked a fact".
+10. **Replay goldens:** the 19 `tests/fixtures/golden/*.result.json` gained `facts.kills`. State hashes are unchanged.
+11. **The catalog is out of the ruleset version** (user, 2026-12-09, after review): no rule reads it, so retuning a ladder
+    must not change the version the verifier pins. `RulesetVersion.LIVE_OPS_PATTERNS` leaves out the catalog folder and the
+    export-only scripts (`challenge_catalog.gd`, `challenge_catalog_entry.gd`, `challenge_template.gd`); the milestones stay
+    in, because the verifier evaluates them. `test_the_catalog_stays_out_of_the_ruleset` fails if a hashed script names
+    those types. Spec server-authority 3.5 notes the exception.
+12. **A template id clash is an error that names both sides** (user, 2026-12-09). Ids come from the last part of a content id,
+    so two packs' `grunt`s would clash. The problem names both full ids and the fix (rename one of them, or `exclude_ids`); it is an error in
+    `validate_content` and `test_content_valid`, and the export and `catalog put` refuse the catalog.
+
+**Left for later:** right after Part B, `tools/e2e.sh`'s Ctrl-C cleanup drops the scenarios' Inbox and Analytics
+databases too (it drops only Runs', Economy's and Challenges' today; found in review, user 2026-12-09). `challenge_processed_events` retention, with the other processed tables in 7b. Ruleset routing comes in slice 9.
+Part B (`feat/challenges-ui`) adds the Challenges screen, the challenge rows and the client's 503 state. It also adds the prompt's name lookup over the
+expanded catalog (11.6): until then, a 4j prompt shows its id.

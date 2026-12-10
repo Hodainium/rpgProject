@@ -42,6 +42,12 @@ public sealed class EconomyGrantOptions
     public const string Section = "EconomyGrants";
 
     public int MaxAmount { get; set; } = 1_000;
+
+    /// <summary>
+    /// Spec challenges J12: off, the grant consumer (<c>rpg-economy-grants</c> on <c>challenge.facts</c>) does not run (tests that drive
+    /// the handler themselves). <c>Settlement:Enabled</c> false pauses it too (one money switch).
+    /// </summary>
+    public bool Enabled { get; set; } = true;
 }
 
 /// <summary>

@@ -198,6 +198,30 @@ public static class EconomyEndpoints
             return Results.Ok(new EconomyRedriveResponse(result.Redriven, result.StillParked));
         }).RequireAuthorization();
 
+        // Spec challenges 2.6, F25, F26: the parked challenge grants are handled again, each in its own transaction. Only
+        // economy_grant_parked_events is read (a grant never goes through the payout handler); refused while settlement pauses
+        // the grants, as the payouts' redrive.
+        app.MapPost("/api/v1/admin/economy-grants/redrive", async (HttpContext context, EconomyRedriveRequest? request,
+            FactRedrive<ChallengeGrantsHandler> redrive, EconomyMigrations migrations, EconomyMetrics metrics,
+            IOptions<SettlementOptions> settlement, IOptions<EconomyGrantOptions> grants, CancellationToken ct) =>
+        {
+            if (!context.User.IsOpsAdmin())
+            {
+                return EconomyResults.OpsForbidden(metrics);
+            }
+
+            if (!ChallengeGrantsHandler.Runs(grants.Value, settlement.Value))
+            {
+                return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Grants are paused",
+                    detail: "Settlement:Enabled or EconomyGrants:Enabled is false: no grant is redriven while they are paused.");
+            }
+
+            await migrations.EnsureMigratedAsync(ct);
+            var result = await redrive.RunAsync(request?.EventId, ct);
+            metrics.Redriven("economy_grants", result.Redriven);
+            return Results.Accepted(value: new EconomyRedriveResponse(result.Redriven, result.StillParked));
+        }).RequireAuthorization();
+
         // Spec economy-split PR 5 (review): Economy's dead-lettered facts (economy.facts missing, an unreadable row) go out again.
         // A redriven fact arrives after newer facts of its player: consumers order a player's facts by AccountVersion (3.4).
         app.MapPost("/api/v1/admin/economy-outbox/redrive", async (HttpContext context, NpgsqlDataSource data,

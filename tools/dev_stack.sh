@@ -4,12 +4,13 @@
 #   +  Rpg.Analytics on :5200 with its own Postgres (analytics-postgres on :5433; spec game-analytics)
 #   +  Rpg.EconomyApi on :5400 with its own Postgres (economy-postgres on :5434; spec economy-split: always, the API needs it)
 #   +  Rpg.Inbox on :5500 with its own Postgres (inbox-postgres on :5436; spec player-inbox: without it the inbox paths answer 503)
+#   +  Rpg.Challenges on :5300 with its own Postgres (challenges-postgres on :5435; spec challenges: without it its paths answer 503)
 #
-#   tools/dev_stack.sh start [--no-worker] [--no-analytics] [--no-inbox] [--observability] [--no-build]
+#   tools/dev_stack.sh start [--no-worker] [--no-analytics] [--no-inbox] [--no-challenges] [--observability] [--no-build]
 #   tools/dev_stack.sh stop  [--keep-infra]
 #   tools/dev_stack.sh restart [same options as start]
 #   tools/dev_stack.sh status
-#   tools/dev_stack.sh logs [api|worker|analytics|economy|inbox]   (the last lines, then follows; Ctrl+C leaves the stack running)
+#   tools/dev_stack.sh logs [api|worker|analytics|economy|inbox|challenges]   (the last lines, then follows; Ctrl+C leaves the stack running)
 #
 # start: brings the docker infra up and waits until it is healthy, builds the server and the worker (unless
 # --no-build), starts both hidden in the background (they outlive this terminal), and waits until they answer. The server
@@ -42,6 +43,8 @@ economy_url="http://127.0.0.1:5400"
 economy_dir="$root/src/Rpg.EconomyApi/bin/Debug/net10.0"
 inbox_url="http://127.0.0.1:5500"
 inbox_dir="$root/src/Rpg.Inbox/bin/Debug/net10.0"
+challenges_url="http://127.0.0.1:5300"
+challenges_dir="$root/src/Rpg.Challenges/bin/Debug/net10.0"
 # Spec economy-split E11: the service clients' secrets in the test realm the Development services trust (fixed, non-production).
 token_endpoint="http://127.0.0.1:8080/realms/rpg-test/protocol/openid-connect/token"
 
@@ -158,6 +161,21 @@ infra_up() {
 			[[ $status == healthy ]] || die "inbox-postgres is not healthy (status: ${status:-unknown})"
 		fi
 	fi
+	if (( want_challenges )); then
+		# Spec challenges J2: the Challenges service's own Postgres (profile challenges); its password is in infra/.env.
+		if [[ -z ${CHALLENGES_POSTGRES_PASSWORD:-} ]]; then
+			say "CHALLENGES_POSTGRES_PASSWORD is not in infra/.env (see .env.example): challenges are skipped"
+			want_challenges=0
+		else
+			"${compose[@]}" --profile challenges up -d challenges-postgres >> "$state/docker.log" 2>&1 || die "challenges-postgres did not start, see $state/docker.log"
+			for tries in $(seq 1 60); do
+				status=$(docker inspect -f '{{.State.Health.Status}}' rpg-challenges-postgres-1 2> /dev/null | tr -d '\r')
+				[[ $status == healthy ]] && break
+				sleep 1
+			done
+			[[ $status == healthy ]] || die "challenges-postgres is not healthy (status: ${status:-unknown})"
+		fi
+	fi
 	if (( observability )); then
 		"${compose[@]}" --profile observability up -d prometheus grafana >> "$state/docker.log" 2>&1 || say "prometheus/grafana did not start, see $state/docker.log"
 	fi
@@ -174,6 +192,9 @@ build() {
 	(( want_inbox )) && { "$root/tools/watch.sh" --name dev-build-inbox --timeout 600 --log "$state/build-inbox.log" -- \
 		dotnet build "$root/src/Rpg.Inbox/Rpg.Inbox.csproj" -v q \
 		|| die "the inbox build failed, see $state/build-inbox.log"; }
+	(( want_challenges )) && { "$root/tools/watch.sh" --name dev-build-challenges --timeout 600 --log "$state/build-challenges.log" -- \
+		dotnet build "$root/src/Rpg.Challenges/Rpg.Challenges.csproj" -v q \
+		|| die "the challenges build failed, see $state/build-challenges.log"; }
 	(( want_analytics )) && { "$root/tools/watch.sh" --name dev-build-analytics --timeout 600 --log "$state/build-analytics.log" -- \
 		dotnet build "$root/src/Rpg.Analytics/Rpg.Analytics.csproj" -v q \
 		|| die "the analytics build failed, see $state/build-analytics.log"; }
@@ -328,12 +349,49 @@ start_inbox() {
 	say "inbox is up: $inbox_url"
 }
 
+start_challenges() {
+	local db=${DEV_STACK_DB:-default}
+	# DEV_STACK_DB gets its own challenges database too (rpg_challenges_<name>), as it gets its own topic prefix.
+	local challenges_db=rpg_challenges${DEV_STACK_DB:+_$DEV_STACK_DB}
+	if alive "$state/challenges.pid" && healthy "$challenges_url/health/live"; then
+		if [[ $(cat "$state/challenges.db" 2> /dev/null) == "$db" ]]; then say "challenges is already running"; return 0; fi
+		say "challenges reads another topic prefix: restarting it on $db"
+	fi
+	[[ -f $challenges_dir/Rpg.Challenges.dll ]] || { say "Rpg.Challenges is not built (start without --no-build to build it): challenges are skipped"; return 0; }
+	stop_one challenges
+	healthy "$challenges_url/health/live" && die "something else already answers on $challenges_url (the compose challenges container?): stop it first"
+	if [[ -n ${DEV_STACK_DB:-} ]]; then
+		local found
+		found=$("${compose[@]}" exec -T challenges-postgres psql -U challenges -d rpg_challenges -tAc \
+			"SELECT 1 FROM pg_database WHERE datname = '$challenges_db'" < /dev/null 2> /dev/null | tr -d '\r ')
+		[[ $found == 1 ]] || "${compose[@]}" exec -T challenges-postgres psql -U challenges -d rpg_challenges \
+			-c "CREATE DATABASE $challenges_db" < /dev/null > /dev/null || die "could not create the database $challenges_db"
+	fi
+	# Without a catalog the consumer holds run.verified and waits (nothing is lost, ChallengesLagging fires): say so up front.
+	[[ -f $root/infra/challenges/challenge_catalog.json ]] || say "WARNING: infra/challenges/challenge_catalog.json is missing (export it: Godot dev command 'challenges export'): Challenges waits for a catalog and counts nothing until one is seeded or PUT"
+	: > "$state/challenges.log"
+	# Its own database (challenges-postgres); the same broker and Keycloak realm as the server; absolute seed paths.
+	(
+		export ASPNETCORE_ENVIRONMENT=Development "Urls=$challenges_url" \
+			"ConnectionStrings__Challenges=Host=127.0.0.1;Port=5435;Database=$challenges_db;Username=challenges;Password=$CHALLENGES_POSTGRES_PASSWORD" \
+			"Challenges__SeedCatalog=$(win "$root/infra/challenges/challenge_catalog.json")" \
+			"Challenges__SeedRewardRules=$(win "$root/infra/challenges/reward_rules.json")" \
+			${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."}
+		spawn challenges "$challenges_dir" dotnet Rpg.Challenges.dll
+	)
+	echo "$db" > "$state/challenges.db"
+	say "starting challenges on $challenges_db"
+	wait_for "challenges" "$challenges_url/health/ready" 90 || { tail -5 "$state/challenges.err.log" 2> /dev/null; return 1; }
+	say "challenges is up: $challenges_url"
+}
+
 do_start() {
 	infra_up
 	ensure_db
 	(( no_build )) || build
 	start_api || exit 1        # first: it creates the topics (a new DEV_STACK_DB prefix's too) Economy's consumers read
 	start_economy || exit 1
+	(( want_challenges )) && { start_challenges || exit 1; }   # after the API (run.verified); creates challenge.facts
 	(( want_inbox )) && { start_inbox || exit 1; }   # after Economy: it reads economy.facts, which Economy creates
 	(( want_worker )) && { start_worker || exit 1; }
 	(( want_analytics )) && { start_analytics || exit 1; }
@@ -349,10 +407,11 @@ do_stop() {
 	stop_one api
 	stop_one economy
 	stop_one inbox
+	stop_one challenges
 	if (( keep_infra )); then
 		say "the docker infra keeps running (--keep-infra)"
 	elif docker info > /dev/null 2>&1; then
-		"${compose[@]}" --profile analytics --profile economy --profile inbox --profile observability stop > "$state/docker.log" 2>&1 && say "stopped the docker infra (data kept)" || say "docker compose stop failed, see $state/docker.log"
+		"${compose[@]}" --profile analytics --profile economy --profile inbox --profile challenges --profile observability stop > "$state/docker.log" 2>&1 && say "stopped the docker infra (data kept)" || say "docker compose stop failed, see $state/docker.log"
 	fi
 	say "stopped"
 }
@@ -389,8 +448,14 @@ do_status() {
 	else
 		echo "inbox    $inbox_url  DOWN"
 	fi
+	if alive "$state/challenges.pid"; then
+		healthy "$challenges_url/health/ready" && line="up, ready" || line="running, not ready"
+		echo "challenges $challenges_url  pid $(tr -d '\r\n' < "$state/challenges.pid")  $line"
+	else
+		echo "challenges $challenges_url  DOWN"
+	fi
 	if docker info > /dev/null 2>&1; then
-		for service in postgres redis redpanda keycloak-postgres keycloak analytics-postgres economy-postgres inbox-postgres; do
+		for service in postgres redis redpanda keycloak-postgres keycloak analytics-postgres economy-postgres inbox-postgres challenges-postgres; do
 			echo "docker   $service  $(docker inspect -f '{{.State.Status}} / {{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '\r' || echo missing)"
 		done
 	else
@@ -401,23 +466,24 @@ do_status() {
 
 do_logs() {
 	local which=${1:-api}
-	[[ -f $state/$which.log ]] || die "no log for '$which' (api, worker, analytics, economy or inbox)"
+	[[ -f $state/$which.log ]] || die "no log for '$which' (api, worker, analytics, economy, inbox or challenges)"
 	tail -n 40 -f "$state/$which.log"
 }
 
 # --- Main ------------------------------------------------------------------------------------------------------------
 command=${1:-}
 shift || true
-want_worker=1 want_analytics=1 want_inbox=1 no_build=0 keep_infra=0 observability=0
+want_worker=1 want_analytics=1 want_inbox=1 want_challenges=1 no_build=0 keep_infra=0 observability=0
 for arg in "$@"; do
 	case $arg in
 		--no-worker) want_worker=0 ;;
 		--no-analytics) want_analytics=0 ;;
 		--no-inbox) want_inbox=0 ;;
+		--no-challenges) want_challenges=0 ;;
 		--no-build) no_build=1 ;;
 		--keep-infra) keep_infra=1 ;;
 		--observability) observability=1 ;;
-		api | worker | analytics | economy | inbox) log_which=$arg ;;
+		api | worker | analytics | economy | inbox | challenges) log_which=$arg ;;
 		*) die "unknown option $arg" ;;
 	esac
 done
@@ -432,5 +498,5 @@ case $command in
 	stop) do_stop ;;
 	status) do_status ;;
 	logs) do_logs "${log_which:-api}" ;;
-	*) sed -n 2,13p "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+	*) sed -n 2,14p "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

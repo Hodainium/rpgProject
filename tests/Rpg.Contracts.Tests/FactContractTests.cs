@@ -222,7 +222,7 @@ public class FactContractTests
     [Fact]
     public void EveryCommittedSchema_IsAKnownTypeAndVersion()
     {
-        var known = FactTypes.All.Concat(EconomyFactTypes.All).ToHashSet();   // spec economy-split 3.4: one schema folder
+        var known = FactTypes.All.Concat(EconomyFactTypes.All).Concat(ChallengeFactTypes.All).ToHashSet();   // one schema folder (economy-split 3.4, challenges 3.6)
         foreach (var file in Directory.GetFiles(SchemaDirectory(), "*.json"))
         {
             var name = Path.GetFileNameWithoutExtension(file);   // <type>.v<n>

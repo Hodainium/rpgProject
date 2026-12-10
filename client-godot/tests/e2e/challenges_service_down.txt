@@ -1,0 +1,18 @@
+# Spec challenges F10: the Challenges service is down while a run is played and verified. Runs and Economy go on (the run is
+# won, the boss paid); the run's facts wait on run.verified, and once Challenges is back they are counted, each once.
+#! worker
+#! challenges
+#! env Monitors__Interval=00:00:01
+e2e challenges-stop
+new fixture.character.titan run=fixture.run.two_floors
+wait run
+autorun policy=smart
+wait floor 1 120
+autorun policy=smart
+wait ended 60
+wait verdict all 240
+wait gems 10 120
+e2e challenges-start
+wait challenge e2e.clears 1 120
+wait challenge e2e.kills 1 60
+wait gems 410 120

@@ -71,12 +71,19 @@ public sealed record StepMismatch(StepMismatchReason Reason, int Seq, string Det
 /// (stored beside the client's claim at <c>ToSeq</c>, which the next step and a resume then use).</param>
 /// <param name="Battles">One replay result per battle the step contains (outcome, final hash, facts).</param>
 /// <param name="FloorDigest">The floor read model, when the step entered a floor (opaque JSON owned by GDScript).</param>
+/// <param name="Milestones">Spec challenges 3.1 (slice 4j, additive): the run milestones (content <c>RunMilestone</c>s) whose
+/// conditions first held inside this step, each with the action seq after which it held; computed by the replay. Stored whole
+/// in <c>run_steps.verdict</c>. Omitted from JSON when null.</param>
 public sealed record StepVerdict(ReplayVerdict Status, int? ErrorCode, string? Error, StepMismatch? Mismatch,
     string StartHash, string EndHash,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? EndSnapshot,
     IReadOnlyList<ReplayResult> Battles,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? FloorDigest,
-    string VerifierRulesetVersion, string EngineVersion, DateTimeOffset VerifiedAt);
+    string VerifierRulesetVersion, string EngineVersion, DateTimeOffset VerifiedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<MilestoneFact>? Milestones = null);
+
+/// <summary>Spec challenges 3.1: a run milestone that held after action <paramref name="Seq"/> (once per run).</summary>
+public sealed record MilestoneFact(string MilestoneId, int Seq);
 
 /// <summary>What a worker publishes on <see cref="VerifyTopics.Verdicts"/> (spec economy-split 3.2).</summary>
 public enum StepResultKind { Verdict, DeadLettered }

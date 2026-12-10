@@ -12,7 +12,7 @@
 # created in rpg-test on first use, with the admin roles a scenario's `server reward` needs), then the scenario's .sql (every line returns t),
 # .metrics (every line is a regex the final server /metrics scrape matches; "! <regex>": nothing may match) and .worker-metrics (the same for the verifier
 # worker's /metrics). Fault steps (`e2e <action>` in a script) reach the control loop here: server-stop, server-start,
-# redis-flush, worker-start, worker-stop (a kill), tamper-battle (spec battle-verify 6), tamper-genesis (spec run-verify 4 F23), tamper-conditions (spec run-verify 4 F15), tamper-wave (spec floor-rooms 5), analytics-stop and analytics-start (spec game-analytics F6; a "#! analytics" scenario), tamper-snapshot-ids (spec hash-id-lists H11), kafka-stop and
+# redis-flush, worker-start, worker-stop (a kill), tamper-battle (spec battle-verify 6), tamper-genesis (spec run-verify 4 F23), tamper-conditions (spec run-verify 4 F15), tamper-wave (spec floor-rooms 5), analytics-stop and analytics-start (spec game-analytics F6; a "#! analytics" scenario), challenges-stop and challenges-start (spec challenges F10; a "#! challenges" scenario), tamper-snapshot-ids (spec hash-id-lists H11), kafka-stop and
 # kafka-start (spec kafka-jobs F3, acceptance scenario 3: the shared Redpanda container is stopped, and started again;
 # start returns once the scenario's outbox has drained into it; run such a scenario alone, other scenarios share the
 # broker), keycloak-stop and keycloak-start (spec player-auth 6.4: the shared Keycloak container is stopped while the
@@ -36,6 +36,11 @@
 # inbox-postgres, port 5500 + index, the scenario's topic prefix); its .inbox-sql lines (selects against that database, retried
 # like .sql) are checked after the script; `e2e inbox-stop` and `e2e inbox-start` stop and start it (F9). Every scenario's server
 # points at its own Inbox port, so without "#! inbox" the inbox paths answer 503 1501 and never reach a dev Inbox on :5500.
+# Spec challenges 6: a "#! challenges" line also runs Rpg.Challenges for the scenario (its own database e2e_<stamp>_<scenario> on
+# challenges-postgres, port 5600 + index, the scenario's topic prefix), seeded with the fixtures' catalog
+# (tests/fixtures/challenges/catalog.json) and the reward rule of infra/challenges/reward_rules.json; its .challenges-sql lines
+# are checked after the script; `e2e challenges-stop` and `e2e challenges-start` stop and start it (F10). Without the line the
+# challenge paths answer 503 1501.
 # Output in build/e2e/<stamp>/<scenario>/; one "ok|FAIL <scenario>" line each. Exit 0 all ok, 1 any failure (incl.
 # infra down), 124 a stalled Godot. Never touches the dev database, Redis index 0 or user://game_main.cfg.
 set -uo pipefail
@@ -68,12 +73,12 @@ validate() {  # <scenario>
 	[[ $name =~ ^[a-z0-9_]+$ ]] || { echo "e2e.sh: $name: scenario names are lower case, digits and _"; problems=$((problems + 1)); }
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
-		if [[ $line == "#! "* && ! $line =~ ^#!\ (worker-)?env\ [A-Za-z_][A-Za-z0-9_]*=.*$ && $line != "#! worker" && $line != "#! worker-stub" && $line != "#! content real" && $line != "#! cards" && $line != "#! analytics" && $line != "#! inbox" ]]; then
-			echo "e2e.sh: $name: bad directive '$line' (only '#! env KEY=VALUE', '#! worker', '#! worker-stub', '#! worker-env KEY=VALUE' , '#! content real', '#! cards', '#! analytics' and '#! inbox')"; problems=$((problems + 1))
+		if [[ $line == "#! "* && ! $line =~ ^#!\ (worker-)?env\ [A-Za-z_][A-Za-z0-9_]*=.*$ && $line != "#! worker" && $line != "#! worker-stub" && $line != "#! content real" && $line != "#! cards" && $line != "#! analytics" && $line != "#! inbox" && $line != "#! challenges" ]]; then
+			echo "e2e.sh: $name: bad directive '$line' (only '#! env KEY=VALUE', '#! worker', '#! worker-stub', '#! worker-env KEY=VALUE' , '#! content real', '#! cards', '#! analytics', '#! inbox' and '#! challenges')"; problems=$((problems + 1))
 		fi
 	done < "$file"
 	local sql_file
-	for sql_file in "$scenarios_dir/$name.sql" "$scenarios_dir/$name.economy-sql" "$scenarios_dir/$name.analytics-sql" "$scenarios_dir/$name.inbox-sql"; do
+	for sql_file in "$scenarios_dir/$name.sql" "$scenarios_dir/$name.economy-sql" "$scenarios_dir/$name.analytics-sql" "$scenarios_dir/$name.inbox-sql" "$scenarios_dir/$name.challenges-sql"; do
 		[[ -f $sql_file ]] || continue
 		while IFS= read -r line || [[ -n $line ]]; do
 			line=${line%$'\r'}
@@ -93,6 +98,12 @@ validate() {  # <scenario>
 	fi
 	if [[ -f $scenarios_dir/$name.inbox-sql ]] && ! grep -qE '^#! inbox' "$file"; then
 		echo "e2e.sh: $name: has .inbox-sql but no '#! inbox' line"; problems=$((problems + 1))
+	fi
+	if [[ -f $scenarios_dir/$name.challenges-sql ]] && ! grep -qE '^#! challenges' "$file"; then
+		echo "e2e.sh: $name: has .challenges-sql but no '#! challenges' line"; problems=$((problems + 1))
+	fi
+	if grep -qE '^e2e challenges-(stop|start)' "$file" && ! grep -qE '^#! challenges' "$file"; then
+		echo "e2e.sh: $name: stops or starts Challenges but has no '#! challenges' line"; problems=$((problems + 1))
 	fi
 	if [[ -f $scenarios_dir/$name.worker-metrics ]] && ! grep -qE '^#! worker(-stub)?$|e2e worker-start' "$file"; then
 		echo "e2e.sh: $name: has .worker-metrics but never starts the worker"; problems=$((problems + 1))
@@ -176,6 +187,17 @@ if grep -lqE '^#! inbox' $(for name in "${picked[@]}"; do echo "$scenarios_dir/$
 		dotnet build "$root/src/Rpg.Inbox/Rpg.Inbox.csproj" -v q \
 		|| { echo "e2e.sh: build failed, see $out/build-inbox.log"; exit 1; }
 fi
+# Spec challenges 6: a scenario with "#! challenges" needs challenges-postgres (compose profile challenges) and the service.
+challenges_dir="$root/src/Rpg.Challenges/bin/Debug/net10.0"
+cpsql() { "${compose[@]}" exec -T challenges-postgres psql -U challenges -v ON_ERROR_STOP=1 -tA "$@" < /dev/null; }
+if grep -lqE '^#! challenges' $(for name in "${picked[@]}"; do echo "$scenarios_dir/$name.txt"; done) 2> /dev/null; then
+	[[ -n ${CHALLENGES_POSTGRES_PASSWORD:-} ]] || { echo "e2e.sh: CHALLENGES_POSTGRES_PASSWORD is not in infra/.env (see .env.example)"; exit 1; }
+	cpsql -d rpg_challenges -c "SELECT 1" > /dev/null 2>&1 \
+		|| { echo "e2e.sh: challenges-postgres is not running: cd infra && docker compose --profile challenges up -d challenges-postgres"; exit 1; }
+	"$root/tools/watch.sh" --name e2e-build-challenges --timeout 600 --log "$out/build-challenges.log" -- \
+		dotnet build "$root/src/Rpg.Challenges/Rpg.Challenges.csproj" -v q \
+		|| { echo "e2e.sh: build failed, see $out/build-challenges.log"; exit 1; }
+fi
 "$root/tools/watch.sh" --name e2e-ruleset --timeout 300 --log "$out/ruleset.log" -- \
 	"$godot" --headless --path "$root/client-godot" --quit-after 100000 res://game/tools/print_ruleset_version.tscn
 ruleset=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+\.[a-z0-9.]+\+[0-9a-f]{16}' "$out/ruleset.log")
@@ -216,6 +238,7 @@ run_scenario() {  # <name> <index 1-15>
 	local analytics=0 aport=$((5300 + $2)) analytics_pid_file="$dir/analytics.pid"
 	local eport=$((5400 + $2)) economy_pid_file="$dir/economy.pid"
 	local inbox=0 iport=$((5500 + $2)) inbox_pid_file="$dir/inbox.pid"
+	local challenges=0 cport=$((5600 + $2)) challenges_pid_file="$dir/challenges.pid"
 	mkdir -p "$control"
 	local -a env=(ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=http://127.0.0.1:$port"
 		"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$db;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"
@@ -227,7 +250,10 @@ run_scenario() {  # <name> <index 1-15>
 		# Spec economy-split E2, E7, E11: Economy is the scenario's own, asked with rpg-runs' token from the test realm.
 		"Economy__BaseUrl=http://127.0.0.1:$eport" "Economy__TokenEndpoint=$authority/protocol/openid-connect/token"
 		Economy__ClientSecret=rpg-runs-secret-not-for-production
-		"Inbox__BaseUrl=http://127.0.0.1:$iport")   # spec player-inbox 3.7: the scenario's own Inbox (503 1501 without "#! inbox")
+		"Inbox__BaseUrl=http://127.0.0.1:$iport"   # spec player-inbox 3.7: the scenario's own Inbox (503 1501 without "#! inbox")
+		# Spec challenges J13: the scenario's own Challenges port, never Development's :5300 (a dev Challenges may run there);
+		# without "#! challenges" nothing listens on it, so the challenge paths answer 503 1501.
+		"Challenges__BaseUrl=http://127.0.0.1:$cport")
 	# Spec economy-split PR 4b: the Economy service of the scenario (its own database; the server for its orphan check).
 	local -a economy_env=(ASPNETCORE_ENVIRONMENT=Development "Urls=http://127.0.0.1:$eport"
 		"ConnectionStrings__Economy=Host=127.0.0.1;Port=5434;Database=$db;Username=economy;Password=$ECONOMY_POSTGRES_PASSWORD"
@@ -258,6 +284,7 @@ run_scenario() {  # <name> <index 1-15>
 		[[ $line == "#! cards" ]] && cards=1
 		[[ $line == "#! analytics" ]] && analytics=1
 		[[ $line == "#! inbox" ]] && inbox=1
+		[[ $line == "#! challenges" ]] && challenges=1
 	done < "$scenarios_dir/$name.txt"
 	# Spec game-analytics 6.4: Rpg.Analytics on the scenario's prefix (group <prefix>rpg-analytics), its own database.
 	start_analytics() {
@@ -290,6 +317,41 @@ run_scenario() {  # <name> <index 1-15>
 		return 1
 	}
 	stop_inbox() { [[ -s $inbox_pid_file ]] && kill_tree "$(cat "$inbox_pid_file")"; : > "$inbox_pid_file"; }
+	# Spec challenges 6: Rpg.Challenges on the scenario's prefix (group <prefix>rpg-challenges), its own database, the fixtures'
+	# catalog (its week's party is its one-class pool: the titan, so WeeklyPartySize 1) and the standard reward rule as its seed
+	# ("#! env Challenges__..." lines reach it too).
+	start_challenges() {
+		local -a extra=()
+		local env_line
+		for env_line in "${env[@]}"; do [[ $env_line == Challenges__* && $env_line != Challenges__BaseUrl=* ]] && extra+=("$env_line"); done
+		(cd "$challenges_dir" && exec env ASPNETCORE_ENVIRONMENT=Development "Urls=http://127.0.0.1:$cport" \
+			"ConnectionStrings__Challenges=Host=127.0.0.1;Port=5435;Database=$db;Username=challenges;Password=$CHALLENGES_POSTGRES_PASSWORD" \
+			Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__FactPartitions=2 Kafka__FactDeadLetterPartitions=1 \
+			"Auth__Authority=$authority" Auth__RequireHttpsMetadata=false Challenges__MonitorInterval=00:00:02 \
+			Challenges__WeeklyPartySize=1 \
+			"Challenges__SeedCatalog=$(win "$root/client-godot/tests/fixtures/challenges/catalog.json")" \
+			"Challenges__SeedRewardRules=$(win "$root/infra/challenges/reward_rules.json")" "${extra[@]}" \
+			dotnet Rpg.Challenges.dll >> "$dir/challenges.log" 2>&1) &
+		echo $! > "$challenges_pid_file"
+		local tries
+		for tries in $(seq 1 120); do
+			curl -sf -m 2 "http://127.0.0.1:$cport/health/ready" > /dev/null 2>&1 && return 0
+			sleep 0.5
+		done
+		return 1
+	}
+	stop_challenges() { [[ -s $challenges_pid_file ]] && kill_tree "$(cat "$challenges_pid_file")"; : > "$challenges_pid_file"; }
+	# As wait_seed_rules: Challenges' seeder runs in the background after /health/ready and seeds a table only while it is
+	# empty, so wait for the fixtures' catalog and the rule before the script can PUT or a fact can be counted.
+	wait_seed_challenges() {
+		local tries
+		for tries in $(seq 1 120); do
+			[[ $(cpsql -d "$db" -c "SELECT EXISTS (SELECT 1 FROM challenge_catalogs) AND EXISTS (SELECT 1 FROM challenge_reward_rules)" \
+				2> /dev/null | tr -d '\r\n') == t ]] && return 0
+			sleep 0.5
+		done
+		return 1
+	}
 	stop_analytics() { [[ -s $analytics_pid_file ]] && kill_tree "$(cat "$analytics_pid_file")"; : > "$analytics_pid_file"; }
 	# Spec card-collection: "#! cards" gives Economy the real catalog and seed files (use it with "#! content real": the catalog is
 	# the demo content's). Without it Economy has no catalog: a run start gets no pool (fixture content, as before the split).
@@ -405,6 +467,8 @@ run_scenario() {  # <name> <index 1-15>
 					analytics-start) start_analytics || answer="analytics not live" ;;
 					inbox-stop) stop_inbox ;;   # spec player-inbox F9: runs, the economy and claims go on; facts wait on economy.facts
 					inbox-start) start_inbox || answer="inbox not ready" ;;
+					challenges-stop) stop_challenges ;;   # spec challenges F10: runs go on, their facts wait on run.verified
+					challenges-start) start_challenges || answer="challenges not ready" ;;
 					economy-stop) stop_economy ;;   # spec economy-split F10: run starts are refused 503 1501, runs in play go on
 					economy-start) start_economy || answer="economy not ready" ;;
 					worker-stop)  # the kill came at the first busy slot, in worker-start (start_worker_kill_first)
@@ -473,6 +537,14 @@ run_scenario() {  # <name> <index 1-15>
 			echo "setup failed (database or Redis)" > "$result"
 		elif ! start_server; then   # first: it creates the scenario's topics, which Economy's consumers then find at once
 			echo "server never ready: $(tail -40 "$dir/server.log" | tr '\n' ' ')" > "$result"
+		elif (( challenges )) && ! cpsql -d rpg_challenges -c "CREATE DATABASE $db" > /dev/null; then
+			echo "setup failed (the challenges database)" > "$result"
+		# Before Economy: it creates challenge.facts, which Economy's grant consumer then finds at once (it reads run.verified,
+		# which the server created).
+		elif (( challenges )) && ! start_challenges; then
+			echo "challenges never ready: $(tail -40 "$dir/challenges.log" | tr '\n' ' ')" > "$result"
+		elif (( challenges )) && ! wait_seed_challenges; then
+			echo "the seed challenge catalog and rule never appeared (Challenges' seeder runs in the background)" > "$result"
 		elif ! start_economy; then
 			echo "economy never ready: $(tail -40 "$dir/economy.log" | tr '\n' ' ')" > "$result"
 		elif ! wait_seed_rules; then
@@ -539,6 +611,19 @@ run_scenario() {  # <name> <index 1-15>
 					echo "$value | $line" >> "$dir/inbox-sql.txt"
 					[[ $value == t ]] || failures+=("inbox sql: $line → $value")
 				done < "$scenarios_dir/$name.inbox-sql"
+			fi
+			if (( challenges )) && [[ -f $scenarios_dir/$name.challenges-sql ]]; then   # spec challenges 6: against its database
+				while IFS= read -r line || [[ -n $line ]]; do
+					line=${line%$'\r'}; [[ -z $line ]] && continue
+					local value sql_until=$((SECONDS + 30))
+					while true; do
+						value=$(cpsql -d "$db" -c "$line" 2>&1 | tr -d '\r')
+						[[ $value == t ]] || (( SECONDS >= sql_until )) && break
+						sleep 1
+					done
+					echo "$value | $line" >> "$dir/challenges-sql.txt"
+					[[ $value == t ]] || failures+=("challenges sql: $line → $value")
+				done < "$scenarios_dir/$name.challenges-sql"
 			fi
 			if [[ -f $scenarios_dir/$name.economy-facts ]]; then   # spec economy-split PR 5: the facts reached economy.facts
 				local facts_until=$((SECONDS + 30)) facts_missing
@@ -612,13 +697,16 @@ run_scenario() {  # <name> <index 1-15>
 		[[ -n $loop_pid ]] && kill "$loop_pid" 2>/dev/null
 		stop_analytics
 		stop_inbox
+		stop_challenges
 		stop_worker
 		stop_server
 		stop_economy
 		(( keep )) || epsql -d rpg_economy -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
 		if (( inbox )); then
 			(( keep )) || ipsql -d rpg_inbox -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
-			rpk group delete "${prefix}rpg-inbox-economy" > /dev/null 2>&1
+		fi
+		if (( challenges )); then
+			(( keep )) || cpsql -d rpg_challenges -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
 		fi
 		if (( analytics )); then
 			(( keep )) || apsql -d rpg_analytics -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
@@ -641,9 +729,12 @@ run_scenario() {  # <name> <index 1-15>
 		rpk topic delete -r "^${prefix//./[.]}.*" > /dev/null 2>&1
 		# A killed static member stays in its group until the session timeout (10 s): retry the delete past it.
 		local gone=0 group_tries
+		local -a groups=("${prefix}rpg-verifier" "${prefix}rpg-verifier-retry" "${prefix}rpg-runs-verdicts" "${prefix}rpg-economy-runs"
+			"${prefix}rpg-economy-locks" "${prefix}rpg-economy-grants")   # rpg-economy-grants: spec challenges, in every scenario
+		(( inbox )) && groups+=("${prefix}rpg-inbox-economy" "${prefix}rpg-inbox-challenges")
+		(( challenges )) && groups+=("${prefix}rpg-challenges")
 		for group_tries in $(seq 1 30); do
-			local out; out=$(rpk group delete "${prefix}rpg-verifier" "${prefix}rpg-verifier-retry" "${prefix}rpg-runs-verdicts" \
-				"${prefix}rpg-economy-runs" "${prefix}rpg-economy-locks" 2>&1) \
+			local out; out=$(rpk group delete "${groups[@]}" 2>&1) \
 				&& ! grep -qiE "NON_EMPTY|not empty|error" <<< "$out" && { gone=1; break; }
 			sleep 1
 		done
@@ -660,6 +751,9 @@ cleanup() {
 		for name in "${picked[@]}"; do
 			psql -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1
 			epsql -d rpg_economy -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1
+			if grep -qE '^#! challenges' "$scenarios_dir/$name.txt" 2> /dev/null; then
+				cpsql -d rpg_challenges -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1
+			fi
 		done
 	fi
 }

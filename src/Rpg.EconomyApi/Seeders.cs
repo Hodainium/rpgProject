@@ -175,7 +175,7 @@ public sealed class PackRefunds(CardStore store, EconomyMigrations migrations, W
 }
 
 /// <summary>
-/// Recomputes rpg_cards_owned, rpg_packs_owned, rpg_economy_run_locks, the parked run facts, the gems held in gifts and the outbox gauges
+/// Recomputes rpg_cards_owned, rpg_packs_owned, rpg_economy_run_locks, the parked run facts and grants, the gems held in gifts and the outbox gauges
 /// (<c>rpg_outbox_*</c>, spec economy-split F27) from Postgres every <c>Monitors:Interval</c>.
 /// </summary>
 public sealed class EconomyMonitor(NpgsqlDataSource dataSource, EconomyMigrations migrations, EconomyMetrics metrics,
@@ -195,7 +195,8 @@ public sealed class EconomyMonitor(NpgsqlDataSource dataSource, EconomyMigration
                            (SELECT COALESCE(sum(count), 0)::bigint FROM pack_inventory),
                            (SELECT count(*) FROM run_locks WHERE ended_at IS NULL),
                            (SELECT count(*) FROM economy_parked_events),
-                           (SELECT COALESCE(sum(gems), 0)::bigint FROM gifts WHERE claimed_at IS NULL)
+                           (SELECT COALESCE(sum(gems), 0)::bigint FROM gifts WHERE claimed_at IS NULL),
+                           (SELECT count(*) FROM economy_grant_parked_events)
                     """);
                 await using var reader = await command.ExecuteReaderAsync(stoppingToken);
                 await reader.ReadAsync(stoppingToken);
@@ -204,6 +205,7 @@ public sealed class EconomyMonitor(NpgsqlDataSource dataSource, EconomyMigration
                 metrics.SetRunLocks(reader.GetInt64(2));
                 metrics.RunFacts.SetParked(reader.GetInt64(3));
                 metrics.SetGiftsHeldGems(reader.GetInt64(4));   // spec player-inbox 5
+                metrics.Grants.SetParked(reader.GetInt64(5));   // spec challenges 5: rpg_economy_grants_parked
                 await reader.CloseAsync();
                 // Spec economy-split F27: the economy facts waiting in the outbox (the relay or Kafka down: balances already right).
                 var stats = (await outbox.StatsAsync(clock.GetUtcNow(), stoppingToken))

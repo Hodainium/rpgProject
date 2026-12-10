@@ -1,6 +1,6 @@
 ## The ruleset version a run starts under (spec server-authority 3.5): "<godot version>+<first 16 hex of SHA-256>"
 ## over the sorted paths and source bytes of the rule roots, minus the dev-only and tool paths the player preset
-## excludes (they never affect rules) and Godot's .uid/.import side files.
+## excludes (they never affect rules), the live-ops data in LIVE_OPS_PATTERNS and Godot's .uid/.import side files.
 ##
 ## An exported pack can't recompute it (scripts ship as binary tokens, text resources as binary, and each preset leaves
 ## out different files), so tools/export.sh stamps it into the pack at export time (STAMP_PATH, through
@@ -17,6 +17,12 @@ const PRESETS_PATH: String = "res://export_presets.cfg"
 ## The player preset: its exclusions are the dev-only and tool paths.
 const PLAYER_PRESET: String = "Windows Desktop"
 const SKIPPED_EXTENSIONS: Array[String] = ["uid", "import"]
+## Live-ops data under the rule roots that no rule reads (user, 2026-12-09; spec challenges 12): the challenge catalog and the
+## scripts only its export and checks use. The Challenges service owns the live copy; retuning a ladder must not change the
+## version the verifier pins. Kept honest by test_challenge_catalog::test_the_catalog_stays_out_of_the_ruleset (no rule names
+## these types). The milestones stay in: the verifier evaluates them.
+const LIVE_OPS_PATTERNS: Array[String] = ["res://content/*/challenges/catalog/*", "res://game/challenges/challenge_catalog.gd",
+	"res://game/challenges/challenge_catalog_entry.gd", "res://game/challenges/challenge_template.gd"]
 
 
 ## The running build's version: the stamp in an exported build, computed live otherwise.
@@ -69,6 +75,8 @@ static func files() -> PackedStringArray:
 		if path == STAMP_PATH or SKIPPED_EXTENSIONS.has(path.get_extension()):
 			continue
 		if excluded.any(func(pattern: String) -> bool: return path.match(pattern)):
+			continue
+		if LIVE_OPS_PATTERNS.any(func(pattern: String) -> bool: return path.match(pattern)):
 			continue
 		result.append(path)
 	result.sort()

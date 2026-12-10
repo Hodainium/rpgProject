@@ -26,6 +26,11 @@ scrape_configs:
     static_configs:
       - targets: ['host.docker.internal:5400']
 
+  # Spec challenges 5: the Challenges service (on the host during dev, port from its launchSettings.json).
+  - job_name: 'rpg-challenges'
+    static_configs:
+      - targets: ['host.docker.internal:5300']
+
   # Spec player-inbox 5: the Inbox service (on the host during dev, port from its launchSettings.json).
   - job_name: 'rpg-inbox'
     static_configs:

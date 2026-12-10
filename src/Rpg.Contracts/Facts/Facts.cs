@@ -153,17 +153,32 @@ public static class RunEndedStatuses
 /// <param name="Facts">Spec economy-split E3 (additive, still v1): a battle action's replay facts as its stored verdict holds them
 /// (bosses, party, completions); left out when null (not a battle, or a battle stored before the field).</param>
 /// <param name="Outcome">The battle's outcome from its stored verdict; left out when null.</param>
+/// <param name="Milestones">Spec challenges 3.1 (slice 4j, additive): the run milestones that first held after this action, from
+/// its verified step's stored verdict; left out when null (none, or a fact from before the field).</param>
+/// <param name="RunStartedAt">Spec challenges J10 (additive): when the run started (<c>runs.started_at</c>); Challenges counts
+/// only runs started at or after its cutover. Left out when null.</param>
 public sealed record ActionVerified(int Epoch, int Seq, int Floor, RunAction Action, DateTimeOffset PlayedAt,
     DateTimeOffset ReceivedAt, DateTimeOffset VerifiedAt,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BattleFacts? Facts = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BattleOutcome? Outcome = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BattleOutcome? Outcome = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Milestones = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? RunStartedAt = null);
 
 /// <summary>v1 (G22). The run is verified (G14): Won, or Lost / Abandoned with every action verified. Final.</summary>
 /// <param name="PartyMoves">Party decisions only, One More actions and ult interrupts included, over the battles of the run's
 /// live actions (voided battles excluded). They are the action-log entries: the log records only party decisions
 /// (fewest-moves, G17).</param>
+/// <param name="Chapters">Spec challenges 3.1 (slice 4j, additive): the chapters the run's route picked (its live
+/// <c>next_floor</c> actions' <c>Chapter</c>, in seq order, each once); left out when null.</param>
+/// <param name="EndedAt">Spec challenges J7 (additive): when the server ended the run (<c>runs.ended_at</c>), the time a weekly
+/// challenge's cycle is decided at; left out when null.</param>
+/// <param name="RunStructureId">Spec challenges 3.3 (additive, 4j): the run's structure (<c>runs.run_structure_id</c>), for the
+/// "Beat The Descent" completions; left out when null.</param>
 public sealed record RunVerified(RunStatus Status, string RulesetVersion, IReadOnlyList<string> CharacterIds, int LastSeq,
-    int FloorReached, long PartyMoves, DateTimeOffset StartedAt, DateTimeOffset VerifiedAt);
+    int FloorReached, long PartyMoves, DateTimeOffset StartedAt, DateTimeOffset VerifiedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Chapters = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? EndedAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RunStructureId = null);
 
 /// <summary>
 /// v1, on <c>run.verified</c> (spec economy-split E19). The run's one final fact when it is not verified: a run gets exactly

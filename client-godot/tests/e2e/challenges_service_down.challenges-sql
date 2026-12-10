@@ -1,0 +1,2 @@
+select count(*) = 4 from challenge_completions
+select count(*) = 0 from challenge_parked_events

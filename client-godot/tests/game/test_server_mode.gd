@@ -141,6 +141,20 @@ class FakeBridge:
 	func GetInboxMail(limit: int, before: int) -> int:
 		return _answer("GetInboxMail", [limit, before])
 
+	# Spec challenges 3.10: the player's progress.
+	func GetChallenges() -> int:
+		return _answer("GetChallenges", [])
+
+	# Spec challenges 3.10: the admin calls (DEBUG builds only in the real bridge).
+	func PutChallengeCatalog(json: String) -> int:
+		return _answer("PutChallengeCatalog", [json])
+
+	func PutChallengeRewardRule(rule_id: String, json: String) -> int:
+		return _answer("PutChallengeRewardRule", [rule_id, json])
+
+	func PinChallengeWeek(week_key: String, json: String) -> int:
+		return _answer("PinChallengeWeek", [week_key, json])
+
 	func AckInboxPrompts(json: String) -> int:
 		return _answer("AckInboxPrompts", [json])
 

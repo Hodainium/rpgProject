@@ -421,7 +421,8 @@ func test_tool_parity() -> void:
 		"effects gallery and inspector preview (spec vfx-framework)": "fx",
 		"Settings battle pacing rows (playtest-fixes B18)": "pace",
 		"class pick screen (spec class-pick)": "classpick", "the old title menu's run, seed and content pickers": "runsetup",
-		"main-menu prompts, the mailbox, Claim and Delete (spec player-inbox)": "inbox"}
+		"main-menu prompts, the mailbox, Claim and Delete (spec player-inbox)": "inbox",
+		"the challenges' progress and the catalog export (spec challenges)": "challenges"}
 	for action in pairs:
 		check(console.commands.has(pairs[action]), "%s has the command %s" % [action, pairs[action]])
 	# The inspector grid commits *_result() through undo/redo; the console applies the same functions.

@@ -1,0 +1,1 @@
+{"id":"slime_slayer","tab":"kills","cycle":"once","criterion":{"type":"kill","subjects":["enemy.slime","enemy.big_slime"]},"tiers":[10,50,200],"rewardRule":"standard","group":"The Cellar","titleKey":"challenge.slime_slayer","iconKey":"slime"}

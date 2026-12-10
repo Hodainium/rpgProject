@@ -1,0 +1,1 @@
+{"id":"cellar_route","tab":"completions","cycle":"once","criterion":{"type":"floor_reached","chapters":["chapter.cellar"]},"tiers":[3,6,10],"rewardRule":"big"}

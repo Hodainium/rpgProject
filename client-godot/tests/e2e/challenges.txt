@@ -1,0 +1,25 @@
+# Spec challenges 6 (slice 4j): a verified run completes challenges end to end. The fixtures' titan wins the two-floor run
+# (no fixture enemy can beat it); Runs publishes its verified facts (the battles' kills, the run's floors and party) on
+# run.verified; Challenges counts them against the fixtures' catalog (tests/fixtures/challenges/catalog.json): a kill, a
+# clear, floor 2 and the week's party (the titan alone), each one tier of 100 gems; Economy pays each grant once from
+# challenge.facts, and the Inbox shows one prompt per completion beside the boss's.
+#! worker
+#! inbox
+#! challenges
+#! env Monitors__Interval=00:00:01
+new fixture.character.titan run=fixture.run.two_floors
+wait run
+autorun policy=smart
+wait floor 1 120
+autorun policy=smart
+wait ended 60
+wait verdict all 240
+wait challenge e2e.kills 1 120
+wait challenge e2e.clears 1 60
+wait challenge e2e.floor 1 60
+wait challenge e2e.week_party 1 60
+challenges
+challenges completions
+wait gems 410 120
+inbox wait prompts 5 60
+inbox prompts

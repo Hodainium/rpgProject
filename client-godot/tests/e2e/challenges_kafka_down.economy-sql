@@ -1,0 +1,1 @@
+select count(*) = 4 from wallet_ledger where reason = 'challenge_grant'

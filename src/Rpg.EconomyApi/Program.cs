@@ -107,6 +107,9 @@ builder.Services.AddSingleton<RunFactsHandler>();
 builder.Services.AddFactConsumer(RunFactsHandler.Settings);
 builder.Services.AddSingleton<RunLockFactsHandler>();
 builder.Services.AddFactConsumer(RunFactsHandler.LockSettings);   // never paused with settlement
+// Spec challenges J12: the grants of challenge.facts, paused with the payouts (Settlement:Enabled, one money switch).
+builder.Services.AddSingleton<ChallengeGrantsHandler>();
+builder.Services.AddFactConsumer(ChallengeGrantsHandler.Settings);
 
 // Readiness: Postgres is required; Redis only degrades it. Kafka is not: without it payouts wait, and every request is served.
 string[] ready = [EconomyHealth.ReadyTag];
@@ -220,6 +223,8 @@ if (CopyCommand.Requested(args, CopyCommand.DiscardArgument))
 
 app.Services.GetRequiredService<EconomyMetrics>().WatchPayoutsPaused(() => !EconomyRunsOptions.Runs(
     app.Services.GetRequiredService<IOptions<EconomyRunsOptions>>().Value, app.Services.GetRequiredService<IOptions<SettlementOptions>>().Value));
+app.Services.GetRequiredService<EconomyMetrics>().WatchGrantsPaused(() => !ChallengeGrantsHandler.Runs(
+    app.Services.GetRequiredService<IOptions<EconomyGrantOptions>>().Value, app.Services.GetRequiredService<IOptions<SettlementOptions>>().Value));
 app.Services.GetRequiredService<CatalogCache>().Start();   // before the hosted services start the Redis connection
 app.UseExceptionHandler();
 app.UseStatusCodePages();

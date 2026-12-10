@@ -10,6 +10,7 @@ using Rpg.Client.Testing;
 #endif
 using Rpg.Contracts.Auth;
 using Rpg.Contracts.Cards;
+using Rpg.Contracts.Challenges;
 using Rpg.Contracts.Economy;
 using Rpg.Contracts.Inbox;
 using Rpg.Contracts.Presence;
@@ -396,6 +397,9 @@ public partial class ServerBridge : Node
     /// <summary>POST /api/v1/economy/gifts/claim with a GiftClaimRequest (an account action); completes with a GiftClaimResponse.</summary>
     public long ClaimGifts(string requestJson) => Start(client => client.ClaimGiftsAsync(Parse<GiftClaimRequest>(requestJson)));
 
+    /// <summary>GET /api/v1/challenges (spec challenges 3.7, through the API's ChallengesProxy); completes with a ChallengesResponse.</summary>
+    public long GetChallenges() => Start(client => client.GetChallengesAsync());
+
 #if DEBUG  // admin calls exist only in debug builds (dev, full, editor, tests); the player export is a release build
     /// <summary>
     /// Spec upload-compression 3: request bodies of 1 KB and up go as Brotli (on from <see cref="Configure"/>). Off sends every
@@ -447,6 +451,20 @@ public partial class ServerBridge : Node
 
     /// <summary>POST /api/v1/admin/economy/gifts with a GiftSendRequest (economy-admin, spec player-inbox 2.2); completes with a GiftSendResponse.</summary>
     public long SendGift(string requestJson) => Start(client => client.SendGiftAsync(Parse<GiftSendRequest>(requestJson)));
+
+    // Spec challenges 3.10: the admin calls (economy-admin), behind the API's ChallengesProxy.
+
+    /// <summary>PUT /api/v1/admin/challenges/catalog with a ChallengeCatalogRequest (the export); completes with a ChallengeCatalogResponse.</summary>
+    public long PutChallengeCatalog(string requestJson) =>
+        Start(client => client.PutChallengeCatalogAsync(Parse<ChallengeCatalogRequest>(requestJson)));
+
+    /// <summary>PUT /api/v1/admin/challenges/rewards/{ruleId} with a ChallengeRewardRuleRequest; completes with a ChallengeRewardRuleResponse.</summary>
+    public long PutChallengeRewardRule(string ruleId, string requestJson) =>
+        Start(client => client.PutChallengeRewardRuleAsync(ruleId, Parse<ChallengeRewardRuleRequest>(requestJson)));
+
+    /// <summary>PUT /api/v1/admin/challenges/weeks/{weekKey} with a ChallengeWeekRequest; completes with the pinned set.</summary>
+    public long PinChallengeWeek(string weekKey, string requestJson) =>
+        Start(client => client.PinChallengeWeekAsync(weekKey, Parse<ChallengeWeekRequest>(requestJson)));
 #endif
 
     /// <summary>POST /api/v1/presence with a PresenceRequest; completes with "null" (204).</summary>

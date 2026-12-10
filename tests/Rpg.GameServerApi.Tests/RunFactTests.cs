@@ -435,6 +435,8 @@ public class RunFactTests(StackFixture stack)
         (FactTypes.RunVerified, typeof(FactEnvelope<RunVerified>)),
         (FactTypes.RunRejected, typeof(FactEnvelope<RunRejected>)),
         // Spec economy-split 3.4: Economy's facts, committed beside the run facts' schemas and checked the same way.
+        // Spec challenges 3.6: Challenges' fact, committed beside them too.
+        (ChallengeFactTypes.ChallengeCompleted, typeof(FactEnvelope<ChallengeCompleted>)),
         (EconomyFactTypes.GemsCredited, typeof(FactEnvelope<GemsCredited>)),
         (EconomyFactTypes.PackBought, typeof(FactEnvelope<PackBought>)),
         (EconomyFactTypes.PackOpened, typeof(FactEnvelope<PackOpened>)),

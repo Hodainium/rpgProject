@@ -41,22 +41,30 @@ builder.Services.AddPlayerAuth();
 
 builder.Services.AddSingleton<InboxStore>();
 builder.Services.AddSingleton<InboxFactsHandler>();
-// Spec economy-split E14: the consumer loop, parking and redrive are shared (Rpg.Hosting); the handler is the Inbox's (2.1).
-builder.Services.AddFactConsumer(sp =>
+builder.Services.AddSingleton<InboxChallengeFactsHandler>();
+// Spec economy-split E14: the consumer loop, parking and redrive are shared (Rpg.Hosting); the handler is the Inbox's (2.1). Two
+// groups (spec challenges 2.5): economy.facts, and challenge.facts (4j); one parked table and one dead-letter topic for both.
+builder.Services.AddFactConsumer(sp => InboxConsumer<InboxFactsHandler>(sp, "inbox", InboxConsumers.EconomyGroup,
+    EconomyFactTopics.EconomyFacts, "rpg-inbox"));
+builder.Services.AddFactConsumer(sp => InboxConsumer<InboxChallengeFactsHandler>(sp, "inbox-challenges", InboxConsumers.ChallengesGroup,
+    ChallengeFactTopics.ChallengeFacts, "rpg-inbox-challenges"));
+
+static FactConsumerSettings<T> InboxConsumer<T>(IServiceProvider sp, string name, string group, string topic, string clientId)
+    where T : InboxFactsHandler
 {
     var options = sp.GetRequiredService<IOptions<InboxOptions>>().Value;
-    return new FactConsumerSettings<InboxFactsHandler>
+    return new FactConsumerSettings<T>
     {
-        Name = "inbox",
-        ConsumerGroup = InboxConsumers.EconomyGroup,
-        Topics = [EconomyFactTopics.EconomyFacts],
-        ClientId = "rpg-inbox",
+        Name = name,
+        ConsumerGroup = group,
+        Topics = [topic],
+        ClientId = clientId,
         DataSource = sp.GetRequiredService<NpgsqlDataSource>(),
         Migrations = sp.GetRequiredService<InboxMigrations>(),
         Metrics = sp.GetRequiredService<InboxMetrics>(),
         ParkedTable = "inbox_parked_events",
         DeadLetterTopic = InboxConsumers.DeadLetter,
-        DeadLetterClientId = "rpg-inbox-dlq",
+        DeadLetterClientId = clientId + "-dlq",
         Source = InboxMetrics.Source,
         SpanName = "inbox.apply",
         Enabled = options.ConsumerEnabled,
@@ -66,7 +74,8 @@ builder.Services.AddFactConsumer(sp =>
         DownBackoffStart = options.DownBackoffStart,
         DownBackoffMax = options.DownBackoffMax,
     };
-});
+}
+
 builder.Services.AddSingleton<InboxMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<InboxMonitor>());
 

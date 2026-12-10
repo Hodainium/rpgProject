@@ -4,6 +4,7 @@
 #   With Analytics:       docker compose --profile analytics up -d   (its own Postgres and the service on :5200)
 #   With Economy:         docker compose --profile economy up -d     (its own Postgres and the service on :5400)
 #   With the Inbox:       docker compose --profile inbox up -d       (its own Postgres and the service on :5500)
+#   With Challenges:      docker compose --profile challenges up -d  (its own Postgres and the service on :5300)
 # All ports bind to 127.0.0.1 only.
 name: rpg
 
@@ -373,8 +374,61 @@ services:
       timeout: 3s
       retries: 30
 
+  # Spec challenges J2 (4j): Challenges' own Postgres server (catalog and rule versions, progress, completions, its outbox, its
+  # processed and parked events). No other service connects to it, and it connects to no other. Published on 5435 for the service
+  # on the host (tools/dev_stack.sh).
+  challenges-postgres:
+    image: postgres:16-alpine
+    profiles: ["challenges"]
+    environment:
+      POSTGRES_USER: challenges
+      POSTGRES_PASSWORD: ${CHALLENGES_POSTGRES_PASSWORD:-}   # required for this profile only (see .env.example)
+      POSTGRES_DB: rpg_challenges
+    ports:
+      - "127.0.0.1:5435:5432"
+    volumes:
+      - challengesdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U challenges -d rpg_challenges"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Spec challenges J2 (4j): the Challenges service in a container (run.verified into progress, ChallengeCompleted on
+  # challenge.facts, the read API on :5300). The API forwards the challenge paths to it (J13). dev_stack.sh runs it on the host
+  # instead (same port): start one or the other.
+  #   docker compose --profile challenges up -d --build challenges
+  challenges:
+    profiles: ["challenges"]
+    build:
+      context: ..
+      dockerfile: infra/challenges/Dockerfile
+    environment:
+      ConnectionStrings__Challenges: Host=challenges-postgres;Database=rpg_challenges;Username=challenges;Password=${CHALLENGES_POSTGRES_PASSWORD:-}
+      Kafka__BootstrapServers: redpanda:9092
+      Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
+      Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
+      Auth__RequireHttpsMetadata: "false"
+      Challenges__SeedRewardRules: /app/seed/reward_rules.json
+      Challenges__SeedCatalog: /app/seed/challenge_catalog.json
+      ASPNETCORE_ENVIRONMENT: ${CHALLENGES_ENVIRONMENT:-Development}
+      Urls: http://0.0.0.0:5300
+    ports:
+      - "127.0.0.1:5300:5300"
+    depends_on:
+      challenges-postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:5300/health/ready || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+
 volumes:
   analyticsdata:
+  challengesdata:
   economydata:
   inboxdata:
   pgdata:

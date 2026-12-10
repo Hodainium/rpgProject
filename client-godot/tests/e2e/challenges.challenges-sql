@@ -1,0 +1,4 @@
+select count(*) = 4 from challenge_completions
+select count(*) = 4 from challenge_completions where amount = 100 and currency = 'gems'
+select count(*) = 4 from challenge_outbox where published_at is not null
+select count(*) = 0 from challenge_parked_events

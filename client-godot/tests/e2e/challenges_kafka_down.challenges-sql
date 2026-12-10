@@ -1,0 +1,2 @@
+select count(*) = 4 from challenge_completions
+select count(*) = 4 from challenge_outbox where published_at is not null

@@ -39,6 +39,8 @@ public static class ApiErrors
     public const int RunStartSuperseded = 1414;       // 409: a run start older than a run Runs already stored for the player (spec economy-split E7; Runs' own check since 4b)
     public const int RateLimited = 1201;              // 429 + Retry-After
     public const int ServiceUnavailable = 1501;       // 503 + Retry-After: a service the request needs is down (spec economy-split E2, E9, E10)
+    // Spec challenges 3.2 (slice 4j): the Challenges service (16xx). Down is 503 1501, as every service.
+    public const int ChallengeCatalogInvalid = 1601;  // 400: a bad id, tab, cycle, tiers, criterion or filter, an unknown reward rule, a boss/ id, a week's unknown entry
     // Spec player-inbox 3.2 (slice 4e): the Inbox and Economy's gifts (17xx; 16xx is 4j's challenges).
     public const int InboxRequestInvalid = 1701;      // 400: a limit out of range, no ids or more than 100
     public const int InboxSendInvalid = 1702;         // 400: no players or more than 100, a title or body too long, an unknown sender

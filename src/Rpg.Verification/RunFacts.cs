@@ -161,18 +161,19 @@ public static class RunFacts
 
         var actions = await ReadActionsAsync(connection, transaction, runId, fromSeq, toSeq, ct);
         await VerifiedRowAsync(connection, transaction, playerId, runId, actions, FactIds.VerifiedRow(runId, fromSeq, toSeq), now,
-            ct);
+            ct, runStartedAt: (await ReadRunAsync(connection, transaction, runId, ct))?.StartedAt);
     }
 
     /// <summary>
     /// Verified actions as one outbox row with the given id (G22); empty writes nothing. Returns whether it wrote. A battle
     /// action carries its stored verdict's facts and outcome (spec economy-split E3): what Economy pays from. The backfill
     /// passes <paramref name="withVerdicts"/> false: history from before the cutover was paid by the old path, so its facts
-    /// carry nothing to pay from (F5: pre-4h facts have no <c>Facts</c>).
+    /// carry nothing to pay from (F5: pre-4h facts have no <c>Facts</c>), and no milestones (spec challenges: Challenges' cutover
+    /// skips them anyway). Every fact carries <paramref name="runStartedAt"/> (spec challenges J10).
     /// </summary>
     private static async Task<bool> VerifiedRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
         Guid runId, IReadOnlyList<RunActionAccepted> actions, Guid rowId, DateTimeOffset now, CancellationToken ct,
-        bool withVerdicts = true)
+        bool withVerdicts = true, DateTimeOffset? runStartedAt = null)
     {
         if (actions.Count == 0)
         {
@@ -182,12 +183,16 @@ public static class RunFacts
         var verdicts = withVerdicts
             ? await ReadBattleVerdictsAsync(connection, transaction, runId, actions[0].Seq, actions[^1].Seq, ct)
             : [];
+        var milestones = withVerdicts
+            ? await ReadMilestonesAsync(connection, transaction, runId, actions[0].Seq, actions[^1].Seq, ct)
+            : [];
         var envelopes = actions.Select(a =>
         {
             var verdict = verdicts.GetValueOrDefault(a.Seq);
             return new FactEnvelope<ActionVerified>(FactIds.Verified(runId, a.Seq), FactTypes.ActionVerified, SchemaVersion, now,
                 playerId, runId,
-                new ActionVerified(a.Epoch, a.Seq, a.Floor, a.Action, a.PlayedAt, a.ReceivedAt, now, verdict.Facts, verdict.Outcome));
+                new ActionVerified(a.Epoch, a.Seq, a.Floor, a.Action, a.PlayedAt, a.ReceivedAt, now, verdict.Facts, verdict.Outcome,
+                    milestones.GetValueOrDefault(a.Seq), runStartedAt));
         }).ToList();
         return await InsertRowAsync(connection, transaction, rowId, playerId, FactTypes.ActionVerified,
             JsonSerializer.Serialize(envelopes, RpgJson.Options), envelopes.Count, ct);
@@ -251,6 +256,93 @@ public static class RunFacts
     }
 
     /// <summary>
+    /// Spec challenges 2.1: the run milestones the verified steps reported in <paramref name="fromSeq"/>..<paramref name="toSeq"/>,
+    /// by the seq each first held after (the step's stored verdict, <c>StepVerdict.Milestones</c>). Only a live verified step's
+    /// (a rollback voids the steps it cuts), and only a seq inside that step's own range: the verifier reports its own step. Once
+    /// per run (user 2026-12-09): a step replays statelessly from its snapshot, so a milestone still holding in a later step is
+    /// reported again; only its first seq over the run's live verified steps counts. The prefix is verified up to
+    /// <paramref name="toSeq"/>, so every earlier step is already in. An entry that does not read is skipped, never a guess (a
+    /// milestone is a content fact, never a reason to hold the run).
+    /// </summary>
+    private static async Task<Dictionary<int, IReadOnlyList<string>>> ReadMilestonesAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, Guid runId, int fromSeq, int toSeq, CancellationToken ct)
+    {
+        var bySeq = new SortedDictionary<int, List<string>>();
+        await using (var select = new NpgsqlCommand(
+                         """
+                         SELECT min(seq), id FROM (
+                           -- CASE guards every cast: Postgres does not promise the order a WHERE's conditions run in.
+                           SELECT CASE WHEN jsonb_typeof(m -> 'seq') = 'number' AND (m ->> 'seq') ~ '^[0-9]{1,9}$'
+                                       THEN (m ->> 'seq')::int END AS seq,
+                                  CASE WHEN jsonb_typeof(m -> 'milestoneId') = 'string' THEN m ->> 'milestoneId' END AS id,
+                                  s.from_seq, s.to_seq
+                           FROM run_steps s,
+                             jsonb_array_elements(CASE WHEN jsonb_typeof(s.verdict -> 'milestones') = 'array'
+                                                       THEN s.verdict -> 'milestones' ELSE '[]'::jsonb END) m
+                           WHERE s.run_id = $1 AND s.status = 'Verified' AND s.from_seq < $3
+                             AND jsonb_typeof(m) = 'object') e
+                         WHERE seq IS NOT NULL AND id IS NOT NULL AND seq > from_seq AND seq <= to_seq
+                         GROUP BY id
+                         HAVING min(seq) BETWEEN $2 AND $3
+                         """, connection, transaction))
+        {
+            select.Parameters.Add(new NpgsqlParameter { Value = runId });
+            select.Parameters.Add(new NpgsqlParameter { Value = fromSeq });
+            select.Parameters.Add(new NpgsqlParameter { Value = toSeq });
+            await using var reader = await select.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var id = reader.GetString(1);
+                if (id.Length == 0)
+                {
+                    continue;
+                }
+
+                if (!bySeq.TryGetValue(reader.GetInt32(0), out var ids))
+                {
+                    bySeq[reader.GetInt32(0)] = ids = [];
+                }
+
+                if (!ids.Contains(id, StringComparer.Ordinal))
+                {
+                    ids.Add(id);
+                }
+            }
+        }
+
+        // Sorted as String (ordinal), so the fact's bytes never depend on the order the rows came in.
+        return bySeq.ToDictionary(e => e.Key, e => (IReadOnlyList<string>)[.. e.Value.Order(StringComparer.Ordinal)]);
+    }
+
+    /// <summary>
+    /// Spec challenges 3.1: the chapters the run's route picked, from its live <c>next_floor</c> actions (a CHOICE slot's
+    /// <c>Chapter</c>), in seq order, each once.
+    /// </summary>
+    private static async Task<IReadOnlyList<string>> ReadChaptersAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid runId, CancellationToken ct)
+    {
+        var chapters = new List<string>();
+        await using var select = new NpgsqlCommand(
+            """
+            SELECT action ->> 'chapter' FROM run_actions
+            WHERE run_id = $1 AND type = 'next_floor' AND jsonb_typeof(action -> 'chapter') = 'string'
+            ORDER BY seq
+            """, connection, transaction);
+        select.Parameters.Add(new NpgsqlParameter { Value = runId });
+        await using var reader = await select.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var chapter = reader.GetString(0);
+            if (chapter.Length > 0 && !chapters.Contains(chapter, StringComparer.Ordinal))
+            {
+                chapters.Add(chapter);
+            }
+        }
+
+        return chapters;
+    }
+
+    /// <summary>
     /// The shared check (G22): writes <c>RunVerified</c> once the run is verified (G14): Won, or Lost / Abandoned with its
     /// verified seq at its last seq; never for a Rejected one. Call it wherever a run's status or prefix
     /// changes; the id makes a repeated call a no-op. <paramref name="verifiedAt"/>: when the run became verified, if not
@@ -303,9 +395,11 @@ public static class RunFacts
             partyMoves = (long)(await moves.ExecuteScalarAsync(ct))!;
         }
 
+        // Spec challenges 3.1 (additive): the route's chapters, when the server ended it and the run structure.
+        var chapters = await ReadChaptersAsync(connection, transaction, runId, ct);
         var written = await InsertOneAsync(connection, transaction, FactIds.RunVerified(runId), FactTypes.RunVerified, run.PlayerId,
             runId, new RunVerified(Enum.Parse<RunStatus>(run.Status), run.Ruleset, run.CharacterIds, run.LastSeq,
-                run.CurrentFloor, partyMoves, run.StartedAt, verifiedAt ?? now), now, ct);
+                run.CurrentFloor, partyMoves, run.StartedAt, verifiedAt ?? now, chapters, run.EndedAt, run.RunStructureId), now, ct);
         if (written)
         {
             FinalFactWritten(FinalVerified, "none");
@@ -451,7 +545,8 @@ public static class RunFacts
         foreach (var chunk in actions.Where(a => a.Seq <= run.VerifiedSeq).Chunk(BackfillRowActions))
         {
             rows += Count(await VerifiedRowAsync(connection, transaction, run.PlayerId, runId, chunk,
-                FactIds.BackfillVerifiedRow(runId, chunk[0].Seq, chunk[^1].Seq), now, ct, withVerdicts: false));
+                FactIds.BackfillVerifiedRow(runId, chunk[0].Seq, chunk[^1].Seq), now, ct, withVerdicts: false,
+                runStartedAt: run.StartedAt));
         }
 
         // When the run became verified: its last verified step (the backfill runs long after; now would misdate the boards).

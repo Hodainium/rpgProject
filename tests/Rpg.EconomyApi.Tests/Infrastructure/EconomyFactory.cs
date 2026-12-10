@@ -125,6 +125,7 @@ public sealed class EconomyFactory(string database, string redis, string kafka, 
                 ["Runs:BaseUrl"] = "http://runs.test",
                 ["EconomyRuns:Enabled"] = "false",
                 ["EconomyRuns:LocksEnabled"] = "false",
+                ["EconomyGrants:Enabled"] = "false",   // spec challenges J12: the grant consumer runs only in the tests that turn it on
                 ["Monitors:Interval"] = "00:00:01",
             };
             foreach (var (key, value) in settings ?? new Dictionary<string, string?>())

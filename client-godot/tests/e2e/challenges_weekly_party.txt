@@ -1,0 +1,15 @@
+# Spec challenges 6, J9: the week's party is checked on the verified result. The week drew the titan alone (the fixtures'
+# one-class pool); a win with the titan and the knight is another party, so the week's party is not completed while the
+# clear is.
+#! worker
+#! challenges
+#! env Monitors__Interval=00:00:01
+new fixture.character.titan,fixture.character.knight run=fixture.run.two_floors
+wait run
+autorun policy=smart
+wait floor 1 120
+autorun policy=smart
+wait ended 60
+wait verdict all 240
+wait challenge e2e.clears 1 120
+challenges weekly
