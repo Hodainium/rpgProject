@@ -104,6 +104,18 @@ No new key. **`run:summary:{runId}` must not serve a stale `Final`:** every path
 aggregator pass, the terminal rollback, the operator reject, the final fact backfill) invalidates the key after its commit.
 Redis flushed: Postgres (scenario 4).
 
+**A fill never outlives a write (decision D, user 2026-12-12; its own PR, `fix/summary-cache-race`).** Delete-after-commit
+alone leaves a gap: a reader that read Postgres before a commit can fill the key after that commit's delete, and the stale
+copy (`Final = None`, or `Active` just before a death) is served for the whole 30 min TTL. One new key per run,
+`run:summary-gen:{runId}`, a change counter (TTL 2 h, longer than the summary's, so it is not gone between a read and its fill):
+- every delete of a summary bumps its counter in the same Redis transaction (`RunSummaryCache.DeleteAsync`, used by the
+  endpoints' `InvalidateAsync` and the verdict path's `VerdictCache.InvalidateRunAsync`);
+- a reader notes the counter with the cached value (one `MGET`) before it reads Postgres, and fills only if the counter is
+  unchanged (one Lua script: compare and `SET EX`); after a Redis error it does not fill;
+- `GET /runs/current` fills only the current-run pointer, not the summary (it learns the run id only from its own read).
+
+The same rule protects every status change, not only the end. Tests `RunSummaryCacheTests`.
+
 ### 3.3 Local save
 
 Unchanged schema. A finished run's save is kept until final (R5): `ServerLink._acknowledge` no longer calls `forget_save()`

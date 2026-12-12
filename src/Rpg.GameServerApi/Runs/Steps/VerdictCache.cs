@@ -75,7 +75,7 @@ public sealed class VerdictCache(VerdictRedisConnection redis, ILogger<VerdictCa
                 keys.AddRange(Enumerable.Range(0, 40).Select(floor => (RedisKey)RunSummaryCache.FloorKey(runId, floor)));
             }
 
-            await Database().KeyDeleteAsync(keys.ToArray());
+            await RunSummaryCache.DeleteAsync(Database(), keys);   // bumps the summary's counter (spec run-completion 3.2)
             return true;
         }
         catch (Exception ex) when (RedisConnection.IsError(ex))
