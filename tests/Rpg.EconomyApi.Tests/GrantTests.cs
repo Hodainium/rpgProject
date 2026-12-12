@@ -104,8 +104,28 @@ public class GrantTests(StackFixture stack)
             EconomyFactIds.GemsCredited(ChallengeGrantsHandler.LedgerKey(eventId))));
         var credited = await factory.ScalarAsync<string>("SELECT payload::text FROM economy_outbox WHERE type = $1", EconomyFactTypes.GemsCredited);
         var fact = JsonSerializer.Deserialize<FactEnvelope<GemsCredited>>(credited, RpgJson.Options)!.Payload;
-        Assert.Equal((150, 150L, GemsCreditedReasons.ChallengeGrant, "slime_slayer/t2", "2026-W50"),
-            (fact.Amount, fact.BalanceAfter, fact.Reason, fact.ChallengeId, fact.CycleKey));
+        Assert.Equal((150, 150L, GemsCreditedReasons.ChallengeGrant, "slime_slayer", 2, "2026-W50"),
+            (fact.Amount, fact.BalanceAfter, fact.Reason, fact.ChallengeId, fact.Tier, fact.CycleKey));
+    }
+
+    /// <summary>
+    /// Spec analytics-economy AE12, 6.1a: the grant's GemsCredited carries the plain challenge id and the tier as two fields, while
+    /// Economy's own ledger keeps its combined key.
+    /// </summary>
+    [Fact]
+    public async Task Grant_FactCarriesChallengeAndTierApart()
+    {
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        await factory.MigrateAsync();
+        var player = Guid.NewGuid();
+        var handler = factory.Services.GetRequiredService<ChallengeGrantsHandler>();
+        Assert.Equal([FactResults.Processed], await handler.HandleBatchAsync([Completed(player, 90, tier: 3, cycle: "once")], Ct));
+
+        Assert.Equal("slime_slayer/t3", await factory.ScalarAsync<string>(
+            "SELECT challenge_id FROM wallet_ledger WHERE player_id = $1", player));
+        var json = await factory.ScalarAsync<string>("SELECT payload::text FROM economy_outbox WHERE type = $1", EconomyFactTypes.GemsCredited);
+        var payload = JsonDocument.Parse(json).RootElement.GetProperty("payload");
+        Assert.Equal(("slime_slayer", 3), (payload.GetProperty("challengeId").GetString(), payload.GetProperty("tier").GetInt32()));
     }
 
     /// <summary>F3 (acceptance 1): a ChallengeCompleted delivered twice pays once; without its processed row, the ledger key still holds.</summary>

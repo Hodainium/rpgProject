@@ -65,6 +65,15 @@ builder.Services.AddFactConsumer(sp =>
         DownBackoffMax = options.DownBackoffMax,
     };
 });
+// Spec analytics-economy AE2, AE3 (slice 4k): one group per topic on the same host, each with its own parked table; the dead-letter
+// topic, batching, attempts and backoff are the run consumer's.
+builder.Services.AddSingleton<EconomyFactProjector>();
+builder.Services.AddSingleton<ChallengeFactProjector>();
+builder.Services.AddFactConsumer(sp => TableConsumer<EconomyFactProjector>(sp, "analytics-economy", AnalyticsConsumers.EconomyGroup,
+    EconomyFactTopics.EconomyFacts, EconomyFactProjector.ParkedTable, o => o.EconomyConsumerEnabled));
+builder.Services.AddFactConsumer(sp => TableConsumer<ChallengeFactProjector>(sp, "analytics-challenges",
+    AnalyticsConsumers.ChallengesGroup, ChallengeFactTopics.ChallengeFacts, ChallengeFactProjector.ParkedTable,
+    o => o.ChallengesConsumerEnabled));
 builder.Services.AddSingleton<ViewRefresher>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ViewRefresher>());
 builder.Services.AddSingleton<AnalyticsMonitor>();
@@ -113,6 +122,33 @@ app.MapPrometheusScrapingEndpoint().DisableHttpMetrics();
 app.MapAnalyticsEndpoints();
 
 app.Run();
+
+static FactConsumerSettings<T> TableConsumer<T>(IServiceProvider sp, string name, string group, string topic, string parkedTable,
+    Func<AnalyticsOptions, bool> enabled) where T : TableFactProjector
+{
+    var options = sp.GetRequiredService<IOptions<AnalyticsOptions>>().Value;
+    return new FactConsumerSettings<T>
+    {
+        Name = name,
+        ConsumerGroup = group,
+        Topics = [topic],
+        ClientId = "rpg-" + name,
+        DataSource = sp.GetRequiredService<NpgsqlDataSource>(),
+        Migrations = sp.GetRequiredService<AnalyticsMigrations>(),
+        Metrics = sp.GetRequiredService<AnalyticsMetrics>().For(parkedTable),
+        ParkedTable = parkedTable,
+        DeadLetterTopic = FactTopics.AnalyticsDeadLetter,
+        DeadLetterClientId = "rpg-analytics-dlq",
+        Source = AnalyticsMetrics.Source,
+        SpanName = "analytics.project",
+        Enabled = enabled(options),
+        MaxBatch = options.MaxBatch,
+        BatchWait = options.BatchWait,
+        MaxAttempts = options.MaxAttempts,
+        DownBackoffStart = options.DownBackoffStart,
+        DownBackoffMax = options.DownBackoffMax,
+    };
+}
 
 /// <summary>Entry point; public so WebApplicationFactory can host it in tests.</summary>
 public partial class Program;

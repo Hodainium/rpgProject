@@ -38,6 +38,12 @@ public sealed class AnalyticsOptions
     /// <summary>Off: no fact is consumed (tests that drive the projector themselves, or read lag).</summary>
     public bool ConsumerEnabled { get; set; } = true;
 
+    /// <summary>Off: <c>economy.facts</c> is not consumed (spec analytics-economy 3.5; tests that drive the projector themselves).</summary>
+    public bool EconomyConsumerEnabled { get; set; } = true;
+
+    /// <summary>Off: <c>challenge.facts</c> is not consumed (spec analytics-economy 3.5).</summary>
+    public bool ChallengesConsumerEnabled { get; set; } = true;
+
     /// <summary>Off: the views are only refreshed on request (tests).</summary>
     public bool RefreshEnabled { get; set; } = true;
 

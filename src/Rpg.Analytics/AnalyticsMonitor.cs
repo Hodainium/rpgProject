@@ -10,13 +10,24 @@ namespace Rpg.Analytics;
 /// Spec game-analytics 5.1: every <c>Analytics:MonitorInterval</c>, the consumer lag per fact topic (the kafka-jobs K9
 /// technique: end offsets from the admin client, the group's committed offsets from an unsubscribed consumer, never
 /// <c>ListConsumerGroupOffsets</c>), the parked events and the age of the last refresh. Also what readiness reads about Kafka.
+/// Since spec analytics-economy 5 (slice 4k) also <c>economy.facts</c> and <c>challenge.facts</c>, each with its own group, and the
+/// parked rows of all three consumers.
 /// </summary>
 public sealed class AnalyticsMonitor(IOptions<KafkaOptions> kafkaOptions, IOptions<AnalyticsOptions> options,
     NpgsqlDataSource dataSource, AnalyticsMigrations migrations, AnalyticsMetrics metrics, TimeProvider clock,
     ILogger<AnalyticsMonitor> logger) : BackgroundService
 {
-    private static readonly string[] TopicNames = [FactTopics.RunActions, FactTopics.RunFacts, FactTopics.RunVerified];
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>Every watched topic with the group that reads it (both unprefixed); the topic is the gauge's label.</summary>
+    public IReadOnlyList<(string Group, string Topic)> Watched { get; } =
+    [
+        (options.Value.ConsumerGroup, FactTopics.RunActions),
+        (options.Value.ConsumerGroup, FactTopics.RunFacts),
+        (options.Value.ConsumerGroup, FactTopics.RunVerified),
+        (AnalyticsConsumers.EconomyGroup, EconomyFactTopics.EconomyFacts),
+        (AnalyticsConsumers.ChallengesGroup, ChallengeFactTopics.ChallengeFacts),
+    ];
     private long _kafkaSeenTicks;
 
     /// <summary>When the broker last answered (readiness: Kafka is up when this is recent).</summary>
@@ -32,21 +43,38 @@ public sealed class AnalyticsMonitor(IOptions<KafkaOptions> kafkaOptions, IOptio
         using var admin = new AdminClientBuilder(KafkaClients.Admin(kafka))
             .SetLogHandler((_, message) => logger.LogDebug("librdkafka {Facility}: {Message}", message.Facility, message.Message))
             .Build();
-        using var reader = new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig
+        var readers = Watched.Select(w => w.Group).Distinct().ToDictionary(group => group, group =>
+            new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig
+                {
+                    BootstrapServers = kafka.BootstrapServers,
+                    GroupId = kafka.Group(group),
+                    EnableAutoCommit = false,
+                    ClientId = "rpg-analytics-offsets",
+                })
+                .SetLogHandler((_, message) => logger.LogDebug("librdkafka {Facility}: {Message}", message.Facility, message.Message))
+                .SetErrorHandler((_, error) => logger.LogDebug("Kafka offsets reader: {Reason}", error.Reason))
+                .Build());
+        try
+        {
+            await LoopAsync(admin, readers, kafka, stoppingToken);
+        }
+        finally
+        {
+            foreach (var reader in readers.Values)
             {
-                BootstrapServers = kafka.BootstrapServers,
-                GroupId = kafka.Group(options.Value.ConsumerGroup),
-                EnableAutoCommit = false,
-                ClientId = "rpg-analytics-offsets",
-            })
-            .SetLogHandler((_, message) => logger.LogDebug("librdkafka {Facility}: {Message}", message.Facility, message.Message))
-            .SetErrorHandler((_, error) => logger.LogDebug("Kafka offsets reader: {Reason}", error.Reason))
-            .Build();
+                reader.Dispose();
+            }
+        }
+    }
+
+    private async Task LoopAsync(IAdminClient admin, IReadOnlyDictionary<string, IConsumer<Ignore, Ignore>> readers,
+        KafkaOptions kafka, CancellationToken stoppingToken)
+    {
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                await ReadLagAsync(admin, reader, kafka);
+                await ReadLagAsync(admin, readers, kafka);
                 Interlocked.Exchange(ref _kafkaSeenTicks, clock.GetUtcNow().UtcTicks);
             }
             catch (Exception ex) when (ex is KafkaException or TimeoutException)
@@ -75,17 +103,22 @@ public sealed class AnalyticsMonitor(IOptions<KafkaOptions> kafkaOptions, IOptio
         }
     }
 
-    /// <summary>Reads the lag once (also called by tests).</summary>
-    public async Task ReadLagAsync(IAdminClient admin, IConsumer<Ignore, Ignore> reader, KafkaOptions kafka)
+    /// <summary>Reads the lag once, each topic against its group's reader (keyed by unprefixed group; also called by tests).</summary>
+    public async Task ReadLagAsync(IAdminClient admin, IReadOnlyDictionary<string, IConsumer<Ignore, Ignore>> readers,
+        KafkaOptions kafka)
     {
         var metadata = admin.GetMetadata(Timeout);
         var lag = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var name in TopicNames)
+        foreach (var (group, name) in Watched)
         {
+            var reader = readers[group];
             var topic = metadata.Topics.FirstOrDefault(t => t.Topic == kafka.Topic(name) && t.Error.Code == ErrorCode.NoError);
             if (topic is null || topic.Partitions.Count == 0)
             {
-                metrics.SetLag(name, 0);   // missing (not created yet, or deleted): nothing to lag behind, no stale backlog
+                // Missing (not created yet: economy.facts and challenge.facts are their producers' to create, or deleted):
+                // nothing to lag behind, no stale backlog.
+                lag[name] = 0;
+                metrics.SetLag(name, 0);
                 continue;
             }
 
@@ -121,11 +154,15 @@ public sealed class AnalyticsMonitor(IOptions<KafkaOptions> kafkaOptions, IOptio
     private async Task ReadDatabaseAsync(CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
+        var tables = AnalyticsMetrics.ParkedTables;
         await using var command = dataSource.CreateCommand(
-            "SELECT (SELECT count(*) FROM parked_events), (SELECT refreshed_at FROM view_refreshes WHERE id = 1)");
+            $"SELECT (SELECT refreshed_at FROM view_refreshes WHERE id = 1), {string.Join(", ", tables.Select(t => $"(SELECT count(*) FROM {t})"))}");
         await using var row = await command.ExecuteReaderAsync(ct);
         await row.ReadAsync(ct);
-        metrics.SetParked(row.GetInt64(0));
-        metrics.SetRefreshedAt(row.IsDBNull(1) ? null : new DateTimeOffset(row.GetDateTime(1), TimeSpan.Zero));
+        metrics.SetRefreshedAt(row.IsDBNull(0) ? null : new DateTimeOffset(row.GetDateTime(0), TimeSpan.Zero));
+        for (var i = 0; i < tables.Count; i++)
+        {
+            metrics.SetParked(tables[i], row.GetInt64(i + 1));   // AE3: the gauge is their sum
+        }
     }
 }

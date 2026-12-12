@@ -1,6 +1,7 @@
 # Spec: analytics-economy: Analytics reads the economy and challenge facts
 
-Slice 4k (roadmap "Next up" 1; added 2026-12-06, user). Status: **ready to implement** (reviewed and accepted by the user 2026-12-12).
+Slice 4k (roadmap "Next up" 1; added 2026-12-06, user). Status: **built 2026-12-12** on `feat/analytics-economy` (reviewed and accepted by the user 2026-12-12; what the build
+added or decided beyond the text: section 9).
 Builds on `game-analytics` (4b: the service, its store, views, read API), `economy-split` (4h: `economy.facts`) and
 `challenges` (4j: `challenge.facts`). The Godot client does not change.
 
@@ -240,10 +241,15 @@ Consumer wiring (real Redpanda):
 `tools/analytics_rebuild.sh` seeks all three groups; checked by the existing rebuild e2e step.
 
 ### 6.4 End to end (`tools/e2e.sh`, targeted)
-Extend `analytics` with an `analytics.analytics-sql` check that runs after `card_pack` and `challenges` style steps in
-the same scenario: buy and open a pack, dust one card, craft one, finish a run that completes a challenge tier; then the
-areas show those counts and, for the scenario's player, `wallet_balances` equals Economy's `wallets` row (F7 across the
-boundary). Only that scenario and `challenges` run for this slice (targeted e2e).
+A scenario of its own, `analytics_economy` (not `analytics`, whose runs need the fixture content, which the card catalog's
+character check refuses; section 9): on the real content with the demo card catalog, the admin grant pays 100 gems; a
+Descent pack is bought and opened; `server card-rate common 1 2` makes a common cheap to craft (Economy wants the craft cost above the dust value), so two
+owned cards are dusted and a Blood Moon common the pack cannot hold is crafted; then a run on the one-floor Descent completes the
+scenario's one challenge (`analytics_economy.challenges-catalog.json`: any kill of a demo enemy, tier 1, 100 gems), won or
+lost. Its `.analytics-sql` checks the areas' views (one buy and one open, five pulls, two dusts and one craft, the gems and
+dust flows, the completion and its grant), no parked rows, and that `wallet_balances` equals Economy's `wallets` row
+(F7 across the boundary, through `{economy:<select>}`, section 9). Only that scenario and `challenges` run for this slice
+(targeted e2e).
 
 ### 6.5 Suites
 `dotnet build` and `dotnet test` from the root; Godot suite untouched but run once (the slice touches no GDScript).
@@ -260,3 +266,20 @@ None. Closed 2026-12-12 (user):
    `rpg_players_online` gauge, graphed over time in Grafana). Distinct players per day or week, if the dashboard (7) wants
    it, comes from the run facts Analytics already reads (`RunStarted`), not from sessions.
 2. **Gifts:** added as the `gifts` area (AE7, 3.2).
+
+## 9. Implementation notes (2026-12-12)
+What the build added or decided beyond the text above:
+- **E2e (6.4):** `analytics_economy` is a new scenario, not an extension of `analytics` (see 6.4). `tools/e2e.sh` gained two
+  small hooks for it: a scenario's own challenge catalog (`<scenario>.challenges-catalog.json` beside it, else the
+  fixtures' catalog), and `{economy:<select>}` in an `.analytics-sql` line, replaced by that select's one value from the
+  scenario's Economy database, read again on every retry.
+- **Read API test (6.2):** the seven responses are checked against expected records written in `EconomyReadApiTests`, not a
+  golden file: each response carries its refresh time.
+- **Test broker budget:** Testcontainers' Redpanda refuses new partitions past its memory limit, and every test creates its
+  own topics. `AnalyticsFactory.CreateAsync` creates the economy and challenge topics only when asked
+  (`economyTopics: true`, the consumer tests) and no topics at all with `kafkaTopics: false` (every projector-only and read
+  API test, the existing ones of 4b included; no assertion changed). `ViewSnapshot` compares the run views unless asked for
+  the economy ones (the captured run stream has no economy facts).
+- **Monitor:** one offsets reader per consumer group; a topic that does not exist yet reads a lag of 0 (it was left out of
+  the lag map before), so the map always holds the five watched (group, topic) pairs.
+- **Grafana:** the end-to-end delay panel is split by topic; the parked panel's title names the three consumers.

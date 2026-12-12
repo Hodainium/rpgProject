@@ -19,7 +19,7 @@ public sealed class ReadApiTests(StackFixture stack)
     private async Task<(AnalyticsFactory Factory, Scenario.Runs Runs)> SeededAsync()
     {
         var factory = await AnalyticsFactory.CreateAsync(stack,
-            settings: new Dictionary<string, string?> { ["Analytics:ConsumerEnabled"] = "false" });
+            settings: new Dictionary<string, string?> { ["Analytics:ConsumerEnabled"] = "false" }, kafkaTopics: false);
         await factory.MigrateAsync();
         var runs = Scenario.Build(start: DateTimeOffset.UtcNow.AddHours(-2));
         await factory.Projector.ProjectBatchAsync(runs.Stream.Facts.Select((f, i) => f.Message(i)).ToList(), Ct);
@@ -83,7 +83,7 @@ public sealed class ReadApiTests(StackFixture stack)
     public async Task ABadParameter_Is400(string query)
     {
         await using var factory = await AnalyticsFactory.CreateAsync(stack,
-            settings: new Dictionary<string, string?> { ["Analytics:ConsumerEnabled"] = "false" });
+            settings: new Dictionary<string, string?> { ["Analytics:ConsumerEnabled"] = "false" }, kafkaTopics: false);
         using var http = factory.ClientWith(PlayerAuth.AnalyticsReaderRole);
         using var response = await http.GetAsync("/api/v1/analytics/" + query, Ct);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
@@ -93,7 +93,7 @@ public sealed class ReadApiTests(StackFixture stack)
     public async Task Access_FollowsG13()
     {
         await using var factory = await AnalyticsFactory.CreateAsync(stack,
-            settings: new Dictionary<string, string?> { ["Analytics:ConsumerEnabled"] = "false" });
+            settings: new Dictionary<string, string?> { ["Analytics:ConsumerEnabled"] = "false" }, kafkaTopics: false);
         using var anonymous = factory.CreateClient();
         using (var response = await anonymous.GetAsync("/api/v1/analytics/characters", Ct))
         {
@@ -137,7 +137,7 @@ public sealed class ReadApiTests(StackFixture stack)
     public async Task AServiceClientsToken_IsRefusedEverywhere()
     {
         await using var factory = await AnalyticsFactory.CreateAsync(stack,
-            settings: new Dictionary<string, string?> { ["Analytics:ConsumerEnabled"] = "false" });
+            settings: new Dictionary<string, string?> { ["Analytics:ConsumerEnabled"] = "false" }, kafkaTopics: false);
         using var service = factory.CreateClient();
         service.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer",
             TestTokens.Issue("rpg-verifier", [PlayerAuth.RunsInternalRole, PlayerAuth.OpsAdminRole], client: "rpg-verifier").AccessToken);
@@ -153,7 +153,7 @@ public sealed class ReadApiTests(StackFixture stack)
     public async Task TheFlags_ListAFlaggedPlayer_ForOpsAdmin()
     {
         await using var factory = await AnalyticsFactory.CreateAsync(stack,
-            settings: new Dictionary<string, string?> { ["Analytics:ConsumerEnabled"] = "false" });
+            settings: new Dictionary<string, string?> { ["Analytics:ConsumerEnabled"] = "false" }, kafkaTopics: false);
         await factory.MigrateAsync();
         var stream = new FactStream(DateTimeOffset.UtcNow.AddHours(-1));
         var player = Guid.NewGuid();

@@ -30,6 +30,14 @@ public class AnalyticsContractTests
         { "analytics-events.json", Page(new EventDecisionStat("event.altar", 0, 1, 5)) },
         { "analytics-runs.json", Page(new RunDepthStat("run.the_descent", "Lost", 4, 6)) },
         { "analytics-encounters.json", Page(new EncounterStat("encounter.lich", "Victory", 8)) },
+        // Spec analytics-economy 3.2 (slice 4k).
+        { "analytics-packs.json", Page(new PackStat("descent-pack", 12, 1200, 10, 2, 200)) },
+        { "analytics-pulls.json", Page(new PullStat("descent-pack", "Rare", 30, 4, 1)) },
+        { "analytics-cards.json", Page(new CardStat("item.ember_ring", "Rare", 6, 2, 1, 1, 60, 80)) },
+        { "analytics-currency.json", Page(new CurrencyFlowStat("gems", "in", "challenge_grant", 450, 3)) },
+        { "analytics-challenges.json", Page(new ChallengeStat("slime_slayer", 2, 9, 7, 1350, 1200)) },
+        { "analytics-balances.json", Page(new BalanceStat("dust", 40, 5200, 90, 310, 900)) },
+        { "analytics-gifts.json", Page(new GiftStat(5, 250, 3, 150, 2, 100)) },
         { "analytics-flags.json", Page(new ReviewFlagRow(Player, 9, 3, 1, 42)) },
         {
             "analytics-live.json",
@@ -64,7 +72,14 @@ public class AnalyticsContractTests
 
     [Fact]
     public void TheAreas_ArePinned() =>
-        Assert.Equal(["characters", "parties", "moves", "items", "events", "runs", "encounters"], AnalyticsAreas.All);
+        Assert.Equal(["characters", "parties", "moves", "items", "events", "runs", "encounters", "packs", "pulls", "cards", "currency",
+            "challenges", "balances", "gifts"], AnalyticsAreas.All);
+
+    /// <summary>Spec analytics-economy 3.1: a rename moves a deployed group back to the start of its topic.</summary>
+    [Fact]
+    public void TheConsumerGroups_ArePinned() =>
+        Assert.Equal(("rpg-analytics-economy", "rpg-analytics-challenges"),
+            (Rpg.Contracts.Facts.AnalyticsConsumers.EconomyGroup, Rpg.Contracts.Facts.AnalyticsConsumers.ChallengesGroup));
 
     [Fact]
     public void TheBoards_ArePinned()

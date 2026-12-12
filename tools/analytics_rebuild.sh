@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Spec game-analytics 2.5: rebuild the Analytics service's data from the fact topics. Every projection, view and board is
-# derived from the three fact topics (kept forever, G3), so the database can be thrown away and replayed:
+# derived from the fact topics (kept forever, G3): the three run topics and, since spec analytics-economy (4k),
+# economy.facts and challenge.facts, so the database can be thrown away and replayed:
 #   1. stop Rpg.Analytics (the dev_stack.sh process, or the compose container of profile analytics),
 #   2. drop and recreate its database (rpg_analytics; DEV_STACK_DB=<name>: rpg_analytics_<name>),
-#   3. reset its consumer group to the earliest offsets (rpk group seek <prefix>rpg-analytics --to start),
+#   3. reset its consumer groups to the earliest offsets (rpk group seek --to start: <prefix>rpg-analytics,
+#      <prefix>rpg-analytics-economy and <prefix>rpg-analytics-challenges; the database is dropped, so every group replays),
 #   4. delete its leaderboard keys (<prefix>analytics:lb:*), so no board outlives the data it came from,
-#   5. start it again the way it ran. It replays all three topics from offset 0 and migrates the new database; the views
+#   5. start it again the way it ran. It replays every topic from offset 0 and migrates the new database; the views
 #      come out identical (6.3) and the first refresh rebuilds the boards (a read before that rebuilds its board on a miss).
 #
 #   tools/analytics_rebuild.sh [--yes]      (asks before dropping unless --yes; DEV_STACK_DB as in tools/dev_stack.sh)
@@ -33,7 +35,8 @@ else
 	prefix=""
 fi
 database="rpg_analytics${DEV_STACK_DB:+_$DEV_STACK_DB}"
-group="${prefix}rpg-analytics"          # Kafka:TopicPrefix + Analytics:ConsumerGroup
+# Kafka:TopicPrefix + Analytics:ConsumerGroup, and the economy and challenge groups (AnalyticsConsumers, spec analytics-economy)
+groups=("${prefix}rpg-analytics" "${prefix}rpg-analytics-economy" "${prefix}rpg-analytics-challenges")
 keys="${prefix}analytics:lb:*"          # Analytics:RedisKeyPrefix + lb:
 
 docker info > /dev/null 2>&1 || die "docker is not running"
@@ -76,14 +79,17 @@ fi
 	|| die "could not drop and recreate $database"
 say "recreated the database $database"
 
-# 3. From the first offset of every topic. A group that never committed has nothing to seek (it starts at the earliest).
-if "${compose[@]}" exec -T redpanda rpk group describe "$group" < /dev/null > /dev/null 2>&1; then
-	"${compose[@]}" exec -T redpanda rpk group seek "$group" --to start < /dev/null > /dev/null \
-		|| die "rpk group seek $group --to start failed (is an analytics instance still a member?)"
-	say "reset the group $group to the start"
-else
-	say "the group $group has no offsets yet"
-fi
+# 3. From the first offset of every topic, for every group. A group that never committed has nothing to seek (it starts at
+#    the earliest).
+for group in "${groups[@]}"; do
+	if "${compose[@]}" exec -T redpanda rpk group describe "$group" < /dev/null > /dev/null 2>&1; then
+		"${compose[@]}" exec -T redpanda rpk group seek "$group" --to start < /dev/null > /dev/null \
+			|| die "rpk group seek $group --to start failed (is an analytics instance still a member?)"
+		say "reset the group $group to the start"
+	else
+		say "the group $group has no offsets yet"
+	fi
+done
 
 # 4. The boards (and their empty markers).
 deleted=$("${compose[@]}" exec -T redis sh -c "redis-cli --scan --pattern '$keys' | xargs -r redis-cli del | awk '{n += \$1} END {print n + 0}'" < /dev/null | tr -d '\r')

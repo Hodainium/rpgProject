@@ -119,16 +119,21 @@ public static class AnalyticsEndpoints
             return Results.Ok(new AnalyticsPage<ReviewFlagRow>(clock.GetUtcNow(), false, today.AddDays(-7), today, flags));
         }).RequireAuthorization();
 
+        // Spec analytics-economy AE3: the run, economy and challenge parked tables in that order, each by its own handler (an event id
+        // is looked up in each); the counts are summed.
         app.MapPost("/api/v1/analytics/admin/redrive", async (HttpContext context, RedriveRequest? request,
-            FactRedrive<FactProjector> redrive, AnalyticsMetrics metrics, CancellationToken ct) =>
+            FactRedrive<FactProjector> runs, FactRedrive<EconomyFactProjector> economy, FactRedrive<ChallengeFactProjector> challenges,
+            AnalyticsMetrics metrics, CancellationToken ct) =>
         {
             if (!context.User.IsOpsAdmin())
             {
                 return Forbidden(metrics, PlayerAuth.OpsAdminRole);
             }
 
-            var result = await redrive.RunAsync(request?.EventId, ct);
-            return Results.Ok(new RedriveResponse(result.Redriven, result.StillParked));
+            var eventId = request?.EventId;
+            FactRedriveResult[] results =
+                [await runs.RunAsync(eventId, ct), await economy.RunAsync(eventId, ct), await challenges.RunAsync(eventId, ct)];
+            return Results.Ok(new RedriveResponse(results.Sum(r => r.Redriven), results.Sum(r => r.StillParked)));
         }).RequireAuthorization();
 
         app.MapGet("/api/v1/analytics/{area}", async (HttpContext context, string area, bool? verified, string? from,
@@ -156,7 +161,8 @@ public static class AnalyticsEndpoints
                 return BadRequest($"from and to are UTC dates (yyyy-MM-dd), from not after to, at most {MaxDays} days.");
             }
 
-            var verifiedOnly = verified ?? true;
+            // Spec analytics-economy AE5: the economy and challenge areas have no split; verified=false gives the same rows.
+            var verifiedOnly = EconomyAreas.Contains(area) || (verified ?? true);
             await migrations.EnsureMigratedAsync(ct);
             await using var connection = await data.OpenConnectionAsync(ct);
             var asOf = await AsOfAsync(connection, ct);
@@ -198,6 +204,54 @@ public static class AnalyticsEndpoints
                     SELECT run_structure_id, status, floor_reached, sum(runs)::bigint
                     FROM agg_runs WHERE {0} GROUP BY run_structure_id, status, floor_reached ORDER BY 4 DESC, 1, 2, 3 LIMIT $4
                     """, r => new RunDepthStat(r.GetString(0), r.GetString(1), r.GetInt32(2), r.GetInt64(3)), ct)),
+                AnalyticsAreas.Packs => Page(asOf, verifiedOnly, window, await query.ReadAsync(
+                    """
+                    SELECT pack_id, sum(bought)::bigint, sum(gems_spent)::bigint, sum(opened)::bigint, sum(refunded)::bigint,
+                           sum(gems_refunded)::bigint
+                    FROM agg_packs WHERE {window} GROUP BY pack_id ORDER BY 2 DESC, 4 DESC, 1 LIMIT $4
+                    """, r => new PackStat(r.GetString(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4), r.GetInt64(5)), ct)),
+                AnalyticsAreas.Pulls => Page(asOf, verifiedOnly, window, await query.ReadAsync(
+                    """
+                    SELECT pack_id, rarity, sum(pulled)::bigint, sum(auto_dusted)::bigint, sum(pity)::bigint
+                    FROM agg_pulls WHERE {window} GROUP BY pack_id, rarity ORDER BY 3 DESC, 1, 2 LIMIT $4
+                    """, r => new PullStat(r.GetString(0), r.GetString(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4)), ct)),
+                AnalyticsAreas.Cards => Page(asOf, verifiedOnly, window, await query.ReadAsync(
+                    """
+                    SELECT card_id, rarity, sum(pulled)::bigint, sum(auto_dusted)::bigint, sum(dusted)::bigint, sum(crafted)::bigint,
+                           sum(dust_gained)::bigint, sum(dust_spent)::bigint
+                    FROM agg_cards WHERE {window} GROUP BY card_id, rarity ORDER BY 3 DESC, 6 DESC, 1, 2 LIMIT $4
+                    """, r => new CardStat(r.GetString(0), r.GetString(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4), r.GetInt64(5),
+                        r.GetInt64(6), r.GetInt64(7)), ct)),
+                AnalyticsAreas.Currency => Page(asOf, verifiedOnly, window, await query.ReadAsync(
+                    """
+                    SELECT currency, direction, reason, sum(amount)::bigint, sum(changes)::bigint
+                    FROM agg_currency WHERE {window} GROUP BY currency, direction, reason ORDER BY 4 DESC, 1, 2, 3 LIMIT $4
+                    """, r => new CurrencyFlowStat(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetInt64(4)), ct)),
+                // Players: distinct over the whole window, from the base table at read time (not a sum of days).
+                AnalyticsAreas.Challenges => Page(asOf, verifiedOnly, window, await query.ReadAsync(
+                    """
+                    SELECT a.challenge_id, a.tier, sum(a.completions)::bigint,
+                           (SELECT count(DISTINCT c.player_id) FROM challenge_completions c
+                            WHERE c.challenge_id = a.challenge_id AND c.tier = a.tier
+                              AND (c.completed_at AT TIME ZONE 'UTC')::date BETWEEN $1 AND $2),
+                           sum(a.amount)::bigint, sum(a.granted)::bigint
+                    FROM agg_challenges a WHERE {window} GROUP BY a.challenge_id, a.tier ORDER BY 3 DESC, 1, 2 LIMIT $4
+                    """, r => new ChallengeStat(r.GetString(0), r.GetInt32(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4),
+                        r.GetInt64(5)), ct)),
+                // AE8: a snapshot; the window is echoed, not applied.
+                AnalyticsAreas.Balances => Page(asOf, verifiedOnly, window, await query.ReadAsync(
+                    "SELECT currency, accounts, held, p50, p90, max FROM agg_balances ORDER BY accounts DESC, currency LIMIT $4",
+                    r => new BalanceStat(r.GetString(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4), r.GetInt64(5)), ct)),
+                // One row: the window's sends and claims, and the gifts never claimed as of now (gifts don't expire).
+                AnalyticsAreas.Gifts => Page(asOf, verifiedOnly, window, await query.ReadAsync(
+                    """
+                    SELECT COALESCE(sum(sent), 0)::bigint, COALESCE(sum(gems_sent), 0)::bigint, COALESCE(sum(claimed), 0)::bigint,
+                           COALESCE(sum(gems_claimed), 0)::bigint, u.gifts, u.gems
+                    FROM (SELECT count(*) AS gifts, COALESCE(sum(g.gems), 0)::bigint AS gems FROM gifts_sent g
+                          WHERE NOT EXISTS (SELECT 1 FROM gem_credits c WHERE c.reason = 'gift_claim' AND c.gift_id = g.gift_id)) u
+                    LEFT JOIN agg_gifts a ON {window}
+                    GROUP BY u.gifts, u.gems LIMIT $4
+                    """, r => new GiftStat(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4), r.GetInt64(5)), ct)),
                 _ => Page(asOf, verifiedOnly, window, await query.ReadAsync(
                     """
                     SELECT encounter_id, outcome, sum(battles)::bigint
@@ -207,13 +261,24 @@ public static class AnalyticsEndpoints
         }).RequireAuthorization();
     }
 
-    /// <summary>The views' window and split: <c>$1</c> from, <c>$2</c> to, <c>$3</c> verified only, <c>$4</c> the limit.</summary>
+    /// <summary>The areas of spec analytics-economy (AE5: no verified split).</summary>
+    private static readonly HashSet<string> EconomyAreas =
+    [
+        AnalyticsAreas.Packs, AnalyticsAreas.Pulls, AnalyticsAreas.Cards, AnalyticsAreas.Currency, AnalyticsAreas.Challenges,
+        AnalyticsAreas.Balances, AnalyticsAreas.Gifts,
+    ];
+
+    /// <summary>
+    /// The views' window and split: <c>$1</c> from, <c>$2</c> to, <c>$3</c> verified only, <c>$4</c> the limit. <c>{0}</c> is the
+    /// window and the split (the run areas), <c>{window}</c> the window alone (the economy areas, AE5).
+    /// </summary>
     private sealed record AreaQuery(NpgsqlConnection Connection, DateOnly From, DateOnly To, bool VerifiedOnly, int Limit)
     {
         public async Task<List<T>> ReadAsync<T>(string sql, Func<NpgsqlDataReader, T> row, CancellationToken ct)
         {
             await using var command = new NpgsqlCommand(
-                sql.Replace("{0}", "day BETWEEN $1 AND $2 AND (NOT $3 OR verified)", StringComparison.Ordinal), Connection);
+                sql.Replace("{0}", "day BETWEEN $1 AND $2 AND (NOT $3 OR verified)", StringComparison.Ordinal)
+                    .Replace("{window}", "day BETWEEN $1 AND $2", StringComparison.Ordinal), Connection);
             command.Parameters.Add(new NpgsqlParameter { Value = From });
             command.Parameters.Add(new NpgsqlParameter { Value = To });
             command.Parameters.Add(new NpgsqlParameter { Value = VerifiedOnly });

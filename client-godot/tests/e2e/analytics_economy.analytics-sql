@@ -1,0 +1,12 @@
+select count(*) = 1 from pack_buys where pack_id = 'descent-pack' and count = 1 and price_each = 100
+select sum(bought) = 1 and sum(opened) = 1 and sum(gems_spent) = 100 from agg_packs where pack_id = 'descent-pack'
+select sum(pulled) = 5 from agg_pulls where pack_id = 'descent-pack'
+select sum(dusted) = 2 and sum(crafted) = 1 and sum(pulled) = 5 from agg_cards
+select sum(crafted) = 1 and sum(dust_spent) = 2 from agg_cards where card_id = 'demo.item.blood_bandage'
+select sum(amount) = 100 from agg_currency where currency = 'gems' and direction = 'out' and reason = 'pack_buy'
+select sum(amount) = 2 from agg_currency where currency = 'dust' and direction = 'out' and reason = 'craft'
+select sum(amount) > 0 from agg_currency where currency = 'dust' and direction = 'in' and reason = 'dust'
+select sum(completions) = 1 and sum(amount) = 100 and sum(granted) = 100 from agg_challenges where challenge_id = 'e2e.demo_kills' and tier = 1
+select count(*) = 1 from wallet_balances
+select gems = {economy:select gems from wallets} and dust = {economy:select dust from wallets} from wallet_balances
+select (select count(*) from economy_parked_events) + (select count(*) from challenge_parked_events) = 0

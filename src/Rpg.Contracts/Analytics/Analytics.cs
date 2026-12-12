@@ -14,7 +14,21 @@ public static class AnalyticsAreas
     public const string Runs = "runs";
     public const string Encounters = "encounters";
 
-    public static readonly IReadOnlyList<string> All = [Characters, Parties, Moves, Items, Events, Runs, Encounters];
+    // Spec analytics-economy AE7 (slice 4k): the economy and challenge areas. Every fact behind them is final (AE5): these areas
+    // have no verified split, answer VerifiedOnly true and give the same rows for verified=false.
+    public const string Packs = "packs";
+    public const string Pulls = "pulls";
+    public const string Cards = "cards";
+    public const string Currency = "currency";
+    public const string Challenges = "challenges";
+
+    /// <summary>A snapshot as of the last refresh: the window does not apply (AE8).</summary>
+    public const string Balances = "balances";
+
+    public const string Gifts = "gifts";
+
+    public static readonly IReadOnlyList<string> All =
+        [Characters, Parties, Moves, Items, Events, Runs, Encounters, Packs, Pulls, Cards, Currency, Challenges, Balances, Gifts];
 }
 
 /// <summary>One page of an area.</summary>
@@ -56,6 +70,45 @@ public sealed record RunDepthStat(string RunStructureId, string Status, int Floo
 
 /// <param name="Outcome">The battle log's claimed outcome; on verified rows, the outcome the replay proved (G14).</param>
 public sealed record EncounterStat(string EncounterId, string Outcome, long Battles);
+
+/// <summary>Packs of one type in the window (spec analytics-economy AE7).</summary>
+/// <param name="Bought">Packs bought (a buy of several counts each).</param>
+/// <param name="GemsSpent">Their price: count × price each.</param>
+/// <param name="Refunded">Unopened packs taken back with a refund (their gems also appear as a <c>refund</c> currency flow).</param>
+public sealed record PackStat(string PackId, long Bought, long GemsSpent, long Opened, long Refunded, long GemsRefunded);
+
+/// <summary>What came out of one pack type, by rarity: game-design 10 "what comes out".</summary>
+/// <param name="AutoDusted">Of the pulls, duplicates turned into dust.</param>
+/// <param name="Pity">Of the pulls, forced by a pity timer.</param>
+public sealed record PullStat(string PackId, string Rarity, long Pulled, long AutoDusted, long Pity);
+
+/// <summary>One card's life: pulled (packs), auto-dusted, dusted by hand, crafted, and the dust each way.</summary>
+/// <param name="DustGained">Dust its duplicates and its dusting by hand made.</param>
+/// <param name="DustSpent">Dust its crafts cost.</param>
+public sealed record CardStat(string CardId, string Rarity, long Pulled, long AutoDusted, long Dusted, long Crafted,
+    long DustGained, long DustSpent);
+
+/// <summary>A currency flow (spec analytics-economy 3.3).</summary>
+/// <param name="Currency"><c>gems</c> or <c>dust</c>.</param>
+/// <param name="Direction"><c>in</c> or <c>out</c>.</param>
+/// <param name="Reason">Gems in: a <c>GemsCredited</c> reason; gems out: <c>pack_buy</c>; dust in: <c>auto_dust</c> or <c>dust</c>;
+/// dust out: <c>craft</c>.</param>
+/// <param name="Changes">The wallet changes that made the flow.</param>
+public sealed record CurrencyFlowStat(string Currency, string Direction, string Reason, long Amount, long Changes);
+
+/// <summary>One challenge tier in the window: completions (challenge.facts), the amount they were worth, and the gems
+/// Economy actually credited for it (GemsCredited challenge_grant; less only while a grant is parked).</summary>
+/// <param name="Players">Distinct players over the whole window (not summed per day).</param>
+public sealed record ChallengeStat(string ChallengeId, int Tier, long Completions, long Players, long Amount, long Granted);
+
+/// <summary>AE8: a snapshot at AsOf; the window does not apply.</summary>
+/// <param name="Accounts">Accounts whose balance in the currency is known.</param>
+/// <param name="Held">Their balances, summed.</param>
+public sealed record BalanceStat(string Currency, long Accounts, long Held, long P50, long P90, long Max);
+
+/// <summary>Operator gifts (spec player-inbox): sent and claimed in the window (by the day of each), and, as of AsOf, the
+/// gifts never claimed and their gems (gifts don't expire, so unclaimed = sent - claimed over all time). One row.</summary>
+public sealed record GiftStat(long Sent, long GemsSent, long Claimed, long GemsClaimed, long UnclaimedNow, long GemsUnclaimedNow);
 
 /// <summary>G16: hints for a person to review, never evidence. Over the runs the player started in the last 7 days.</summary>
 /// <param name="FastGapActions">Live actions played less than <c>Analytics:FastGapMs</c> after the previous one (client clock).</param>
@@ -127,6 +180,7 @@ public static class BackfillStates
 /// <summary>Body of <c>POST /api/v1/analytics/admin/redrive</c>: one parked event, or every one (null).</summary>
 public sealed record RedriveRequest(Guid? EventId = null);
 
-/// <param name="Processed">Parked events projected (or found already processed) and removed from <c>parked_events</c>.</param>
-/// <param name="StillParked">Parked events left after the call (all of them, not only those it tried).</param>
+/// <param name="Processed">Parked events projected (or found already processed) and removed from their parked table
+/// (<c>parked_events</c>, <c>economy_parked_events</c>, <c>challenge_parked_events</c>; spec analytics-economy AE3).</param>
+/// <param name="StillParked">Parked events left after the call in the three tables (all of them, not only those it tried).</param>
 public sealed record RedriveResponse(int Processed, int StillParked);

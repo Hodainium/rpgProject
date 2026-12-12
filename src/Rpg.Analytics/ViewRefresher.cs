@@ -20,11 +20,20 @@ public sealed class ViewRefresher(IConfiguration configuration, IOptions<Analyti
     /// <summary>The dedicated connection's application name, so an operator (and the G20 test) can find it.</summary>
     public const string ApplicationName = "rpg-analytics-refresher";
 
-    /// <summary>Every materialized view, in refresh order (the <c>view</c> label of <c>rpg_analytics_refresh_seconds</c>).</summary>
-    public static readonly IReadOnlyList<string> Views =
+    /// <summary>The views of the run facts (spec game-analytics 3.5).</summary>
+    public static readonly IReadOnlyList<string> RunViews =
     [
         "agg_characters", "agg_parties", "agg_moves", "agg_items", "agg_events", "agg_runs", "agg_encounters", "agg_live_hourly",
     ];
+
+    /// <summary>The views of the economy and challenge facts (spec analytics-economy 3.3).</summary>
+    public static readonly IReadOnlyList<string> EconomyViews =
+    [
+        "agg_packs", "agg_pulls", "agg_cards", "agg_currency", "agg_challenges", "agg_balances", "agg_gifts",
+    ];
+
+    /// <summary>Every materialized view, in refresh order (the <c>view</c> label of <c>rpg_analytics_refresh_seconds</c>).</summary>
+    public static readonly IReadOnlyList<string> Views = [.. RunViews, .. EconomyViews];
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private NpgsqlConnection? _connection;

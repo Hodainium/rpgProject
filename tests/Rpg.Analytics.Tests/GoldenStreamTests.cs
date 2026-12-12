@@ -64,7 +64,7 @@ public sealed class GoldenStreamTests(StackFixture stack)
     private async Task<AnalyticsFactory> ProjectedAsync(IReadOnlyList<FactMessage> messages)
     {
         var factory = await AnalyticsFactory.CreateAsync(stack,
-            settings: new Dictionary<string, string?> { ["Analytics:ConsumerEnabled"] = "false" });
+            settings: new Dictionary<string, string?> { ["Analytics:ConsumerEnabled"] = "false" }, kafkaTopics: false);
         await factory.MigrateAsync();
         await factory.Projector.ProjectBatchAsync(messages, Ct);
         Assert.True(await factory.RefreshAsync());

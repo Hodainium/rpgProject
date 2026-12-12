@@ -153,11 +153,12 @@ public sealed class ChallengeGrantsHandler(NpgsqlDataSource dataSource, EconomyM
         }
 
         // 4h E15: every gem credit has its fact, in the grant's transaction, named by its ledger key. The Inbox ignores this reason
-        // (its prompt comes from ChallengeCompleted, player-inbox F19).
+        // (its prompt comes from ChallengeCompleted, player-inbox F19). Spec analytics-economy AE12: the fact carries the challenge
+        // and the tier as two fields (Analytics matches the payment to its completion); the ledger keeps its combined key.
         await EconomyFactWriter.WriteAsync(connection, transaction, EconomyFactWriter.OutboxTable, EconomyFactIds.GemsCredited(key),
             EconomyFactTypes.GemsCredited, playerId, envelope.RunId,
-            new GemsCredited(grant.Amount, balance, GemsCreditedReasons.ChallengeGrant, reward, null, null, grant.CycleKey, null,
-                accountVersion), now, ct);
+            new GemsCredited(grant.Amount, balance, GemsCreditedReasons.ChallengeGrant, grant.ChallengeId, null, null, grant.CycleKey,
+                null, accountVersion, Tier: grant.Tier), now, ct);
         return new GrantResult(FactResults.Processed, "paid", playerId, grant.Amount, message.OccurredAt ?? envelope.OccurredAt);
     }
 
