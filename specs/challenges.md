@@ -629,8 +629,11 @@ Built in the order of 7. The user approved each departure below on 2026-12-09, b
     so two packs' `grunt`s would clash. The problem names both full ids and the fix (rename one of them, or `exclude_ids`); it is an error in
     `validate_content` and `test_content_valid`, and the export and `catalog put` refuse the catalog.
 
-**Left for later:** right after Part B, `tools/e2e.sh`'s Ctrl-C cleanup drops the scenarios' Inbox and Analytics
-databases too (it drops only Runs', Economy's and Challenges' today; found in review, user 2026-12-09). `challenge_processed_events` retention, with the other processed tables in 7b. Ruleset routing comes in slice 9.
+**Done after Part B (2026-12-11):** `tools/e2e.sh`'s Ctrl-C cleanup drops the scenarios' Inbox and Analytics
+databases too, beside Runs', Economy's and Challenges' (found in review, user 2026-12-09), and stops every scenario's
+services from their pid files (testing it showed they outlived the interrupt on Windows and kept their ports), and deletes
+the run's Kafka topics and consumer groups (groups retried for up to 20 s: a killed member holds its group until its session ends).
+**Left for later:** `challenge_processed_events` retention, with the other processed tables in 7b. Ruleset routing comes in slice 9.
 Part B (`feat/challenges-ui`) adds the Challenges screen, the challenge rows and the client's 503 state. It also adds the prompt's name lookup over the
 expanded catalog (11.6): until then, a 4j prompt shows its id.
 
