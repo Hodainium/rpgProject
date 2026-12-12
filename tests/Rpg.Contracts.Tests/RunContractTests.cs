@@ -27,6 +27,11 @@ public class RunContractTests
             "run-summary.json", new RunSummaryResponse(RunId, RunStatus.Abandoned, 3, 0, Ruleset, Started,
                 new DateTimeOffset(2026, 10, 27, 12, 45, 30, TimeSpan.Zero))
         },
+        {
+            // Spec run-completion 3.1: Final, written only when set (run-summary.json above is the same record without it).
+            "run-summary-final.json", new RunSummaryResponse(RunId, RunStatus.Lost, 4, 31, Ruleset, Started,
+                new DateTimeOffset(2026, 10, 27, 12, 45, 30, TimeSpan.Zero), 1, 31, RunFinal.Verified)
+        },
     };
 
     [Theory]

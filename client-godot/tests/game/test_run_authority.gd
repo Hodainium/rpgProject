@@ -337,7 +337,7 @@ func test_resume_from_server_log() -> void:
 	eq(resumed.state.run_hash(), str(accepted[-1]["stateHash"]), "the hash at lastSeq")
 	eq(other.last_acked_seq(), accepted.size(), "continuing after lastSeq")
 	eq(resumed.run_log.size(), accepted.size(), "the next action gets the next seq")
-	check(resumed.journal and resumed.verify_wins, "linked")
+	check(resumed.journal and resumed.verify_ends, "linked")
 
 
 func test_resume_from_save() -> void:

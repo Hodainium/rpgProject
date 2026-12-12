@@ -42,9 +42,9 @@ const CONTENT_ROOTS: Array[String] = ["res://content/", "res://tests/fixtures/"]
 ## Spec playtest-fixes B9: what the connecting pop-up says while a server run starts or resumes.
 @export var wait_start_text: String = "Starting the run…"
 @export var wait_resume_text: String = "Resuming your run…"
-## Spec card-collection 3.6: shown when the player tries to leave a won run the server has not accepted yet.
-## Spec ui-feedback row 23: a one-button dialog.
-@export var leaving_blocked_text: String = "Your win is being verified. You can leave once it is."
+## Spec card-collection 3.6, run-completion R2: shown when the player tries to leave a run that ended (won or lost) before the
+## server says it is final. Spec ui-feedback row 23: a one-button dialog.
+@export var leaving_blocked_text: String = "Waiting for the server…"
 ## Spec playtest-fixes B11: the message line once the server answers again after a server problem was shown.
 ## Spec main-menu M4: the mode line of the main menu and Settings.
 @export var local_mode_text: String = "Local mode (offline)"
@@ -211,19 +211,56 @@ func disconnect_server() -> void:
 
 ## The connecting pop-up's wait while Go online signs in (it offers Go offline under it).
 const GO_ONLINE_WAIT: StringName = &"server.go_online"
+## Spec run-completion R10 (Q3): the menu's waits that offer Go offline (besides an account action that reconnects): Go online,
+## the run start, Continue's resume and the screens' first loads.
+const MENU_GO_OFFLINE_WAITS: Array[StringName] = [GO_ONLINE_WAIT, ServerLink.START_WAIT_KEY, &"resume", &"cards.collection",
+	&"cards.packs", &"cards.shop", &"inbox.screen", &"challenges.screen"]
+## Spec run-completion R9: the run's waits that offer Go offline, by key prefix: the floor seed at the stairs (and the previous
+## floor's verification, the same wait) and the run's end. Never the rebuild, never in a battle.
+const RUN_GO_OFFLINE_WAITS: Array[String] = ["floor/", "end/"]
+## Spec run-completion R9: the dialog on the main menu after Go offline from a run's wait.
+@export var saved_offline_text: String = "Your run is saved. Continue it when you are back online."
+
+
+## Spec run-completion R9, R10: whether the connecting pop-up offers Go offline now: the newest wait is one that offers it (on the
+## menu, or R9's in a run) and has lasted ServerLink.go_offline_after_seconds (an account action: since it began reconnecting).
+func go_offline_offered() -> bool:
+	if server == null or server.retired:
+		return false
+	var key := server.newest_wait_key()
+	var waited := server.newest_wait_seconds()
+	if mode == "menu":
+		if key == CardAccount.WAIT_KEY:
+			waited = server.account_reconnecting_seconds()   # -1 while it has not lost the server
+		elif not MENU_GO_OFFLINE_WAITS.has(key):
+			return false
+	elif mode == "run":
+		if not RUN_GO_OFFLINE_WAITS.any(func(prefix: String) -> bool: return String(key).begins_with(prefix)):
+			return false
+	else:
+		return false
+	return waited >= 0.0 and waited >= ServerLink.go_offline_after_seconds
 
 
 ## Card-ui playtest (user, 2026-11-18): the connecting pop-up's Go offline. Stops waiting for an account action (the link's
 ## retire(): nothing is re-sent; the next login shows what the server has), plays in local mode for this session (the Settings
-## keep the url: the main menu's Go online or the next start links again) and returns to the main menu. Only on the main menu
-## (review fix): a run in progress keeps its link. False when refused.
+## keep the url: the main menu's Go online or the next start links again) and returns to the main menu. On the main menu, and
+## (spec run-completion R9) in a run while it waits at the stairs or at its end: the run is saved first, then the main menu says
+## so. False when refused.
 func go_offline() -> bool:
-	if mode != "menu":
+	var from_run := mode == "run" and server != null and RUN_GO_OFFLINE_WAITS.any(
+		func(prefix: String) -> bool: return String(server.newest_wait_key()).begins_with(prefix))
+	if mode != "menu" and not from_run:
 		return false
+	if from_run:
+		server.save()   # the queue, seeds, snapshot and a win's end request, before the run leaves memory (F11)
 	use_server(null)
 	if ui != null:
 		ui.close_opened(&"UI.Layer.Modal")
 		ui.close_opened(&"UI.Layer.Menu")
+	if from_run:
+		set_mode("menu")
+		show_problem(saved_offline_text)
 	return true
 
 
@@ -600,6 +637,9 @@ func can_continue() -> Dictionary:
 			if not unsynced.is_empty():
 				return {"enabled": true, "reason": "", "tag": "Offline", "older": false,
 					"subtitle": "%s · not synced" % _server_save_text(unsynced)}
+			var finished := _offline_server_save(true)
+			if not finished.is_empty():
+				return _completion_continue(finished, true)   # spec run-completion R7: finished offline, completed online
 		if read["state"] != "ok":
 			return _no_continue("none" if read["state"] == "none" else "unreadable")
 		var saved: Dictionary = read["data"]
@@ -611,6 +651,11 @@ func can_continue() -> Dictionary:
 	var current := await link.get_current_run()
 	if link != server:
 		return _no_continue("unreachable")
+	var finished := await _pending_completion(link, current)
+	if link != server:
+		return _no_continue("unreachable")
+	if not finished.is_empty():
+		return _completion_continue(finished["saved"], finished["offline"])
 	if not current["ok"]:
 		# No answer: the server-mode save can still be played offline (it syncs once the server answers).
 		var offline := _offline_continue(link)
@@ -619,13 +664,8 @@ func can_continue() -> Dictionary:
 		return _no_continue("none")
 	var data: Dictionary = current["data"]
 	var status := str(data.get("status", ""))
-	if status == "Verifying":
-		# Spec card-collection 3.6: a won run waiting for its verdict is continued into the same "Verifying the run…" wait, from
-		# the save that holds its end request (the player may have closed the game meanwhile); without it there is nothing to show.
-		var waiting := link.load_save()
-		if not waiting.is_empty() and str(waiting.get("runId", "")) == str(data.get("runId", "")) and not waiting.get("end", {}).is_empty() \
-				and ServerLink.save_seq(waiting) >= int(data.get("lastSeq", 0)):  # the same test resume_into applies to a save
-			return {"enabled": true, "reason": "", "tag": "Synced", "subtitle": "won run · waiting for the server to accept it", "older": false}
+	# A won run waiting for its verdict is continued from the save that holds its end (spec run-completion R7, above); without
+	# that save there is nothing to show.
 	if status != "Active":
 		return _no_continue("verifying" if status == "Verifying" else "none")
 	var text := "floor %d · started %s" % [int(data.get("currentFloor", 0)) + 1, ago(str(data.get("startedAt", "")))]
@@ -642,8 +682,9 @@ func offline_player_name() -> String:
 	return test_account if test_account != "" and OS.is_debug_build() else last_server_player
 
 
-## The Settings player's server-mode save while in local mode, when its run is still active, or {}.
-func _offline_server_save() -> Dictionary:
+## The Settings player's server-mode save while in local mode, when its run is still active (or, with `finished`, when it ended
+## and is not final yet: spec run-completion), or {}.
+func _offline_server_save(finished: bool = false) -> Dictionary:
 	var path := server_save_path
 	if path == "":
 		var url := str(load_setting(ServerLink.SETTINGS_SECTION, "url", ""))
@@ -654,9 +695,104 @@ func _offline_server_save() -> Dictionary:
 			return {}   # spec player-auth: no name is the player's own account; its save is found once linked (username)
 		path = "user://saves".path_join(player).path_join("run.json")
 	var saved := ServerLink.read_save(path)
-	if saved.is_empty() or str(saved.get("snapshot", {}).get("run", {}).get("status", "")) != RunState.ACTIVE:
+	if saved.is_empty():
+		return {}
+	if finished != ServerLink.save_finished(saved) or (not finished and str(saved.get("snapshot", {}).get("run", {}).get("status", "")) != RunState.ACTIVE):
 		return {}
 	return saved
+
+
+# --- Spec run-completion: a run that ended but is not final on the server yet ------------------------------------
+
+## The Continue subtitle's ending for such a run (R7).
+@export var not_completed_text: String = "not completed"
+## R6: New run's warning, and its buttons.
+@export var pending_completion_text: String = "Your last run is not completed."
+@export var pending_continue_text: String = "Continue"
+@export var pending_cancel_text: String = "Cancel"
+
+
+## The link's save when it holds a run that ended (won or lost) whose end screen the player has not seen: {"saved", "offline"} or
+## {}. `current`: GET /runs/current's answer (the call that also signs in, so the save's folder is known). No answer: still
+## pending (offline). Already final on the server (the player was away meanwhile): still offered, and Continue shows the end
+## screen after one poll (spec 2.2; review fix). The server's copy gone (404), abandoned, or ahead of the save: dropped.
+func _pending_completion(link: ServerLink, current: Dictionary) -> Dictionary:
+	var saved := link.load_save()
+	if saved.is_empty() or not ServerLink.save_finished(saved):
+		return {}
+	if not current["ok"] and ServerLink.retryable(current["error"]):
+		return {"saved": saved, "offline": true}
+	var answer: Dictionary = await link.get_run(str(saved.get("runId", "")))
+	if not answer["ok"]:
+		if ServerLink.answered(answer["error"]) and int(answer["error"].get("status", 0)) == 404:
+			link.forget_save()
+			return {}
+		return {"saved": saved, "offline": true}
+	var data: Dictionary = answer["data"] if answer["data"] is Dictionary else {}
+	var status := str(data.get("status", ""))
+	if status == "Abandoned" or ServerLink.save_seq(saved) < int(data.get("lastSeq", 0)):
+		link.forget_save()   # abandoned, or behind the server's log (it holds everything the save does, and more)
+		return {}
+	return {"saved": saved, "offline": false}
+
+
+func _completion_continue(saved: Dictionary, offline: bool) -> Dictionary:
+	return {"enabled": true, "reason": "", "tag": "Offline" if offline else "Synced", "older": false, "completion": true,
+		"subtitle": "%s · %s" % [_completion_text(saved), not_completed_text]}
+
+
+## "The Descent · floor 4" (the floor the run ended on).
+func _completion_text(saved: Dictionary) -> String:
+	var in_save: Dictionary = saved.get("snapshot", {}).get("run", {})
+	var structure = content.runs.get(StringName(in_save.get("structure", ""))) if content != null else null
+	return "%s · floor %d" % [structure.display_name if structure != null and structure.display_name != ""
+		else str(in_save.get("structure", "?")), int(in_save.get("floor", 0)) + 1]
+
+
+## Spec run-completion R6: whether the player's save holds a run that ended and is not final, which New run must not abandon.
+func pending_completion() -> bool:
+	if server == null:
+		return not _offline_server_save(true).is_empty()
+	var link := server
+	if link.player != "" and not ServerLink.save_finished(link.load_save()):
+		return false   # signed in (the save's folder is known) and nothing finished there: no need to ask the server
+	var current := await link.get_current_run()
+	if link != server:
+		return false
+	return not (await _pending_completion(link, current)).is_empty()
+
+
+## Spec run-completion R6: New run and the class pick's Lock in ask this first. With a pending run, the warning "Your last run is
+## not completed." (Continue / Cancel); Continue completes it (R7). True when the caller must not start a run.
+func offer_pending_completion() -> bool:
+	if not await pending_completion():
+		return false
+	if ui != null and await ui.confirm(pending_completion_text, pending_continue_text, pending_cancel_text):
+		await continue_completion()
+	return true
+
+
+## Spec run-completion R7: Continue for a run that ended and is not final: loads it at its end from the save and waits on
+## "Waiting for the server…" until the server makes it final, then the run-end screen. In local mode (after Go offline) the
+## Settings' server is linked again first (`link`: tests pass one over a fake bridge). "" or the error.
+func continue_completion(link: ServerLink = null) -> String:
+	if server == null:
+		var finished := _offline_server_save(true)
+		if finished.is_empty():
+			return "No run to continue"
+		if link == null:
+			link = ServerLink.from_settings()
+		if link == null:
+			return no_server_text
+		if link.player == "":
+			link.player = str(finished.get("player", ""))   # review fix: the own account's name comes at sign-in; the save is found now
+		use_server(link)
+	_new_run()
+	var error := server.resume_completion(run, content)
+	if error != "":
+		show_message("Server: " + error)
+		set_mode("menu")
+	return error
 
 
 ## The Continue info for the player's server-mode save when the server can't be reached, or {} when there is no
@@ -739,11 +875,13 @@ func continue_local_run() -> String:
 	return ""
 
 
-## Spec card-collection 3.6: a won server run waits for the server to accept it (the "Verifying the run…" wait) and the player
-## cannot leave to the main menu until it has: the verdict decides what the win is worth, and a rolled-back run goes on playing.
-## Closing the game is allowed; Continue brings the same wait back. True from the win until the run-end screen.
+## Spec card-collection 3.6, run-completion R2: a server run that ended (won or lost) waits for the server to make it final and the
+## player cannot leave to the main menu until it has (Go offline at that wait saves it, R9): the verdict decides what the run is
+## worth, and a rolled-back run goes on playing. Closing the game is allowed; Continue brings the same wait back. True from the
+## end until the run-end screen.
 func leaving_blocked() -> bool:
-	return server != null and mode == "run" and run != null and run.state != null and run.state.status == RunState.WON
+	return server != null and mode == "run" and run != null and run.state != null \
+		and run.state.status in [RunState.WON, RunState.LOST]
 
 
 func _blocked_message() -> void:

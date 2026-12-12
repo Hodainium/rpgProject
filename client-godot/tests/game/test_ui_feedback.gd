@@ -558,7 +558,8 @@ func test_leaving_a_verifying_win_is_a_dialog() -> void:
 	game.back_to_menu()
 	await _frames(1)
 	eq(game.mode, "run", "the player stays in the run")
-	eq(_notices(game), ["Your win is being verified. You can leave once it is."], "row 23: the dialog says why")
+	eq(_notices(game), [game.leaving_blocked_text], "row 23: the dialog says why")
+	eq(game.leaving_blocked_text, "Waiting for the server…", "the one wait text, never what the server does")
 	game.run.state.status = RunState.ACTIVE
 	game.use_server(null)
 	await _frames(1)

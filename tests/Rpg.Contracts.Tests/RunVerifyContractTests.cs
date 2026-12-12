@@ -31,6 +31,9 @@ public class RunVerifyContractTests
         Assert.Equal("""{"afterSeq":4}""", Json(new FloorSeedRequest(4)));
         Assert.DoesNotContain("epoch", Json(new RunSummaryResponse(RunId, RunStatus.Active, 0, 0, Ruleset, At, null)));
         Assert.DoesNotContain("verifiedSeq", Json(new RunSummaryResponse(RunId, RunStatus.Active, 0, 0, Ruleset, At, null)));
+        Assert.DoesNotContain("final", Json(new RunSummaryResponse(RunId, RunStatus.Active, 0, 0, Ruleset, At, null)));
+        // Spec run-completion 3.1: an older server's summary (no "final") reads as None.
+        Assert.Equal(RunFinal.None, Read<RunSummaryResponse>(Json(new RunSummaryResponse(RunId, RunStatus.Lost, 4, 9, Ruleset, At, At))).Final);
     }
 
     [Fact]

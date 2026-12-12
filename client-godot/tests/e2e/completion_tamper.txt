@@ -1,0 +1,14 @@
+# Spec run-completion F6, acceptance scenario 5 at the end of a run: the party falls, then the stored log of its first battle is
+# altered (as a cheating client would send it) before the worker starts. The replay rejects it with 2002; a run no longer in play
+# cannot be resumed from a rollback, so the server's rollback is terminal (RunAggregator: a Lost run with a cheated step ends
+# Rejected and pays nothing). The client, waiting at the end, never shows the end screen: it stops with "the server did not
+# accept the run", and the final-delay histogram counts the run once as rejected.
+#! env Monitors__Interval=00:00:01
+new fixture.character.medic run=fixture.run.two_floors
+wait run
+autorun policy=smart
+expect status Lost
+e2e tamper-battle
+e2e worker-start 120
+wait stopped 240
+expect runnerError server: the server did not accept the run

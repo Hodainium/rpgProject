@@ -18,6 +18,10 @@ extends Button
 @export var go_online_text: String = "Go online"
 @export var back_text: String = "Back"
 @export var ok_text: String = "OK"
+## Spec run-completion R6: set by the screen that owns the button (not in the inspector): asked before the screen opens; false
+## stops it (New run asks GameMain.offer_pending_completion). May await.
+var before_open: Callable
+var _opening: bool = false   # review fix: a second press while before_open awaits opens nothing
 
 
 func _ready() -> void:
@@ -28,6 +32,16 @@ func _open() -> void:
 	var context := UIScreen.context_of(self)
 	if context == null or screen == null:
 		return
+	if before_open.is_valid():
+		if _opening:
+			return
+		_opening = true
+		var go_on: bool = await before_open.call()
+		if not is_instance_valid(self):
+			return
+		_opening = false
+		if not go_on:
+			return
 	if needs_online and context.main != null and not context.main.is_online() \
 			and not (debug_skips_online and context.main.debug_local_mode):
 		if not await context.ui.confirm(offline_text, go_online_text, back_text):

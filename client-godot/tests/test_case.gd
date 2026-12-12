@@ -92,6 +92,7 @@ func check_errors(found: Array[String]) -> void:
 
 
 func after_each() -> void:
+	ServerLink.go_offline_after_seconds = 0.0   # spec run-completion R10: a test that tests the delay never leaks it
 	for battle in _battles:
 		if is_instance_valid(battle):
 			battle.free()

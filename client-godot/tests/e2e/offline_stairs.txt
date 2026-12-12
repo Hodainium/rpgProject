@@ -1,11 +1,11 @@
 # Spec dev-tools E3, scenario 2: the server goes away before the stairs. The client keeps the run, waits at the
-# stairs ("Connecting…" in the connecting pop-up, ServerLink retrying with backoff) and crosses as soon as the server is back.
+# stairs ("Waiting for the server…" in the connecting pop-up, spec run-completion R1; ServerLink retrying with backoff) and crosses as soon as the server is back.
 new fixture.character.knight,fixture.character.medic run=fixture.run.two_floors
 wait run
 server check
 e2e server-stop
 autorun policy=smart
-wait popup Connecting
+wait popup Waiting
 expect server.waitingForFloor 1
 expect floor 0
 e2e server-start

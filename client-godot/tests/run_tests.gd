@@ -17,6 +17,7 @@ func _ready() -> void:
 	if args.has("--filter") and args.find("--filter") + 1 < args.size():
 		filter = args[args.find("--filter") + 1]
 	TestCase.update_goldens = args.has("--update-goldens")
+	ServerLink.go_offline_after_seconds = 0.0   # spec run-completion R10: tests offer Go offline at once unless they test the delay
 	var shard := [0, 1]
 	if args.has("--shard") and args.find("--shard") + 1 < args.size():
 		var parts := args[args.find("--shard") + 1].split("/")
