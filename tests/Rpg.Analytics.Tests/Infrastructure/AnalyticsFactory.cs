@@ -35,17 +35,30 @@ public sealed class AnalyticsFactory(string database, string kafka, string prefi
     /// <summary>Services a test adds or replaces (set before the first request or <c>Services</c> read).</summary>
     public Action<IServiceCollection>? TestServices { get; set; }
 
+    /// <param name="economyTopics">Also create economy.facts and challenge.facts (spec analytics-economy: only the tests that read them
+    /// from Kafka; the test broker's partitions are a budget every test of the run shares).</param>
+    /// <param name="kafkaTopics">False: no topic at all (the tests that drive the projectors themselves and never read Kafka).</param>
     public static async Task<AnalyticsFactory> CreateAsync(StackFixture stack, string? prefix = null,
-        IReadOnlyDictionary<string, string?>? settings = null, string? database = null)
+        IReadOnlyDictionary<string, string?>? settings = null, string? database = null, bool economyTopics = false,
+        bool kafkaTopics = true)
     {
         var topics = prefix ?? $"a{Guid.NewGuid():N}.";
-        await Topics.EnsureAsync(stack.KafkaBootstrap, topics);
+        if (kafkaTopics)
+        {
+            await Topics.EnsureAsync(stack.KafkaBootstrap, topics, economyTopics);
+        }
+
         return new AnalyticsFactory(database ?? await stack.NewDatabaseAsync(), stack.KafkaBootstrap, topics, settings,
             stack.RedisConnectionString);
     }
 
     public FactProjector Projector => Services.GetRequiredService<FactProjector>();
     public FactConsumerHost<FactProjector> Consumer => Services.GetRequiredService<FactConsumerHost<FactProjector>>();
+
+    /// <summary>Spec analytics-economy AE2: the economy and challenge handlers and the economy consumer.</summary>
+    public EconomyFactProjector EconomyProjector => Services.GetRequiredService<EconomyFactProjector>();
+    public ChallengeFactProjector ChallengeProjector => Services.GetRequiredService<ChallengeFactProjector>();
+    public FactConsumerHost<EconomyFactProjector> EconomyConsumer => Services.GetRequiredService<FactConsumerHost<EconomyFactProjector>>();
 
     public Task<bool> RefreshAsync() => Services.GetRequiredService<ViewRefresher>().RefreshNowAsync(TestContext.Current.CancellationToken);
 
@@ -114,13 +127,25 @@ public static class Topics
         BootstrapServers = bootstrap, TopicPrefix = prefix, FactPartitions = 3, FactDeadLetterPartitions = 1,
     };
 
-    public static async Task EnsureAsync(string bootstrap, string prefix)
+    public static async Task EnsureAsync(string bootstrap, string prefix, bool economy = false)
     {
         await Gate.WaitAsync();
         try
         {
             using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = bootstrap }).Build();
-            await VerifyKafka.EnsureFactTopicsAsync(admin, Options(bootstrap, prefix), NullLogger.Instance, CancellationToken.None);
+            var options = Options(bootstrap, prefix);
+            await VerifyKafka.EnsureFactTopicsAsync(admin, options, NullLogger.Instance, CancellationToken.None);
+            if (!economy)
+            {
+                return;
+            }
+
+            // Spec analytics-economy: the topics Economy and Challenges create in a deployment, as their outboxes do.
+            await VerifyKafka.EnsureTopicListAsync(admin, options,
+                [
+                    new JobTopic(Rpg.Contracts.Facts.EconomyFactTopics.EconomyFacts, options.FactPartitions, JobTopic.Forever),
+                    new JobTopic(Rpg.Contracts.Facts.ChallengeFactTopics.ChallengeFacts, options.FactPartitions, JobTopic.Forever),
+                ], NullLogger.Instance, CancellationToken.None);
         }
         finally
         {

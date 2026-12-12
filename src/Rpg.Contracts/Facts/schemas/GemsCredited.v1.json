@@ -99,6 +99,15 @@
           ],
           "format": "uuid",
           "default": null
+        },
+        "tier": {
+          "type": [
+            "string",
+            "integer",
+            "null"
+          ],
+          "pattern": "^-?(?:0|[1-9]\\d*)$",
+          "default": null
         }
       },
       "required": [

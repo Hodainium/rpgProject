@@ -52,7 +52,8 @@ public static class GemsCreditedReasons
 /// <summary>v1. Gems added to the wallet.</summary>
 /// <param name="BalanceAfter">The wallet's gems after this credit, in the same transaction.</param>
 /// <param name="Reason">A <see cref="GemsCreditedReasons"/> value.</param>
-/// <param name="ChallengeId">The challenge paid (completion marks only).</param>
+/// <param name="ChallengeId">The challenge paid (completion marks and challenge grants; for a grant the plain challenge id, its tier in
+/// <paramref name="Tier"/>, spec analytics-economy AE12).</param>
 /// <param name="CharacterId">The party character the mark is for (completion marks only).</param>
 /// <param name="BattleId">The verified battle that paid (completion marks only); the envelope's <c>RunId</c> is its run.</param>
 /// <param name="CycleKey">The reward cycle the mark belongs to (completion marks only).</param>
@@ -62,10 +63,14 @@ public static class GemsCreditedReasons
 /// arrives after newer ones, spec economy-split PR 5).</param>
 /// <param name="GiftId">The gift claimed (reason <c>gift_claim</c> only, spec player-inbox 3.2): additive and omitted when null, so
 /// every other credit's JSON is what it was (schema v1, BACKWARD compatible).</param>
+/// <param name="Tier">The challenge tier paid (reason <c>challenge_grant</c> only, spec analytics-economy AE12); with it,
+/// <paramref name="ChallengeId"/> is the plain challenge id. Additive and omitted when null, as <paramref name="GiftId"/>.</param>
 public sealed record GemsCredited(int Amount, long BalanceAfter, string Reason, string? ChallengeId, string? CharacterId,
     string? BattleId, string? CycleKey, int? RuleVersion, long AccountVersion,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    Guid? GiftId = null);
+    Guid? GiftId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    int? Tier = null);
 
 /// <summary>v1. Packs bought with gems (spec pack-shop 2.1).</summary>
 /// <param name="PriceEach">The price of one pack, of the type's version on sale.</param>

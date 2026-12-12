@@ -22,7 +22,7 @@ public sealed class ProjectionTests(StackFixture stack)
 
     private async Task<AnalyticsFactory> FactoryAsync()
     {
-        var factory = await AnalyticsFactory.CreateAsync(stack, settings: NoConsumer);
+        var factory = await AnalyticsFactory.CreateAsync(stack, settings: NoConsumer, kafkaTopics: false);
         await factory.MigrateAsync();
         return factory;
     }

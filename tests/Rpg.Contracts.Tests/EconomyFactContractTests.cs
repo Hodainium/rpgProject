@@ -72,6 +72,13 @@ public class EconomyFactContractTests
             Envelope(EconomyFactTypes.GemsCredited, "e4a170eb-e12f-5fa5-8aaa-93a5b6c728e9",
                 new GemsCredited(50, 175, GemsCreditedReasons.GiftClaim, null, null, null, null, null, 19, Gift))
         },
+        // Spec analytics-economy AE12: a challenge grant carries the plain challenge id and its tier apart.
+        {
+            "economy-fact-gems-credited-challenge-grant.v1.json",
+            Envelope(EconomyFactTypes.GemsCredited, "f5b281fc-f230-5ab6-9bbb-a4b6c7d839fa",
+                new GemsCredited(150, 325, GemsCreditedReasons.ChallengeGrant, "slime_slayer", null, null, "2026-W50", null, 20,
+                    Tier: 2), RunId)
+        },
     };
 
     private static readonly Guid Gift = Guid.Parse("019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a88");
@@ -83,6 +90,7 @@ public class EconomyFactContractTests
         var json = JsonSerializer.Serialize(new GemsCredited(300, 300, GemsCreditedReasons.Refund, null, null, null, null, null, 9),
             RpgJson.Options);
         Assert.DoesNotContain("giftId", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("tier", json, StringComparison.Ordinal);   // spec analytics-economy AE12: only a grant has one
     }
 
     [Theory]

@@ -213,7 +213,8 @@ public sealed class ConsumerTests(StackFixture stack)
         Assert.True(Interlocked.Read(ref largest) > 50, $"batches gather many messages (largest {largest})");
 
         var monitor = factory.Services.GetRequiredService<AnalyticsMonitor>();
-        await Eventually.TrueAsync(() => Task.FromResult(monitor.Lag.Count == 3 && monitor.Lag.Values.All(v => v == 0)),
+        // Five topics since spec analytics-economy (the economy and challenge topics are not created here: lag 0).
+        await Eventually.TrueAsync(() => Task.FromResult(monitor.Lag.Count == 5 && monitor.Lag.Values.All(v => v == 0)),
             "every partition's offset is committed");
     }
 

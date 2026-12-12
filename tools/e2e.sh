@@ -23,7 +23,9 @@
 # res://content/ instead of the fixtures (the worker may load the content folders at any time).
 # Spec game-analytics 6.4: a "#! analytics" line also runs Rpg.Analytics for the scenario (its own database e2e_<stamp>_<scenario>
 # on analytics-postgres, the scenario's topic prefix, views refreshed every 2 s); its .analytics-sql lines (selects against
-# that database, each retried until it returns t or 90 s pass) are checked after the script, and the scenario's facts on
+# that database, each retried until it returns t or 90 s pass; spec analytics-economy 6.4: a "{economy:<select>}" in a line is
+# replaced by that select's one value from the scenario's Economy database, read again on every retry) are checked after the
+# script, and the scenario's facts on
 # run.actions, run.facts and run.verified are written to facts.jsonl (the golden stream's capture).
 # Spec economy-split PR 4b: every scenario also runs Rpg.EconomyApi (its own database e2e_<stamp>_<scenario> on economy-postgres,
 # port 5400 + index, the scenario's topic prefix and Redis index; the seed reward rules, and with "#! cards" the demo catalog);
@@ -38,8 +40,9 @@
 # points at its own Inbox port, so without "#! inbox" the inbox paths answer 503 1501 and never reach a dev Inbox on :5500.
 # Spec challenges 6: a "#! challenges" line also runs Rpg.Challenges for the scenario (its own database e2e_<stamp>_<scenario> on
 # challenges-postgres, port 5600 + index, the scenario's topic prefix), seeded with the fixtures' catalog
-# (tests/fixtures/challenges/catalog.json) and the reward rule of infra/challenges/reward_rules.json; its .challenges-sql lines
-# are checked after the script; `e2e challenges-stop` and `e2e challenges-start` stop and start it (F10). Without the line the
+# (tests/fixtures/challenges/catalog.json, or the scenario's own <scenario>.challenges-catalog.json beside it: spec
+# analytics-economy 6.4, a catalog over the demo content) and the reward rule of infra/challenges/reward_rules.json; its
+# .challenges-sql lines are checked after the script; `e2e challenges-stop` and `e2e challenges-start` stop and start it (F10). Without the line the
 # challenge paths answer 503 1501.
 # Output in build/e2e/<stamp>/<scenario>/; one "ok|FAIL <scenario>" line each. Exit 0 all ok, 1 any failure (incl.
 # infra down), 124 a stalled Godot. Never touches the dev database, Redis index 0 or user://game_main.cfg.
@@ -322,6 +325,8 @@ run_scenario() {  # <name> <index 1-15>
 	# ("#! env Challenges__..." lines reach it too).
 	start_challenges() {
 		local -a extra=()
+		local challenges_catalog="$root/client-godot/tests/fixtures/challenges/catalog.json"
+		[[ -f $scenarios_dir/$name.challenges-catalog.json ]] && challenges_catalog="$scenarios_dir/$name.challenges-catalog.json"
 		local env_line
 		for env_line in "${env[@]}"; do [[ $env_line == Challenges__* && $env_line != Challenges__BaseUrl=* ]] && extra+=("$env_line"); done
 		(cd "$challenges_dir" && exec env ASPNETCORE_ENVIRONMENT=Development "Urls=http://127.0.0.1:$cport" \
@@ -329,7 +334,7 @@ run_scenario() {  # <name> <index 1-15>
 			Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__FactPartitions=2 Kafka__FactDeadLetterPartitions=1 \
 			"Auth__Authority=$authority" Auth__RequireHttpsMetadata=false Challenges__MonitorInterval=00:00:02 \
 			Challenges__WeeklyPartySize=1 \
-			"Challenges__SeedCatalog=$(win "$root/client-godot/tests/fixtures/challenges/catalog.json")" \
+			"Challenges__SeedCatalog=$(win "$challenges_catalog")" \
 			"Challenges__SeedRewardRules=$(win "$root/infra/challenges/reward_rules.json")" "${extra[@]}" \
 			dotnet Rpg.Challenges.dll >> "$dir/challenges.log" 2>&1) &
 		echo $! > "$challenges_pid_file"
@@ -679,7 +684,14 @@ run_scenario() {  # <name> <index 1-15>
 					line=${line%$'\r'}; [[ -z $line ]] && continue
 					local value
 					while true; do
-						value=$(apsql -d "$db" -c "$line" 2>&1 | tr -d '\r')
+						local query=$line economy_query economy_value
+						while [[ $query =~ \{economy:([^}]*)\} ]]; do   # spec analytics-economy 6.4: a value from Economy's database
+							economy_query=${BASH_REMATCH[1]}
+							economy_value=$(epsql -d "$db" -c "$economy_query" 2>&1 | tr -d '\r')
+							[[ $economy_value =~ ^-?[0-9]+$ ]] || economy_value="NULL"
+							query=${query//"{economy:$economy_query}"/$economy_value}
+						done
+						value=$(apsql -d "$db" -c "$query" 2>&1 | tr -d '\r')
 						[[ $value == t ]] || (( SECONDS >= until )) && break
 						sleep 1
 					done

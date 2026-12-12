@@ -1,0 +1,31 @@
+# Spec analytics-economy 6.4 (slice 4k): Analytics projects economy.facts and challenge.facts end to end. On the real content
+# with the demo card catalog ("#! cards"), the admin grant pays 100 gems; a Descent pack is bought and opened; commons are
+# made cheap through the admin path (dust 1, craft 2: Economy wants the craft above the dust), so two owned cards are dusted
+# (at least 2 dust, whatever their rarity) and a Blood Moon common the pack cannot hold is crafted; then a run on the
+# one-floor Descent completes this scenario's one challenge (any kill of a demo enemy, tier 1, 100 gems:
+# analytics_economy.challenges-catalog.json), won or lost. The .analytics-sql checks the areas'
+# views and that the projected wallet equals Economy's (F7 across the boundary). A separate scenario from `analytics`,
+# whose runs need the fixture content, which the card catalog's character check refuses.
+#! worker
+#! content real
+#! cards
+#! analytics
+#! challenges
+#! env Monitors__Interval=00:00:01
+server gems 100
+wait gems 100 60
+server card-rate common 1 2
+packs buy descent-pack 1
+packs open descent-pack
+dust first
+dust first
+craft demo.item.blood_bandage
+cards
+new demo.character.warrior,demo.character.cleric run=demo.run.one_floor
+wait run
+autorun policy=smart
+wait ended 180
+wait verdict all 300
+wait challenge e2e.demo_kills 1 120
+wait gems 100 120
+server wallet

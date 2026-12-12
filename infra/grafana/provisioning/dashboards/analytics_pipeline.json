@@ -51,7 +51,7 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "End-to-end delay (change to projection)",
+      "title": "End-to-end delay per topic (change to projection)",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -60,12 +60,12 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_analytics_end_to_end_seconds_bucket[5m])))",
-          "legendFormat": "p50"
+          "expr": "histogram_quantile(0.5, sum by (le, topic) (rate(rpg_analytics_end_to_end_seconds_bucket[5m])))",
+          "legendFormat": "{{topic}} p50"
         },
         {
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(rpg_analytics_end_to_end_seconds_bucket[5m])))",
-          "legendFormat": "p99"
+          "expr": "histogram_quantile(0.99, sum by (le, topic) (rate(rpg_analytics_end_to_end_seconds_bucket[5m])))",
+          "legendFormat": "{{topic}} p99"
         }
       ],
       "fieldConfig": {
@@ -95,7 +95,7 @@
     {
       "id": 5,
       "type": "stat",
-      "title": "Parked events",
+      "title": "Parked events (run, economy and challenge consumers)",
       "gridPos": {
         "h": 8,
         "w": 6,

@@ -82,15 +82,18 @@ public static class ViewSnapshot
     public const string LiveView = "agg_live_hourly";
 
     /// <summary>
-    /// Every materialized view (refresh first) and the derived views, each as sorted JSON rows. With <paramref name="liveNow"/>
-    /// the live view is its own SQL (<c>pg_get_viewdef</c>) evaluated with that time for <c>now()</c>: a stored stream keeps the
-    /// same live tiles whatever day the test runs (the refreshed view would lose them 48 hours after the capture).
+    /// Every materialized view of the run facts (refresh first) and the derived views, each as sorted JSON rows; the economy views
+    /// with <paramref name="economy"/> (spec analytics-economy: the run streams have no economy facts). With
+    /// <paramref name="liveNow"/> the live view is its own SQL (<c>pg_get_viewdef</c>) evaluated with that time for <c>now()</c>: a
+    /// stored stream keeps the same live tiles whatever day the test runs (the refreshed view would lose them 48 hours after the
+    /// capture).
     /// </summary>
     public static async Task<Dictionary<string, List<string>>> TakeAsync(NpgsqlDataSource data, bool materialized = true,
-        DateTimeOffset? liveNow = null)
+        DateTimeOffset? liveNow = null, bool economy = false)
     {
         var snapshot = new Dictionary<string, List<string>>();
-        foreach (var view in (materialized ? ViewRefresher.Views : []).Concat(Derived))
+        var views = materialized ? (economy ? ViewRefresher.Views : ViewRefresher.RunViews) : [];
+        foreach (var view in views.Concat(Derived))
         {
             snapshot[view] = view == LiveView && liveNow is { } at
                 ? await RowsAsync(data, $"SELECT row_to_json(v)::text FROM ({await LiveSqlAsync(data)}) v", at.ToUniversalTime())
