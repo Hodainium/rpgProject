@@ -747,6 +747,12 @@ run_scenario() {  # <name> <index 1-15>
 pids=()
 cleanup() {
 	for pid in "${pids[@]}"; do kill_tree "$pid"; done
+	# The scenarios' services (server, worker, Economy, Inbox, Analytics, Challenges) outlive their scenario's process tree on
+	# Windows: stop each from its pid file, or they keep their ports and the next run's scenarios can't start.
+	local pid_file
+	for pid_file in "$out"/*/*.pid; do
+		[[ -s $pid_file ]] && kill_tree "$(cat "$pid_file")"
+	done
 	if (( ! keep )); then
 		for name in "${picked[@]}"; do
 			psql -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1
@@ -754,8 +760,26 @@ cleanup() {
 			if grep -qE '^#! challenges' "$scenarios_dir/$name.txt" 2> /dev/null; then
 				cpsql -d rpg_challenges -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1
 			fi
+			if grep -qE '^#! inbox' "$scenarios_dir/$name.txt" 2> /dev/null; then
+				ipsql -d rpg_inbox -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1
+			fi
+			if grep -qE '^#! analytics' "$scenarios_dir/$name.txt" 2> /dev/null; then
+				apsql -d rpg_analytics -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1
+			fi
 		done
 	fi
+	# This run's topics and consumer groups (every name starts e2e_<stamp>_), as each scenario's teardown deletes them: the topics
+	# in one call; the groups once a second for up to 20 s for the whole run (a killed member stays in its group until its session
+	# times out, so a group can't be deleted at once; one it still misses is empty and Kafka expires it).
+	rpk topic delete -r "^e2e_${stamp}_.*" > /dev/null 2>&1
+	local -a groups
+	local tries
+	for tries in $(seq 1 20); do
+		mapfile -t groups < <(rpk group list 2> /dev/null | grep -oE "e2e_${stamp}_[A-Za-z0-9_]+[.][A-Za-z0-9_-]+")
+		(( ${#groups[@]} )) || break
+		rpk group delete "${groups[@]}" > /dev/null 2>&1
+		sleep 1
+	done
 }
 trap 'echo "e2e.sh: interrupted"; cleanup; exit 130' INT TERM
 index=0
