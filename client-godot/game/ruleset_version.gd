@@ -20,9 +20,11 @@ const SKIPPED_EXTENSIONS: Array[String] = ["uid", "import"]
 ## Live-ops data under the rule roots that no rule reads (user, 2026-12-09; spec challenges 12): the challenge catalog and the
 ## scripts only its export and checks use. The Challenges service owns the live copy; retuning a ladder must not change the
 ## version the verifier pins. Kept honest by test_challenge_catalog::test_the_catalog_stays_out_of_the_ruleset (no rule names
-## these types). The milestones stay in: the verifier evaluates them.
+## these types). The milestones stay in: the verifier evaluates them. ChallengeView (Part B) names the catalog's challenges for
+## the screen and the inbox's prompts: display only, so out with the catalog it reads.
 const LIVE_OPS_PATTERNS: Array[String] = ["res://content/*/challenges/catalog/*", "res://game/challenges/challenge_catalog.gd",
-	"res://game/challenges/challenge_catalog_entry.gd", "res://game/challenges/challenge_template.gd"]
+	"res://game/challenges/challenge_catalog_entry.gd", "res://game/challenges/challenge_template.gd",
+	"res://game/challenges/challenge_view.gd"]
 
 
 ## The running build's version: the stamp in an exported build, computed live otherwise.

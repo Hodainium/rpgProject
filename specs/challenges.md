@@ -633,3 +633,47 @@ Built in the order of 7. The user approved each departure below on 2026-12-09, b
 databases too (it drops only Runs', Economy's and Challenges' today; found in review, user 2026-12-09). `challenge_processed_events` retention, with the other processed tables in 7b. Ruleset routing comes in slice 9.
 Part B (`feat/challenges-ui`) adds the Challenges screen, the challenge rows and the client's 503 state. It also adds the prompt's name lookup over the
 expanded catalog (11.6): until then, a 4j prompt shows its id.
+
+## 13. Part B as built (`feat/challenges-ui`, 2026-12-09)
+
+**What exists**
+- **`ChallengeView`** (`game/challenges/challenge_view.gd`, pure, no nodes): the expanded catalog by id (`entries`, cached on the
+  content index as meta), `name_of` (the prompt's name for 4e's `InboxWords.title`, after 4d's challenges; an unknown id stays
+  the id), the rows of a tab and their sections (group headers in catalog order), each row's words (title, tier "Tier II of VI",
+  subtitle from the criterion, the weekly party's "Not in your collection" note), the week line ("Week 50 · resets in 3d 20h")
+  and the ISO instant parser. Every word is an `@export` of the screen (`words`), with defaults.
+- **Shared UI parts** (`game/ui/`): `UITierPips` (one diamond per tier, filled when done; drawn, no textures) and `UITabStrip`
+  (CommonUI's tab list: `set_tabs([{id, text, page, count}])`, one toggle button per tab bound to its page, Q/E and LB/RB step
+  and wrap while its screen is on top and no modifier is held, the selection kept across `set_tabs`, `tab_selected(id)` on a
+  change only, focus on a hidden page handed to the selected tab, an optional count as "Kills (8)", unused here).
+- **Screens** (`presentation/demo/ui/challenges/`): `challenge_row` (the `UIList` entry: icon tinted per tab, title, tier,
+  subtitle, the warning note, bar with "value / next", pips, the inbox's `reward_tile` or "Done"; its height follows its
+  content), `challenge_section` (gold header + rows), `challenges_screen` (inherits `menu_frame.tscn`: Back, the description
+  window with the hovered row's words, title, the week line, gems, the tab strip, one scroll page per tab). It reads
+  `GET /challenges`, then the collection only when the week has a weekly-party row (for the owned marks,
+  `ClassPickModel.ownership`), then the wallet. A failed read (503 1601 included) shows "Challenges are unavailable right now.";
+  offline, "You must be online to see challenges.". When the week ends while it is open, it reads once more.
+- **Main menu:** a plain `Challenges` `UIPushButton` under Collection (`needs_online`, the offline text); it reads nothing.
+- **Icons** copied from the pack and credited: `lorc/crossed-swords`, `lorc/sands-of-time`, `delapouite/calendar`,
+  `delapouite/laurels-trophy` (crowned-skull, cut-diamond and check-mark were already in).
+- **Content:** the catalog's two class templates read "Win through {chapter} with {class}" and "Win with {class}" (no "the":
+  the vampire is Vlad, a name; user 2026-12-10). Names are not exported, so `infra/challenges/` is unchanged.
+- **Tests:** `tests/game/test_challenges_ui.gd` (names and the prompt, rows, sections, times and the week line, the view out of
+  the ruleset, pips, the tab strip including a toggle set in code, focus and modifiers, row states, the screen, unavailable
+  and local mode).
+
+**Departures from 2.4 and 3.10** (user, 2026-12-10, unless marked)
+1. **No NEW mark** (user, 2026-12-10): no NEW on a row, no count per tab, no "N new" on the main menu. The Inbox's prompts
+   already announce each tier (4e); a single "seen" time per account also could not be made exact (the server stamps a
+   completion at its transaction's start, so two overlapping writes can commit out of order) and would clear tabs never opened.
+2. **The index is in `ChallengeView`, not `ContentIndex`:** `ContentIndex` is hashed into the ruleset, and section 12.11 keeps
+   the catalog out of it. `ChallengeView` is in `LIVE_OPS_PATTERNS`; `InboxWords` (hashed) calls it by name, so
+   `test_the_view_stays_out_of_the_ruleset` allows `inbox_words.gd` and `ruleset_version.gd`. The cache is rebuilt when a
+   table the templates expand from changes size (a rename that keeps the sizes shows after a restart: dev only, accepted).
+3. **Generic subtitles** come from the criterion ("Defeated in verified runs", "Win a run through The Void with Ranger");
+   no per-entry description field.
+4. **The description window** shows the hovered row (the menu frame's preview); a row has no click action.
+5. **An id the build does not know** still shows (its id as title) under the server's `group` for it, or in an unnamed
+   section at the end of its tab when it has none. A row on a tab the client does not know is not shown.
+6. `UITabStrip` listens to `toggled`, so the console's `ui press Kills` (which sets the toggle in code) changes the page; each
+   tab names itself in the `ui_text` meta so a count would not hide it.
