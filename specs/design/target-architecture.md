@@ -68,7 +68,7 @@ outbox (`run.actions`, section 5), so the events are in both places, each for it
 | **Runs** (run authority; today's `Rpg.GameServerApi` minus the economy) | What really happened in a run | Players (by Keycloak id), runs, floors and seeds, the ordered action log, battle sessions, steps, verdicts, epochs, rollbacks, its outbox | Verification jobs, run actions, run facts | Verdicts |
 | **Verifier pool** | Replay a step, deterministically | Nothing: stateless, no database access (from 4h) | Verdicts | Verification jobs |
 | **Economy** (from `Rpg.Economy`) | What the player owns and earns | Wallets, gem and dust ledgers, reward rules and cycles, completion marks, the card catalog and collection, packs, pity, the account session and version, later a card market; its outbox | Economy facts | Run facts |
-| **Challenges** (4j, added 2026-12-06; backend built 2026-12-09) | What the player completed and what it pays | The challenge catalog and reward rules, progress counters, completions (the main-menu prompts), its outbox (spec `challenges`) | Challenge facts (`ChallengeCompleted`) | Verified run facts (`run.verified`) |
+| **Challenges** (4j, added 2026-12-06; built, merged #140 and #141) | What the player completed and what it pays | The challenge catalog and reward rules, progress counters, completions (the main-menu prompts), its outbox (spec `challenges`) | Challenge facts (`ChallengeCompleted`) | Verified run facts (`run.verified`) |
 | **Inbox** (4e, built 2026-12-09) | What the player should be told | Notices, read state, admin messages | — | Run facts, economy facts |
 | **Analytics** (4b) | How players behave | Its own read store and aggregates, live counters, leaderboards | — | Run actions, run facts, economy facts |
 
@@ -191,7 +191,7 @@ After 5j3 `overtime-all`:
    facts, the run-start call, the dust lock, the shared consumer host and outbox relay; measured again (its section 9, PR 6: time to verdict unchanged at the median, a longer B-spike tail not explained).
 6. **4e `player-inbox` as a consumer** of economy facts first, then challenge facts (moved before 4j, user 2026-12-09:
    every main-menu prompt is an inbox message).
-7. **4j `challenges`** (added 2026-12-06; Part A, the backend, built 2026-12-09, spec `challenges` 12): the Challenges service, paid
+7. **4j `challenges`** (added 2026-12-06; done: the backend #140, the screen #141, spec `challenges` 12 and 13): the Challenges service, paid
    through Economy's grant consumer; its prompts through the Inbox. Deploy order: Runs before Challenges (a fact without the 4j
    fields is parked).
 8. Optional: a card market inside Economy (atomic trades, `TradeCompleted` fan-out).
