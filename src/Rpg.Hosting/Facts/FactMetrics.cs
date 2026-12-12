@@ -30,6 +30,10 @@ public static class FactMetrics
     private static readonly Counter<long> Final = Meter.CreateCounter<long>("rpg.final_facts",
         description: "Runs' final facts written (spec economy-split E19, 5): one per ended run, RunVerified or RunRejected.");
 
+    private static readonly Histogram<double> FinalDelay = Meter.CreateHistogram<double>("rpg.run_final_delay", unit: "s",
+        description: "Spec run-completion 5: from a run's end to its final fact, once per run: how long players wait at the end.",
+        advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [1, 2, 5, 10, 20, 30, 60, 120, 300, 900, 3600, 86400] });
+
     private static readonly Counter<long> Unreadable = Meter.CreateCounter<long>("rpg.verdict_facts_unreadable",
         description: "Verified battles whose stored verdict's facts did not read: their ActionVerified carries no Facts and they are not paid (spec economy-split, runbook).");
 
@@ -42,6 +46,11 @@ public static class FactMetrics
     /// <param name="reason">none (verified) | replay | operator.</param>
     public static void FinalFact(string fact, string reason) => FactTally.Record(() =>
         Final.Add(1, new KeyValuePair<string, object?>("fact", fact), new KeyValuePair<string, object?>("reason", reason)));
+
+    /// <param name="fact">verified | rejected.</param>
+    /// <param name="status">won | lost | abandoned | rejected: the run's status when its final fact was claimed.</param>
+    public static void RunFinalDelay(string fact, string status, double seconds) => FactTally.Record(() =>
+        FinalDelay.Record(seconds, new KeyValuePair<string, object?>("final", fact), new KeyValuePair<string, object?>("status", status)));
 
     public static void RowWritten(string type, int facts) => FactTally.Record(() =>
     {

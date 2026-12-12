@@ -1,0 +1,19 @@
+# Spec run-completion R5-R7, R9 (F1, F11) end to end: the API is down when the party falls, so the run waits at its end; the
+# player presses Go offline, which saves the run and returns to the main menu in local mode. Once the server is back the player
+# goes online again: the save is a finished run the server has not made final, so New run would warn and Continue completes it
+# (the queued death uploads, the worker verifies it, the end screen shows). Nothing is abandoned.
+#! worker
+#! env Monitors__Interval=00:00:01
+new fixture.character.medic run=fixture.run.two_floors
+wait run
+e2e server-stop
+autorun policy=smart
+expect status Lost
+wait popup Waiting 30
+server go-offline
+server completion
+e2e server-start
+server go-online
+server completion
+continue
+wait ended 240

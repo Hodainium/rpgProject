@@ -1,5 +1,6 @@
 using Npgsql;
 using Rpg.GameServerApi.Migrations;
+using Rpg.GameServerApi.Runs;
 using Rpg.Hosting.Facts;
 using Rpg.Verification;
 
@@ -15,7 +16,7 @@ namespace Rpg.GameServerApi.Ops;
 /// Idempotent by fact id: a run rejected live since has its fact already, and its insert is skipped.
 /// </summary>
 public sealed class FinalFactBackfill(NpgsqlDataSource dataSource, MigrationRunner migrations, TimeProvider clock,
-    ILogger<FinalFactBackfill> logger) : BackgroundService
+    RunSummaryCache cache, ILogger<FinalFactBackfill> logger) : BackgroundService
 {
     public const int BatchRuns = 200;
 
@@ -140,6 +141,8 @@ public sealed class FinalFactBackfill(NpgsqlDataSource dataSource, MigrationRunn
 
         await transaction.CommitAsync(ct);
         factTally.Commit();
+        // Spec run-completion 3.2: a summary read before the commit must not keep serving a stale Final.
+        await cache.InvalidateAsync([.. runs.Select(RunSummaryCache.SummaryKey)]);
         logger.LogInformation("Final-fact backfill: {Runs} Rejected runs, {Written} RunRejected written, up to run {RunId}",
             runs.Count, written, runs[^1]);
         return StepResult.Batch;

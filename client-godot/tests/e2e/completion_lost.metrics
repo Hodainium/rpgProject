@@ -1,0 +1,1 @@
+rpg_run_final_delay_seconds_count\{[^}]*final="verified"[^}]*status="lost"[^}]*\} 1( |$)

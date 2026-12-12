@@ -6,8 +6,8 @@
 ## token itself stays in the C# bridge); the action queue
 ## (every logged action, uploaded in order in batches of up to 50, one request at a time, backoff with jitter on no
 ## answer, 5xx and 429); the local save (user://saves/<player>/run.json, rewritten after every action and ack); the
-## stairs gate (the floor's log uploaded first, AfterSeq), a won run's end (the queue drained, then POST /end and a
-## poll until Won); resume with or without the save; a 409 1103 discards the save and resumes from the server's log;
+## stairs gate (the floor's log uploaded first, AfterSeq), a run's end (spec run-completion: the queue drained, a win's POST
+## /end, then a poll until the server says the run is final, won or lost); resume with or without the save; a 409 1103 discards the save and resumes from the server's log;
 ## the presence heartbeat.
 ## Spec run-verify: the run's `epoch` (bumped by every rollback) travels on every upload, stairs and end request; a 409 1108
 ## means the verifier rolled the run back, and it is rebuilt from the server like a 1103 (with its own message); a 409 1107 at
@@ -89,13 +89,16 @@ var compression: bool = true
 var heartbeat_seconds: float = 30.0
 ## Spec playtest-fixes B12: the heartbeat's period while the server isn't answering, so its return is seen soon.
 var offline_heartbeat_seconds: float = 5.0
-## Spec playtest-fixes B9: what the connecting pop-up says while the player waits.
-var wait_floor_text: String = "Connecting to the server…"
-var wait_end_text: String = "Verifying the run…"
-var wait_rebuild_text: String = "Restoring the run from the server…"
-var wait_verify_text: String = "Verifying the previous floor…"
+## Spec run-completion R1: what the connecting pop-up says on every wait in a run (the floor seed at the stairs, the previous
+## floor's verification, the run's end, the rebuild after a 1103 or a rollback): one line that never says what the server does.
+@export var wait_server_text: String = "Waiting for the server…"
+## Spec run-completion R10: seconds a wait lasts before the pop-up offers Go offline, the one delay for every wait that offers
+## it (on the menu and its screens, and R9's waits in a run). Tests set it to 0; the console's `server go-offline-after`.
+static var go_offline_after_seconds: float = 15.0
+## Spec run-completion R4: why a run the server rejected stops (the stopped end screen says "server: " and this).
+@export var rejected_text: String = "the server did not accept the run"
 ## Shown when the verifier rolled the run back (spec run-verify 2.4).
-var rollback_text: String = "The server rolled your run back to its last verified checkpoint"
+var rollback_text: String = "Your run was restored from the server"   # spec run-completion: verification is hidden from the player (user, 2026-12-12)
 ## After a 1103 rebuild (spec ui-feedback: a dialog, through `notice`).
 var conflict_text: String = "The run continues from the server's log"
 ## How often a resume asks again while the server has no start snapshot yet (its genesis job runs for a few seconds).
@@ -122,6 +125,12 @@ var _sign_in_attempt: int = 0
 var refresh_retry_seconds: float = 5.0
 ## Spec playtest-fixes B9: what the player waits on, by key, in the order the waits began (the newest one shows).
 var _waits: Dictionary = {}
+## When each wait began (Time.get_ticks_msec()), by key.
+var _wait_started: Dictionary = {}
+## The run whose end is being completed (spec run-completion), or null.
+var _completing: RunController = null
+## The error code of the last refused GET /resume (0 when none), for a rollback's rebuild.
+var _resume_refused_code: int = 0
 ## Whether the last request got an answer (any HTTP status); null before the first one.
 var _answered: Variant = null
 var _signing_in: bool = false
@@ -296,7 +305,7 @@ func floor_seed_until_issued(run_id: String, floor_index: int, wait_key: StringN
 			# Spec run-verify 2.6: the floor just played is still being verified. The player waits for it (the rest stop usually
 			# hides this); the pop-up says what for.
 			if wait_key != &"" and _waits.has(wait_key):
-				begin_wait(wait_key, wait_verify_text)
+				begin_wait(wait_key, wait_server_text)
 			await _backoff(result["error"], retry_base_seconds)
 			continue
 		if not retryable(result["error"]):
@@ -576,6 +585,8 @@ func retire() -> void:
 	if _heartbeat != null:
 		_heartbeat.stop()
 	_waits.clear()
+	_wait_started.clear()
+	_completing = null
 
 
 ## A fenced call may go out: {} when the link holds a current session (starting one first when it has none), else the refusal
@@ -732,7 +743,7 @@ static func describe_verdict(entry: Dictionary) -> String:
 
 
 ## Links `run` (the server's run `run_id`) to the server: floor seeds at the stairs, every logged action queued and
-## uploaded, a won run held until the server says Won, the local save, the heartbeat.
+## uploaded, a won or lost run held until the server says it is final (spec run-completion), the local save, the heartbeat.
 func link(run: RunController, run_id: String) -> void:
 	_run = run
 	_run_id = run_id
@@ -745,7 +756,7 @@ func link(run: RunController, run_id: String) -> void:
 	verified_seq = 0
 	_end_run_waits()
 	run.journal = true
-	run.verify_wins = true
+	run.verify_ends = true
 	run.floor_seed_needed.connect(func(floor_index: int) -> void: _fetch_floor(run, run_id, floor_index))
 	run.actions_committed.connect(func(requests: Array) -> void: _on_committed(run, requests))
 	run.run_verifying.connect(func(end_request: Dictionary) -> void: _on_verifying(run, end_request))
@@ -827,47 +838,64 @@ func _acknowledge(last_seq: int) -> void:
 	while not _queue.is_empty() and int(_queue[0]["seq"]) <= last_seq:
 		_last_sent = _queue.pop_front()
 	_last_acked = maxi(_last_acked, last_seq)
-	if _run.state.status == RunState.LOST and _queue.is_empty():
-		forget_save()  # the death is on the server: nothing left to keep
-	else:
-		save()
+	save()  # spec run-completion R5: a lost run's save is kept until the server says it is final, not only until its death is in
 	queue_changed.emit()
 
 
-# --- A won run (spec 2.3) -----------------------------------------------------------------------------------------
+# --- The end of a run (spec 2.3; spec run-completion: won or lost) ----------------------------------------------
 
+## The run ended (run_verifying): a win's RunEndRequest, or {} for a loss (its death went out as an ordinary action).
 func _on_verifying(run: RunController, end_request: Dictionary) -> void:
 	if run != _run:
 		return
 	_end_request = end_request
-	_snapshot = end_request["snapshot"]
+	if not end_request.is_empty():
+		_snapshot = end_request["snapshot"]
 	save()
-	await _finish_win(run)
+	await _complete(run)
 
 
-## Drains the queue, sends the end, then polls GET /runs/{id} every poll_seconds until Won (Rejected stops the run).
-func _finish_win(run: RunController) -> void:
-	var wait := StringName("end/" + _run_id)
-	begin_wait(wait, wait_end_text)
-	await _finish_win_waiting(run)
-	end_wait(wait)
+## Spec run-completion 2.1: "Waiting for the server…" until the server says the run is final (R2), whatever it ended as.
+## One completion per run at a time (review fix: a 1103 rebuild that comes back finished must not start a second one).
+func _complete(run: RunController) -> void:
+	if _completing == run:
+		return
+	_completing = run
+	begin_wait(StringName("end/" + _run_id), wait_server_text)
+	await _complete_waiting(run)
+	_release_completion(run)
 
 
-func _finish_win_waiting(run: RunController) -> void:
+## Ends `run`'s completion and its wait (before a rollback's rebuild, which may start a new one).
+func _release_completion(run: RunController) -> void:
+	if _completing != run:
+		return
+	_completing = null
+	end_wait(StringName("end/" + _run_id))
+
+
+## Drains the queue, sends a win's end, then polls GET /runs/{id} every poll_seconds until its `final` is set (R3): Verified shows
+## the run-end screen (confirm_end), Rejected stops the run (R4). A new epoch means the verifier rolled the run back: it is
+## rebuilt and plays on. Only the epoch says so (a run still Active at the same epoch is one whose death has not been stored
+## yet, or a summary read just before). A server without `final` (F10): a Won status is final (the server sets both at once).
+func _complete_waiting(run: RunController) -> void:
 	var delay := retry_base_seconds
-	var status := ""
 	while _run == run and _linked():
 		await drained()
+		if _run != run or not _linked() or run.state.status == RunState.ACTIVE:
+			return  # rebuilt meanwhile (a 1103 or a rollback): the run plays on
+		if _end_request.is_empty():
+			break  # a loss: its death is uploaded
 		var request := _end_request.duplicate()
 		request["epoch"] = epoch
 		var result := await _request("EndRun", [_run_id, WireJson.stringify(request)])
 		if result["ok"]:
-			status = str(result["data"]["status"])
 			break
 		if int(_code(result["error"])) == UPLOAD_INCOMPLETE:
 			await get_tree().create_timer(retry_base_seconds).timeout
 			continue
 		if int(_code(result["error"])) == RUN_ROLLED_BACK:
+			_release_completion(run)
 			await _rebuild_after_rollback(run)
 			return
 		if not retryable(result["error"]):
@@ -875,23 +903,42 @@ func _finish_win_waiting(run: RunController) -> void:
 			return
 		await _backoff(result["error"], delay)
 		delay = minf(delay * 2.0, retry_max_seconds)
-	while _run == run and status == "Verifying":
+	var ended_epoch := epoch
+	while _run == run and _linked():
 		await get_tree().create_timer(poll_seconds).timeout
+		if retired:
+			await _never
+		if _run != run or not _linked():
+			return
 		var summary := await get_run(_run_id)
-		if summary["ok"]:
-			status = str(summary["data"]["status"])
-			if status == "Active" or int(summary["data"].get("epoch", epoch)) != epoch:
-				# Spec run-verify 2.4: the verifier rolled the run back while it was waiting for its verdict.
-				_end_request = {}
-				await _rebuild_after_rollback(run)
-				return
-	if _run != run:
-		return
-	if status == "Won":
+		if _run != run or not summary["ok"] or not summary["data"] is Dictionary:
+			continue  # no answer: the wait stays (R5)
+		var data: Dictionary = summary["data"]
+		var status := str(data.get("status", ""))
+		var final := str(data.get("final", "None"))
+		if final == "None" and status in ["Won", "Rejected"]:
+			final = "Verified" if status == "Won" else "Rejected"   # F10: a server without the field
+		if final == "None" and int(data.get("epoch", ended_epoch)) != ended_epoch:
+			# Spec run-verify 2.4: the verifier rolled the run back while it waited (a terminal rollback is final: above).
+			_end_request = {}
+			_release_completion(run)
+			await _rebuild_after_rollback(run)
+			return
+		if final == "None":
+			continue
 		forget_save()
-		run.confirm_end(RunState.WON)
-	elif status != "":
-		run.stop_on_server_error("the server says the run is %s" % status)
+		if final == "Rejected" or status == "Rejected":
+			run.stop_on_server_error(rejected_text)
+		elif status == run.state.status:
+			run.confirm_end(status)
+		else:
+			run.stop_on_server_error(ENDED_ELSEWHERE)   # final as something else (abandoned elsewhere)
+		return
+
+
+## Spec run-completion R5: whether a save holds a run that ended (won or lost) but may not be final on the server yet.
+static func save_finished(saved: Dictionary) -> bool:
+	return str(saved.get("snapshot", {}).get("run", {}).get("status", "")) in [RunState.WON, RunState.LOST]
 
 
 # --- The local save and resume (spec 2.4) -------------------------------------------------------------------------
@@ -1001,6 +1048,20 @@ func resume_offline(run: RunController, content_index: ContentIndex) -> String:
 	return _load_save_into(run, content_index, saved)
 
 
+## Spec run-completion R7: continues the save of a run that ended (won or lost) but is not final yet, into its end wait: the
+## run loads at its end, what is left uploads (the queue, a win's end) and "Waiting for the server…" shows until the server says
+## it is final. Online or offline (no server ask first: the wait offers Go offline). "" or the error.
+func resume_completion(run: RunController, content_index: ContentIndex) -> String:
+	var saved := load_save()
+	if saved.is_empty() or not save_finished(saved):
+		return "no run to continue"
+	var damaged := RunState.save_pool_problem(saved)
+	if damaged != "":
+		return damaged
+	link(run, str(saved["runId"]))
+	return _load_save_into(run, content_index, saved)
+
+
 ## Rebuilds the run from GET /resume: the latest checkpoint snapshot, then the accepted actions after it replayed on a
 ## run of its own (no screens, no queue), checked against each action's state hash, then loaded into `run`.
 func _resume_from_server(run: RunController, content_index: ContentIndex) -> String:
@@ -1008,6 +1069,7 @@ func _resume_from_server(run: RunController, content_index: ContentIndex) -> Str
 	for attempt in maxi(resume_attempts, 1):
 		var result := await _request("Resume", [_run_id])
 		if not result["ok"]:
+			_resume_refused_code = int(_code(result["error"]))
 			return "resume: " + describe(result["error"])
 		data = result["data"]
 		if data["snapshot"] != null:
@@ -1077,7 +1139,7 @@ func _rebuild_after_conflict(run: RunController) -> void:
 		await run.battle_finished
 	var content_index := run.content
 	var wait := StringName("rebuild/" + _run_id)
-	begin_wait(wait, wait_rebuild_text)
+	begin_wait(wait, wait_server_text)
 	var error := await _resume_from_server(run, content_index)
 	end_wait(wait)
 	if error != "":
@@ -1099,11 +1161,16 @@ func _rebuild_after_rollback(run: RunController) -> void:
 	if run.current_battle != null:
 		await run.battle_finished
 	var wait := StringName("rebuild/" + _run_id)
-	begin_wait(wait, wait_rebuild_text)
+	begin_wait(wait, wait_server_text)
+	_resume_refused_code = 0
 	var error := await _resume_from_server(run, run.content)
 	end_wait(wait)
 	_rebuilding = false
-	if error != "":
+	if error != "" and _resume_refused_code == RUN_NOT_ACTIVE:
+		# Spec run-completion R4 (found in e2e completion_tamper): a rollback of a run no longer in play (lost, or past its
+		# rollbacks) is terminal: the server rejected the run, so it stops as rejected, not with the resume's raw refusal.
+		run.stop_on_server_error(rejected_text)
+	elif error != "":
 		run.stop_on_server_error(error)
 	else:
 		GameplayMessages.broadcast(GameplayMessageRouter.NOTIFICATION, NotificationMessage.make(rollback_text))
@@ -1117,10 +1184,9 @@ func _resumed(run: RunController, source: String) -> void:
 	if run.waiting_for_floor() >= 0:
 		_fetch_floor(run, _run_id, run.waiting_for_floor())
 	resumed.emit(source)
-	if not _end_request.is_empty():
-		_finish_win(run)
-	else:
-		_pump()
+	_pump()
+	if not _end_request.is_empty() or run.state.status == RunState.LOST:
+		_complete(run)   # spec run-completion R7: a finished run continued into its end wait
 
 
 ## Dev only (the console's `server conflict`, spec dev-tools E9): sends the last acknowledged action again with another
@@ -1143,12 +1209,21 @@ func dev_conflict() -> String:
 func begin_wait(key: StringName, text: String) -> void:
 	_waits.erase(key)
 	_waits[key] = text
+	if not _wait_started.has(key):
+		_wait_started[key] = Time.get_ticks_msec()   # a new text for the same wait keeps its start (spec run-completion R10)
 	waiting_changed.emit(waiting_text())
 
 
 func end_wait(key: StringName) -> void:
+	_wait_started.erase(key)
 	if _waits.erase(key):
 		waiting_changed.emit(waiting_text())
+
+
+## Spec run-completion R10: seconds since the newest wait began (-1 when the player waits on nothing).
+func newest_wait_seconds() -> float:
+	var key := newest_wait_key()
+	return -1.0 if key == &"" else (Time.get_ticks_msec() - int(_wait_started.get(key, Time.get_ticks_msec()))) / 1000.0
 
 
 ## A newly linked run: the waits of the run before it end (its retries may go on, but nobody waits on them).
@@ -1157,6 +1232,7 @@ func _end_run_waits() -> void:
 	for key in _waits.keys():
 		if String(key).contains("/"):
 			_waits.erase(key)
+			_wait_started.erase(key)
 	if _waits.size() != before:
 		waiting_changed.emit(waiting_text())
 
@@ -1193,7 +1269,7 @@ func release_cancelled(run_id: String) -> void:
 	_end_run_waits()
 	if _run != null and is_instance_valid(_run):
 		_run.journal = false
-		_run.verify_wins = false
+		_run.verify_ends = false
 
 
 func _linked() -> bool:
@@ -1260,10 +1336,10 @@ func _fetch_floor(run: RunController, run_id: String, floor_index: int) -> void:
 	# fetched in the background behind the rest stop.
 	var on_waiting := func(waiting_floor: int) -> void:
 		if waiting_floor == floor_index:
-			begin_wait(wait, wait_floor_text)
+			begin_wait(wait, wait_server_text)
 	run.floor_waiting.connect(on_waiting)
 	if run.waiting_for_floor() == floor_index:
-		begin_wait(wait, wait_floor_text)
+		begin_wait(wait, wait_server_text)
 	var result := await floor_seed_until_issued(run_id, floor_index, wait)
 	if is_instance_valid(run) and run.floor_waiting.is_connected(on_waiting):
 		run.floor_waiting.disconnect(on_waiting)

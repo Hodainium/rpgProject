@@ -50,6 +50,8 @@ func bind(context: UIContext) -> void:
 		refresh())
 	%GoOnline.text = go_online_text
 	%GoOnline.pressed.connect(_go_online)
+	# Spec run-completion R6: a run that ended and is not final is completed first (the warning), never abandoned by a new one.
+	%NewRun.before_open = func() -> bool: return not await context.main.offer_pending_completion()
 	context.main.server_changed.connect(_watch)
 	context.main.mode_changed.connect(_mode_changed)
 	%InboxPrompts.summary_changed.connect(_show_inbox)
@@ -177,6 +179,10 @@ func _show(info: Dictionary) -> void:
 
 func _continue() -> void:
 	if not _info.get("enabled", false):
+		return
+	if _info.get("completion", false):
+		# Spec run-completion R7: a run that ended and is not final goes straight to its end wait (no question to ask).
+		%Error.text = ctx.main.continue_completion()
 		return
 	var tag: String = _info["tag"]
 	var local: bool = tag == "Local"

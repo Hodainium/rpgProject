@@ -301,6 +301,46 @@ func test_a_1409_rereads_ownership_and_empties_the_slot() -> void:
 	check(not screen.get_node("%LockIn").disabled, "Lock in works again")
 
 
+## Spec run-completion R6 (F7): Lock in over a run that ended and is not final shows New run's warning; Cancel starts nothing
+## (the server's run is never abandoned) and Lock in works again.
+func test_class_pick_refuses_over_pending() -> void:
+	var bridge := _card_bridge(["card.hero.m1"])
+	var game := _game(bridge, true)
+	var screen := await _open(game)
+	var link: ServerLink = game.server
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(link.save_path().get_base_dir()))
+	var file := FileAccess.open(link.save_path(), FileAccess.WRITE)
+	file.store_string(JSON.stringify({"schemaVersion": 1, "runId": "r-lost", "player": link.player, "floorSeeds": {},
+		"snapshot": {"run": {"status": "Lost"}}, "queue": [], "lastAckedSeq": 6, "end": {}, "epoch": 0}))
+	file.close()
+	var lost := {"runId": "r-lost", "status": "Lost", "currentFloor": 0, "lastSeq": 6, "startedAt": "2026-12-12T12:00:00+00:00"}
+	bridge.answers["GetCurrentRun"] = [[true, null]]
+	bridge.answers["GetRun"] = [[true, lost]]
+	screen.party = [&"card.hero.a", &"card.hero.m1", &"", &""]
+	screen.get_node("%LockIn").pressed.emit()
+	var warning: UIConfirm = null
+	for i in 120:
+		for dialog in game.ui._stacks[&"UI.Layer.Modal"].screens():
+			if dialog is UIConfirm and dialog.get_node("%Text").text == game.pending_completion_text:
+				warning = dialog
+		if warning != null:
+			break
+		await _frames(1)
+	check(warning != null, "Lock in shows the warning")
+	if warning == null:
+		return
+	warning.decided.emit(false)   # Cancel
+	for i in 60:
+		if not screen.get_node("%LockIn").disabled:
+			break
+		await _frames(1)
+	eq(game.mode, "menu", "no run starts")
+	eq(bridge.of("StartRun").size(), 0, "nothing is started or abandoned")
+	check(FileAccess.file_exists(link.save_path()), "the pending run's save is kept")
+	check(not screen.get_node("%LockIn").disabled, "Lock in works again")
+	link.forget_save()
+
+
 # --- Validator and console ---------------------------------------------------------------------------------------------
 
 func test_preset_validator_codes() -> void:

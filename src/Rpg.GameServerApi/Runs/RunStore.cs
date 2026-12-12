@@ -42,7 +42,7 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
     IOptions<RunVerifyOptions> verify)
 {
     private const string SummaryColumns =
-        "run_id, player_id, status, current_floor, last_seq, ruleset_version, started_at, ended_at, epoch, verified_seq";
+        "run_id, player_id, status, current_floor, last_seq, ruleset_version, started_at, ended_at, epoch, verified_seq, final_fact";
 
     /// <summary>
     /// The player's run in progress, if any: its id and status (Active or Verifying). Read before Runs calls Economy (spec
@@ -347,6 +347,14 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
         return (long)(await command.ExecuteScalarAsync(ct))!;
     }
 
+    /// <summary>Spec run-completion R3: <c>runs.final_fact</c> as the summary's <see cref="RunFinal"/>.</summary>
+    private static RunFinal FinalOf(string finalFact) => finalFact switch
+    {
+        RunFacts.FinalVerified => RunFinal.Verified,
+        RunFacts.FinalRejected => RunFinal.Rejected,
+        _ => RunFinal.None,
+    };
+
     private static async Task<StoredRun?> ReadOneAsync(NpgsqlCommand command, CancellationToken ct)
     {
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -363,7 +371,8 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
             reader.GetString(5),
             reader.GetFieldValue<DateTimeOffset>(6),
             reader.IsDBNull(7) ? null : reader.GetFieldValue<DateTimeOffset>(7),
-            reader.GetInt32(8), reader.GetInt32(9)));
+            reader.GetInt32(8), reader.GetInt32(9),
+            reader.IsDBNull(10) ? RunFinal.None : FinalOf(reader.GetString(10))));
     }
 
     /// <summary>The step job as an outbox row (spec run-verify 2.1): written in the transaction that created the step (or

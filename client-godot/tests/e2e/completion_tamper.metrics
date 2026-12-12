@@ -1,0 +1,2 @@
+rpg_run_rollbacks_total\{[^}]*terminal="true"[^}]*\} 1( |$)
+rpg_run_final_delay_seconds_count\{[^}]*final="rejected"[^}]*status="rejected"[^}]*\} 1( |$)

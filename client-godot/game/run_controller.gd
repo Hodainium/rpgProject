@@ -36,8 +36,9 @@ signal floor_waiting(floor_index: int)
 signal actions_committed(requests: Array)
 ## Spec main-menu M5: a player action finished (every mode, journal or not): GameMain rewrites the local save.
 signal action_committed
-## Spec server-authority 2.3 (verify_wins on): the run was won; `end_request` is the RunEndRequest
-## {seq, status: "Won", runHash, snapshot}. run_ended("Won") follows only through confirm_end().
+## Spec server-authority 2.3, run-completion R2 (verify_ends on): the run ended and waits for the server; `end_request` is a
+## win's RunEndRequest {seq, status: "Won", runHash, snapshot}, or {} for a loss (its death went out with actions_committed,
+## just before). run_ended follows only through confirm_end().
 signal run_verifying(end_request: Dictionary)
 
 var content: ContentIndex
@@ -111,10 +112,10 @@ var _waiting_floor: Dictionary:
 			state.waiting_floor = value
 var _requested_floors: Array[int] = []
 ## Spec server-authority Part B (server mode, set by ServerLink.link): `journal` builds a RunActionRequest for every
-## logged entry (actions_committed); `verify_wins` holds a won run at "Verifying run…" until confirm_end(). Both off in
-## local mode, where nothing below runs and every log, hash and golden is unchanged.
+## logged entry (actions_committed); `verify_ends` holds a won or lost run (spec run-completion R2) until confirm_end(). Both
+## off in local mode, where nothing below runs and every log, hash and golden is unchanged.
 var journal: bool = false
-var verify_wins: bool = false
+var verify_ends: bool = false
 ## run_log entries already committed (the next one is seq _committed + 1), and each battle's conditions by battle id
 ## (they travel in the queued action only, never in run_log).
 var _committed: int = 0
@@ -3104,9 +3105,8 @@ func _end(status: String) -> void:
 		return
 	state.status = status
 	run_log.append({"type": "end", "status": status})
-	if status == RunState.WON and verify_wins:
-		_notify("Verifying run…")  # spec server-authority 2.3: run_verifying goes out with the commit
-		return
+	if verify_ends and status in [RunState.WON, RunState.LOST]:
+		return  # spec run-completion R2: run_verifying goes out with the commit; the pop-up shows the wait
 	_announce_end(status)
 
 
@@ -3163,7 +3163,7 @@ func _announce_resumed() -> void:
 		pickups_shown.emit(state.current_cell)
 
 
-## Spec server-authority 2.3: the server's verdict on a won run that waited at "Verifying run…" (verify_wins).
+## Spec server-authority 2.3, run-completion R2: the server says the run that waited (verify_ends) is final as `status`.
 func confirm_end(status: String) -> void:
 	if state != null and state.status == status:
 		_announce_end(status)
@@ -3184,6 +3184,7 @@ func _commit_after(result: Variant) -> Variant:
 		return result
 	var requests: Array = []
 	var end_request := {}
+	var lost := false
 	var hash := state.run_hash()
 	var snapshot: Dictionary = {}
 	for index in range(_committed, run_log.size()):
@@ -3203,6 +3204,7 @@ func _commit_after(result: Variant) -> Variant:
 		if entry["type"] == "end" and entry["status"] == RunState.WON:
 			end_request = {"seq": seq, "status": RunState.WON, "runHash": hash, "snapshot": snapshot}
 			continue
+		lost = lost or (entry["type"] == "end" and entry["status"] == RunState.LOST)
 		requests.append(RunWire.request(self, entry, seq, hash, snapshot if checkpoint else {},
 			_battle_conditions.get(entry.get("battleId", ""), {})))
 	_committed = run_log.size()
@@ -3211,6 +3213,8 @@ func _commit_after(result: Variant) -> Variant:
 		actions_committed.emit(requests)
 	if not end_request.is_empty():
 		run_verifying.emit(end_request)
+	elif lost and verify_ends:
+		run_verifying.emit({})   # spec run-completion R2: a loss waits like a win
 	return result
 
 
