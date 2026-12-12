@@ -1,6 +1,7 @@
 # Spec: challenges (slice 4j): the Challenges service, tiered and weekly challenges counted from verified facts on Kafka
 
-Status: **draft for review (2026-12-06), revised 2026-12-09 against what 4h built** (PRs #122-#131; section 9 lists every
+Status: **done (2026-12-12): Part A merged #140, Part B #141, the e2e interrupt cleanup #144; synced to the code 2026-12-12**
+(the as-built departures are sections 12 and 13; open: the Grafana row, section 5). Draft for review (2026-12-06), revised 2026-12-09 against what 4h built (PRs #122-#131; section 9 lists every
 change and the user's decisions) **and checked against what 4e built** (PRs #134-#136; section 11). Built after 4h `economy-split` (user, 2026-12-06: Economy's own service, its payouts from facts and the shared consumer
 host and relay come first) and after 4e `player-inbox` (user, 2026-12-09: the completion prompts are inbox messages,
 section 10). Builds on 4b `game-analytics` (the fact topics, `run.verified` above all, which
@@ -228,6 +229,8 @@ public sealed record ChallengesResponse(string WeekKey, DateTimeOffset WeekEndsA
     IReadOnlyList<ChallengeProgressDto> Weekly, IReadOnlyList<ChallengeProgressDto> Challenges);
 public sealed record ChallengeProgressDto(ChallengeEntry Entry, long Value, int TiersDone, long? NextThreshold,
     int RewardPerTier, string Currency, DateTimeOffset? LastCompletedAt);
+// LastCompletedAt (as built): the latest recorded_at of the entry's completions this cycle, when Challenges counted the tier;
+// the client has not read it since the NEW mark went (13.1).
 
 // src/Rpg.Contracts/Facts/ChallengeFacts.cs, beside EconomyFacts.cs (4h PR 5's layout)
 namespace Rpg.Contracts.Facts;
@@ -284,7 +287,8 @@ The roadmap's "chest run with the Pyromancer" is a win through **The Vault** (us
 - `challenge_weeks (week_key PK, entry_ids text[], pinned_by, pinned_at)`: only pinned weeks; others are drawn (J8).
 - `challenge_progress (player_id, challenge_id, cycle_key, value bigint, updated_at, PK (player_id, challenge_id, cycle_key))`.
 - `challenge_completions (id uuid PK, player_id, challenge_id, tier, cycle_key, reward_rule, rule_version, currency, amount,
-  run_id, source_event_id, completed_at, UNIQUE (player_id, challenge_id, tier, cycle_key))`.
+  run_id, source_event_id, completed_at, recorded_at DEFAULT now(), UNIQUE (player_id, challenge_id, tier, cycle_key))`,
+  indexed by player (as built: `recorded_at` is when Challenges counted it, the read's `LastCompletedAt`).
 - `challenge_processed_events (event_id PK, processed_at)`, `challenge_parked_events` (as 4b's `parked_events`).
 - `challenge_outbox` (the shared outbox table shape, J14; Economy's `0003_economy_outbox.sql` is the model, with its
   partial index for the gauges).
@@ -305,8 +309,8 @@ The roadmap's "chest run with the Pyromancer" is a win through **The Vault** (us
 |---|---|---|---|---|
 | `run.verified` | Runs → `rpg-challenges` (new group, earliest, manual commit after the transaction) | player | 12 (exists) | forever (exists) |
 | `challenge.facts` | Challenges (outbox; **created by Challenges**, as Economy creates `economy.facts`) → `rpg-economy-grants`, `rpg-inbox-challenges` (the Inbox, J11; it parks to its existing `inbox.dlq`, shared with `rpg-inbox-economy`); later Analytics (4k) | player | 12 (`Kafka:FactPartitions`) | forever (as G3) |
-| `challenges.dlq` | parked copies from `rpg-challenges` | player | 1 | 30 days |
-| `economy-grants.dlq` | parked copies from `rpg-economy-grants` | player | 1 | 30 days |
+| `challenges.dlq` | parked copies from `rpg-challenges` | player | `Kafka:FactDeadLetterPartitions` (4) | 30 days |
+| `economy-grants.dlq` | parked copies from `rpg-economy-grants` | player | `Kafka:FactDeadLetterPartitions` (4) | 30 days |
 
 JSON Schema for `ChallengeCompleted` committed under `src/Rpg.Contracts/Facts/schemas/` with the registry check (G11).
 Start order: Economy may start before Challenges has created `challenge.facts`; its grant consumer subscribes anyway and
@@ -317,12 +321,12 @@ topic as an error, Economy creates the topic too (same settings, create-if-missi
 ### 3.7 HTTP (public paths through the API's proxy, J13)
 | Endpoint | Auth | Answer |
 |---|---|---|
-| `GET /api/v1/challenges` | player | 200 `ChallengesResponse`; 503 1501 |
-| `PUT` / `GET /api/v1/admin/challenges/catalog` | `economy-admin` | 200 `ChallengeCatalogResponse` / the current version; 400 1601 |
+| `GET /api/v1/challenges` | player | 200 `ChallengesResponse` (no catalog yet: 200 with empty lists); 503 1501 |
+| `PUT` / `GET /api/v1/admin/challenges/catalog` | `economy-admin` | 200 `ChallengeCatalogResponse` / the current catalog as a `ChallengeCatalogRequest` (entries and pool, no version), 404 when there is none; 400 1601 |
 | `PUT /api/v1/admin/challenges/rewards/{ruleId}` | `economy-admin` | 200 `ChallengeRewardRuleResponse`; 400 1601 |
 | `PUT` / `DELETE /api/v1/admin/challenges/weeks/{weekKey}` | `economy-admin` | 200 / 204; 400 1601 |
 | `POST /api/v1/admin/challenges/redrive` | `ops-admin` | 202 |
-| `POST /api/v1/admin/economy-grants/redrive` (the Economy service, forwarded by `EconomyProxy`) | `ops-admin` | 202; 409 while settlement is paused |
+| `POST /api/v1/admin/economy-grants/redrive` (the Economy service, forwarded by `EconomyProxy`) | `ops-admin` | 202; 409 while settlement is paused or `EconomyGrants:Enabled` is false |
 
 `ChallengesProxy` maps exactly these paths (J13; a path not listed is never forwarded, `/internal/**` included) and
 forwards the bearer token unchanged; the service validates it. Rate limits as Economy's proxy (4b): the GET has none;
@@ -336,7 +340,7 @@ None (J15).
 - `Rpg.Challenges`: `ConnectionStrings:Challenges`, `Kafka:*` (as 4b), `Challenges:WeeklyCount` (3),
   `Challenges:WeeklyPartySize` (4), `Challenges:MaxBatch` / `BatchWait` / `MaxAttempts` (as 4b), `Challenges:SeedCatalog`
   and `Challenges:SeedRewardRules` (fill only an empty table), `Challenges:CycleClockOffset` (Development only, as 4d).
-- API: section `Challenges` (`ChallengesOptions`: `BaseUrl` `http://localhost:5300`, `ProxyTimeout` 30 s), validated on
+- API: section `Challenges` (`ChallengesOptions`: `BaseUrl` required, no default (Development sets `http://127.0.0.1:5300`), `ProxyTimeout` 30 s), validated on
   start; YARP is already in `Directory.Packages.props` (4b). Economy service: section `EconomyGrants` (`Enabled` true,
   `MaxAmount` 1,000: the cap, J6); `Settlement:Enabled` pauses the grants too (J12).
 - `Rpg.Challenges` also: `UseServiceTokenGuard()` with `Auth:PlayerClients`, readiness (Postgres required), Postgres
@@ -423,7 +427,10 @@ touched.
 | `rpg_challenge_facts_total` | Challenges | counter | `type` (fact type), `result` = `counted` \| `duplicate` \| `before_cutover` \| `no_match` \| `parked` |
 | `rpg_challenge_increments_total` | Challenges | counter | `criterion` (the six types) |
 | `rpg_challenge_completions_total` | Challenges | counter | `tab`, `cycle`, `paid` = `true` \| `false` |
-| `rpg_challenge_consume_batch_seconds` | Challenges | histogram | none |
+| `rpg_challenge_consume_batch_seconds` | Challenges | histogram | `mode` = `batch` \| `single` |
+| `rpg_challenge_reads_total` | Challenges | counter | `result` (as built) |
+| `rpg_challenge_admin_total` | Challenges | counter | `kind`, `result` (as built) |
+| `rpg_auth_rejected_total`, `rpg_auth_forbidden_total`, `rpg_redrives_total` | Challenges | counter | as the other services; `rpg_redrives_total` by `target` (as built) |
 | `rpg_challenge_fact_delay_seconds` | Challenges | histogram | none (verified fact `occurred-at` → counted) |
 | `rpg_outbox_*` (shared, J14) | Challenges | as Runs' and Economy's relays (PR 5 names) | `topic`; the scrape's `job` tells the services apart |
 | `rpg_economy_grants_total` | Economy | counter | `result` = `paid` \| `duplicate` \| `parked` |
@@ -431,14 +438,14 @@ touched.
 | `rpg_economy_gems_paid_total` (exists) | Economy | counter | none; grants add to it |
 | `rpg_economy_grants_parked` | Economy | gauge | none (rows in `economy_grant_parked_events`) |
 | `rpg_economy_consumer_*` (exists) | Economy | as 4h | the grant group's events by topic `challenge.facts` |
-| `rpg_challenge_consumer_*` | Challenges | as `rpg_economy_consumer_*` (`IFactConsumerMetrics`) | `type`, `topic` |
+| `rpg_challenge_consumer_*` | Challenges | as `rpg_economy_consumer_*` (`IFactConsumerMetrics`) | none (`batch_size`, `delay`, `commit_failures`, `dlq_failures`, as built) |
 | `rpg_proxy_requests_total` | API | counter | `route` = `challenges` \| `challenges-admin`, `status_class` |
 | `rpg_economy_consumer_lag{group}` (exists) | Economy | gauge | `EconomyLagMonitor.Watched` gains `rpg-economy-grants` on `challenge.facts` |
 | `rpg_challenge_consumer_lag{group}` | Challenges | gauge | its own lag monitor (`rpg-challenges` on `run.verified`), as Economy's |
 | `rpg_inbox_consumer_lag{group}` (exists, 4e) | Inbox | gauge | `InboxMonitor.Watched` gains `rpg-inbox-challenges` on `challenge.facts` |
 
 Never a challenge, enemy, class, player or week id as a label. Grafana: a "Challenges" row (both lags, counted-to-paid delay
-p95, completions per tab, parked on both sides). Alerts (with unit tests in `infra/prometheus/alerts.test.yml`, as 4h):
+p95, completions per tab, parked on both sides). **Not built yet** (sync 2026-12-12): no dashboard has it; for slice 6. Alerts (with unit tests in `infra/prometheus/alerts.test.yml`, as 4h):
 `ChallengesLagging`, `EconomyGrantsLagging` (excused while `rpg_economy_payouts_paused`, as `EconomyPayoutsLagging`),
 `EconomyGrantsParked` (any parked grant: money), `ChallengesDown` (`up{job="rpg-challenges"}`), `ChallengesFactsDeadLettered`
 (`rpg_outbox_dead_lettered{job="rpg-challenges"} > 0`, as `EconomyFactsDeadLettered`). 4e's `InboxLagging` already reads
@@ -447,8 +454,9 @@ p95, completions per tab, parked on both sides). Alerts (with unit tests in `inf
 ## 6. Test plan
 
 - **Contracts (pure):** goldens for every new record and the additive fields (an old golden without them is byte-identical);
-  the regenerated JSON Schemas; the event id vector; the week draw vectors (`challenge-week-vectors.json`: week key + pool →
-  ids, and week key + class pool → party).
+  the regenerated JSON Schemas; the event id vector (`challenge-id-vectors.json`); as built, the week draw vectors
+  (`challenge-week-vectors.json`: week key + pool → ids, and week key + class pool → party) live in `Rpg.Challenges.Tests`
+  (`ChallengeRulesTests.WeeklyPartyDraw_Vectors`), beside the draw they pin.
 - **Challenges (`tests/Rpg.Challenges.Tests`, new; Testcontainers Postgres + Redpanda):** `CriterionMatcher` per criterion
   type and filter; F1, F2, F5-F7, F9-F11, F13-F17, F21, F22, F24, F27; the catalog validator; one transaction for progress,
   completion and outbox (a failure injected after each insert rolls all back).
@@ -458,6 +466,9 @@ p95, completions per tab, parked on both sides). Alerts (with unit tests in `inf
 - **Runs (Testcontainers):** `ActionVerified` and `RunVerified` carry the new fields from the aggregator's transaction
   (chapters from the verified `next_floor` actions, kills inside `Facts` from the stored replay facts, milestones from
   `run_steps.verdict`, `RunStartedAt`, `EndedAt`); Economy's payout handler reads a `BattleFacts` with `Kills` unchanged.
+  As built: `ChallengeFactFieldTests` (kills: `AVerifiedBattle_CarriesItsReplayKills`), `PayoutTests.Payout_FactsWithKills_PayAsBefore`,
+  F9's `EconomyLinkTests.ChallengesDown_RunsUnaffected`; F18 is `test_battle_facts.gd::test_kills_come_from_the_replay`
+  (added 2026-12-12).
 - **Godot:** `test_battle_facts` (Kills against the C# golden), `test_run_milestones`, `test_challenge_catalog` (templates
   expand; validator `bad_challenge_catalog`), `test_challenge_row`, `test_challenges_screen`, `test_challenges_unavailable`, console commands.
 - **e2e (`tools/e2e.sh`), each with `#! challenges` (opt-in, 3.9; `challenges` and `challenges_kafka_down` also `#! inbox`, for the prompts):** `challenges` (a bot run in server mode with the full stack: kill tiers complete, the inbox's prompt messages match,
@@ -476,7 +487,7 @@ p95, completions per tab, parked on both sides). Alerts (with unit tests in `inf
 `rpg-inbox-challenges` group; (4) the catalog types and export, the console
   commands, e2e.
 - **Part B, UI (`feat/challenges-ui`):** the Godot components and screens on the framework, as the approved demo
-  (artifact "Challenges UI demo (4j)"), then a playtest.
+  (artifact "Challenges UI demo (4j)"), then a playtest. Both parts merged (#140, #141); section 13 for Part B.
 - With Part A: `specs/design/target-architecture.md` (the seventh service, the new topic), `specs/roadmap.md`, the system
   map and the root `CLAUDE.md` row for `src/Rpg.Challenges`.
 
@@ -629,15 +640,15 @@ Built in the order of 7. The user approved each departure below on 2026-12-09, b
     so two packs' `grunt`s would clash. The problem names both full ids and the fix (rename one of them, or `exclude_ids`); it is an error in
     `validate_content` and `test_content_valid`, and the export and `catalog put` refuse the catalog.
 
-**Done after Part B (2026-12-11):** `tools/e2e.sh`'s Ctrl-C cleanup drops the scenarios' Inbox and Analytics
+**Done after Part B (2026-12-11, #144):** `tools/e2e.sh`'s Ctrl-C cleanup drops the scenarios' Inbox and Analytics
 databases too, beside Runs', Economy's and Challenges' (found in review, user 2026-12-09), and stops every scenario's
 services from their pid files (testing it showed they outlived the interrupt on Windows and kept their ports), and deletes
 the run's Kafka topics and consumer groups (groups retried for up to 20 s: a killed member holds its group until its session ends).
 **Left for later:** `challenge_processed_events` retention, with the other processed tables in 7b. Ruleset routing comes in slice 9.
-Part B (`feat/challenges-ui`) adds the Challenges screen, the challenge rows and the client's 503 state. It also adds the prompt's name lookup over the
-expanded catalog (11.6): until then, a 4j prompt shows its id.
 
-## 13. Part B as built (`feat/challenges-ui`, 2026-12-09)
+## 13. Part B as built (`feat/challenges-ui`, 2026-12-10, merged #141)
+
+Seen live in the user's demo windows (2026-12-10/11); no separate playtest was held.
 
 **What exists**
 - **`ChallengeView`** (`game/challenges/challenge_view.gd`, pure, no nodes): the expanded catalog by id (`entries`, cached on the
@@ -654,7 +665,7 @@ expanded catalog (11.6): until then, a 4j prompt shows its id.
   content), `challenge_section` (gold header + rows), `challenges_screen` (inherits `menu_frame.tscn`: Back, the description
   window with the hovered row's words, title, the week line, gems, the tab strip, one scroll page per tab). It reads
   `GET /challenges`, then the collection only when the week has a weekly-party row (for the owned marks,
-  `ClassPickModel.ownership`), then the wallet. A failed read (503 1601 included) shows "Challenges are unavailable right now.";
+  `ClassPickModel.ownership`), then the wallet. A failed read (503 1501 included) shows "Challenges are unavailable right now.";
   offline, "You must be online to see challenges.". When the week ends while it is open, it reads once more.
 - **Main menu:** a plain `Challenges` `UIPushButton` under Collection (`needs_online`, the offline text); it reads nothing.
 - **Icons** copied from the pack and credited: `lorc/crossed-swords`, `lorc/sands-of-time`, `delapouite/calendar`,

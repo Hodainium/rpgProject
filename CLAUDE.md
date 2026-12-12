@@ -73,7 +73,7 @@ Do not describe or code against components listed as empty as though they exist.
 - **Run facts on Kafka (spec `game-analytics`, 2026-12-05; replaces the "no event log" of spec `drop-kafka`):** Runs publishes
   facts to Kafka (`run.actions`, `run.facts`, `run.verified`) through the outbox; Analytics consumes them (`Rpg.Analytics`,
   4b; leaderboards and the backfill in PR 3). The old domain events stay gone.
-- **Target architecture (decided 2026-11-29; built so far: 4i `kafka-jobs`, 4f, 4b, 4h `economy-split`, 4e `player-inbox` and 4j's backend):** under the stated premise that each service is owned by
+- **Target architecture (decided 2026-11-29; built so far: 4i `kafka-jobs`, 4f, 4b, 4h `economy-split`, 4e `player-inbox` and 4j `challenges`):** under the stated premise that each service is owned by
   a separate team, the system splits into Keycloak (identity, slice 4f), Runs (run authority), a stateless verifier pool,
   Economy (4h), Inbox (4e) and Analytics (4b), each with its own database. Kafka is the one messaging platform: facts
   between services and the verification jobs (4i `kafka-jobs`, keyed by step so a run's steps stay parallel; RabbitMQ

@@ -151,6 +151,24 @@ func test_kills_count_the_dead_enemies_in_the_server_shape() -> void:
 	eq(result["finalStateHash"], committed["finalStateHash"], "kills never change the hash")
 
 
+## Spec challenges F18: a tampered upload that claims extra kills (at the request's top, in its log or in its snapshot) changes
+## nothing: the replay computes `kills` from the battle it plays and never reads a claim.
+func test_kills_come_from_the_replay() -> void:
+	var clean: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(GOLDEN + "squad-seed-42.json"))
+	var forged: Dictionary = clean.duplicate(true)
+	var claim := [{"enemyId": "fixture.enemy.claimed", "count": 99}]
+	forged["facts"] = {"kills": claim}
+	forged["kills"] = claim
+	(forged["actionLog"] as Dictionary)["kills"] = claim
+	(forged["actionLog"] as Dictionary)["facts"] = {"kills": claim}
+	(forged["snapshot"] as Dictionary)["kills"] = claim
+	var honest := await replay(clean)
+	var result := await replay(forged)
+	eq(result.get("verdict"), honest.get("verdict"), "the claim neither passes nor fails the replay")
+	eq(WireJson.stringify(result["facts"]["kills"]), WireJson.stringify(honest["facts"]["kills"]), "the replay's own kills")
+	eq(result["finalStateHash"], honest["finalStateHash"], "the same battle")
+
+
 func test_a_lost_battle_counts_only_the_enemies_that_died() -> void:
 	var battle := _won_boss_battle()
 	battle.outcome = "Defeat"

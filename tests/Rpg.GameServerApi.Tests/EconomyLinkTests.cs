@@ -642,6 +642,34 @@ public class EconomyLinkTests(StackFixture stack)
         await client.GetInboxSummaryAsync(Ct);
     }
 
+    /// <summary>
+    /// F9: with Challenges down, a run is played as before: it starts, takes its actions, is abandoned and another starts; its facts
+    /// are written to the outbox for Challenges to count once it is back; and Runs never called Challenges on the way.
+    /// </summary>
+    [Fact]
+    public async Task ChallengesDown_RunsUnaffected()
+    {
+        // The relay off, so the facts stay in the outbox to be read here.
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: new Dictionary<string, string?> { ["Outbox:Enabled"] = "false" });
+        var client = await ClientAsync(factory, "alice");
+        factory.Challenges.Down = true;
+
+        var run = await client.StartFencedRunAsync(Start, Ct);
+        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start(), RunLog.Room(2)), Ct);
+        Assert.Equal(run.RunId, (await client.GetCurrentRunAsync(Ct))?.RunId);
+        await client.AbandonRunAsync(run.RunId, Ct);
+        var next = await client.StartFencedRunAsync(Start, Ct);
+
+        Assert.NotEqual(run.RunId, next.RunId);
+        foreach (var type in new[] { Rpg.Contracts.Facts.FactTypes.RunStarted, Rpg.Contracts.Facts.FactTypes.RunActionAccepted })
+        {
+            Assert.True(await ScalarAsync(factory,
+                $"SELECT count(*) FROM outbox WHERE type = '{type}' AND payload::text LIKE '%{run.RunId}%'") > 0, type);
+        }
+
+        Assert.Empty(factory.Challenges.Requests);
+    }
+
     /// <summary>3.7: the challenge paths need a token at the API and are never rate-limited (no bucket, however many calls).</summary>
     [Fact]
     public async Task ChallengesProxy_AnonymousAndNoRateLimit()
