@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Rpg.Contracts.Battle;
 using Rpg.Contracts.Facts;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
@@ -145,6 +146,38 @@ public class ChallengeFactFieldTests(StackFixture stack)
         Assert.Equal(["milestone.a"], actions.Single(a => a.Payload.Seq == 2).Payload.Milestones);
         Assert.Equal(["milestone.b"], actions.Single(a => a.Payload.Seq == 5).Payload.Milestones);
         Assert.All(actions.Where(a => a.Payload.Seq is not (2 or 5)), a => Assert.Null(a.Payload.Milestones));
+    }
+
+    /// <summary>
+    /// Spec 6: a verified battle's <c>ActionVerified.Facts</c> carry the kills its stored replay verdict reported (what Challenges
+    /// counts), as the replay wrote them; an action that is not a battle has no facts.
+    /// </summary>
+    [Fact]
+    public async Task AVerifiedBattle_CarriesItsReplayKills()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
+        var client = await ClientAsync(factory, "dave");
+        var run = await client.StartFencedRunAsync(Start, Ct);
+        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start(), RunLog.Battle(run.RunId, 2)), Ct);
+        await ExecuteAsync(factory, $$$"""
+            UPDATE battle_sessions SET status = 'Verified', verdict = '{"outcome":"Victory","facts":{"encounterId":"fixture.encounter.duel",
+              "bossIds":[],"partyCharacterIds":["fixture.character.duelist"],
+              "kills":[{"enemyId":"fixture.enemy.grunt","count":2},{"enemyId":"fixture.enemy.mage","count":1}]}}'::jsonb
+            WHERE run_id = '{{{run.RunId}}}' AND run_seq = 2
+            """);
+        var player = Guid.Parse((await ScalarTextAsync(factory, $"SELECT player_id::text FROM runs WHERE run_id = '{run.RunId}'"))!);
+        await using (var connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync(Ct))
+        await using (var transaction = await connection.BeginTransactionAsync(Ct))
+        {
+            await RunFacts.ActionsVerifiedAsync(connection, transaction, player, Guid.Parse(run.RunId), 1, 2, DateTimeOffset.UtcNow, Ct);
+            await transaction.CommitAsync(Ct);
+        }
+
+        var actions = await OutboxAsync<ActionVerified>(factory, FactTypes.ActionVerified);
+        var battle = actions.Single(a => a.Payload.Seq == 2).Payload;
+        Assert.Equal([new KillCount("fixture.enemy.grunt", 2), new KillCount("fixture.enemy.mage", 1)], battle.Facts!.Kills!);
+        Assert.Equal("fixture.encounter.duel", battle.Facts.EncounterId);
+        Assert.Null(actions.Single(a => a.Payload.Seq == 1).Payload.Facts);
     }
 
     /// <summary>A run that picked no chapter says so (an empty list, not a missing field: Challenges reads "no route").</summary>

@@ -47,6 +47,25 @@ public class PayoutTests(StackFixture stack)
         Assert.Equal(1L, await factory.ScalarAsync<long>("SELECT count(*) FROM accounts WHERE player_id = $1", player));
     }
 
+    /// <summary>
+    /// Spec challenges 6: the payout reads a <c>BattleFacts</c> that carries <c>Kills</c> (additive, 4j) exactly as one without:
+    /// the same boss win pays the same, and the kills are Challenges' to count, not Economy's.
+    /// </summary>
+    [Fact]
+    public async Task Payout_FactsWithKills_PayAsBefore()
+    {
+        await using var factory = await RulesAsync(stack);
+        var player = Guid.NewGuid();
+        var withKills = Lich with { Kills = [new KillCount("boss.lich", 1), new KillCount("enemy.grunt", 3)] };
+
+        var results = await factory.Handler.HandleBatchAsync([KafkaFacts.Verified(player, Guid.NewGuid(), 2, withKills)], Ct);
+
+        Assert.Equal([FactResults.Processed], results);
+        Assert.Equal(10, await WalletAsync(factory, player));
+        Assert.Equal(1L, await factory.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
+        Assert.Equal(1L, await factory.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
+    }
+
     /// <summary>F3 (acceptance scenario 1): a fact delivered twice is skipped by its id; without that guard the mark and key hold.</summary>
     [Fact]
     public async Task Payout_DuplicateFact_PaysOnce()
