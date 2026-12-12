@@ -1,6 +1,6 @@
 # Spec: analytics-economy: Analytics reads the economy and challenge facts
 
-Slice 4k (roadmap "Next up" 1; added 2026-12-06, user). Status: **built 2026-12-12** on `feat/analytics-economy` (reviewed and accepted by the user 2026-12-12; what the build
+Slice 4k (roadmap "Next up" 1; added 2026-12-06, user). Status: **done**, merged 2026-12-12 (#147; reviewed and accepted by the user 2026-12-12; what the build
 added or decided beyond the text: section 9).
 Builds on `game-analytics` (4b: the service, its store, views, read API), `economy-split` (4h: `economy.facts`) and
 `challenges` (4j: `challenge.facts`). The Godot client does not change.
