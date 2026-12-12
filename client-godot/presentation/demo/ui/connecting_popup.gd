@@ -9,8 +9,6 @@ extends UIScreen
 
 ## Seconds a wait lasts before the pop-up shows.
 @export var show_after_seconds: float = 0.3
-## Seconds an account action (buy, open, dust, craft) reconnects before Go offline shows (0: as soon as it reconnects).
-@export var give_up_after: float = 0.0
 @export var go_offline_text: String = "Go offline"
 ## Spec account-session 2.3: another login holds the account (1412).
 @export var replaced_text: String = "Your account was opened somewhere else."
@@ -122,17 +120,11 @@ func shows_replaced() -> bool:
 	return %Replaced.visible
 
 
-## For the account's own wait once it reconnects (after `give_up_after`), and for Go online's sign-in; another wait on top
-## (a run's) keeps its pop-up as is.
+## Spec run-completion R9, R10: GameMain decides (the waits that offer it, after ServerLink.go_offline_after_seconds).
 func _offers_go_offline_now() -> bool:
 	if _server == null or not is_instance_valid(_server):
 		return false
-	if _main == null or _main.mode != "menu":
-		return false  # review fix: Go offline works from the main menu only
-	var key := _server.newest_wait_key()
-	if key == GameMain.GO_ONLINE_WAIT or key == ServerLink.START_WAIT_KEY:
-		return true  # spec economy-split 3.9: a run start the server refuses 503 (Economy down) waits like any unreachable server
-	return key == CardAccount.WAIT_KEY and _server.account_reconnecting_seconds() >= give_up_after
+	return _main != null and _main.go_offline_offered()
 
 
 func _go_offline() -> void:

@@ -275,8 +275,9 @@ public static class RunEndpoints
             return Results.NoContent();
         }
 
+        // Only the pointer: the summary is filled by the next read by id, which notes its change counter before Postgres
+        // (spec run-completion 3.2); this read did not know the run's id before it read.
         await cache.SetCurrentAsync(player.Id, Guid.Parse(current.Summary.RunId));
-        await cache.SetSummaryAsync(current);
         return Results.Ok(current.Summary);
     }
 
@@ -293,7 +294,8 @@ public static class RunEndpoints
     internal static async Task<StoredRun?> ReadAsync(Guid runId, RunStore store, RunSummaryCache cache,
         RpgMetrics metrics, CancellationToken ct)
     {
-        if (await cache.GetSummaryAsync(runId) is { } cached)
+        var read = await cache.ReadSummaryAsync(runId);
+        if (read.Cached is { } cached)
         {
             metrics.CacheRead("run", "redis");
             return cached;
@@ -303,7 +305,7 @@ public static class RunEndpoints
         metrics.CacheRead("run", stored is null ? "missing" : "postgres");
         if (stored is not null)
         {
-            await cache.SetSummaryAsync(stored);
+            await cache.SetSummaryAsync(stored, read.Generation);   // only if no write came in between (spec run-completion 3.2)
         }
 
         return stored;

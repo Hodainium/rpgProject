@@ -3,6 +3,7 @@ using Npgsql;
 using Rpg.Contracts.Analytics;
 using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Migrations;
+using Rpg.GameServerApi.Runs;
 using Rpg.GameServerApi.Observability;
 using Rpg.Verification;
 using Rpg.Hosting.Facts;
@@ -50,7 +51,7 @@ public sealed class BackfillOptions
 /// it finished, and two instances never run the same batch. Re-running it is harmless (deterministic ids, G5).
 /// </summary>
 public sealed class FactBackfill(NpgsqlDataSource dataSource, MigrationRunner migrations, IOptions<BackfillOptions> options,
-    TimeProvider clock, ILogger<FactBackfill> logger) : BackgroundService
+    TimeProvider clock, RunSummaryCache cache, ILogger<FactBackfill> logger) : BackgroundService
 {
     /// <summary>What one step did.</summary>
     public enum StepResult
@@ -193,6 +194,8 @@ public sealed class FactBackfill(NpgsqlDataSource dataSource, MigrationRunner mi
 
         await transaction.CommitAsync(ct);
         factTally.Commit();   // the fact counters, now the transaction committed
+        // Spec run-completion 3.2: the backfill can set an old run's final_fact; its cached summary must not keep a stale Final.
+        await cache.InvalidateAsync([.. runs.Select(RunSummaryCache.SummaryKey)]);
         logger.LogInformation("Backfilled {Runs} runs ({Rows} outbox rows), up to run {RunId}", runs.Count, rows, runs[^1]);
         return StepResult.Batch;
     }

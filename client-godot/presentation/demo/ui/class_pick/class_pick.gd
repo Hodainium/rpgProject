@@ -218,6 +218,14 @@ func lock_in() -> void:
 		return
 	_starting = true
 	_show_footer()
+	# Spec run-completion R6: a run that ended and is not final is never abandoned by a new start (the same warning as New run).
+	if await ctx.main.offer_pending_completion():
+		if is_instance_valid(self):
+			_starting = false
+			_show_footer()
+		return
+	if not is_instance_valid(self):
+		return
 	var continuable: Dictionary = await ctx.main.can_continue()
 	if not is_instance_valid(self):
 		return

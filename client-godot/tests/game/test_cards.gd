@@ -534,11 +534,11 @@ func test_a_cancelled_run_stops_uploading_and_loses_its_save() -> void:
 	_nodes.append(run)
 	eq(run.start_server_run(fixtures(), ["fixture.character.knight"], "run-9", 5150, &"fixture.run.two_floors"), "", "a server run")
 	link.link(run, "run-9")
-	check(run.journal and run.verify_wins, "linked: journalled and held for the verdict")
+	check(run.journal and run.verify_ends, "linked: journalled and held for the verdict")
 	link.release_cancelled("another-run")
 	check(run.journal, "another run's cancel changes nothing here")
 	link.release_cancelled("run-9")
-	check(not run.journal and not run.verify_wins, "cancelled: no more uploads, no verdict to wait for")
+	check(not run.journal and not run.verify_ends, "cancelled: no more uploads, no verdict to wait for")
 	check(link.queued().is_empty(), "the queue is dropped")
 	check(not FileAccess.file_exists(link.save_path()), "and there is no save to continue")
 
@@ -806,9 +806,13 @@ func _write_save(link: ServerLink, run_id: String, last_acked: int, end: Diction
 	file.close()
 
 
-func test_continue_offers_a_verifying_run_only_from_a_save_that_holds_its_end() -> void:
+## Spec card-collection 3.6, run-completion R7: a run that ended and is not final is continued from its save into the end wait; a
+## save the server has moved past, or of a run the server no longer has, is dropped and not offered.
+func test_continue_offers_a_finished_run_only_from_a_current_save() -> void:
 	var bridge := FakeBridge.new()
-	bridge.answers["GetCurrentRun"] = [[true, {"runId": "r-9", "status": "Verifying", "currentFloor": 0, "lastSeq": 6, "startedAt": "2026-11-09T12:00:00+00:00"}]]
+	var verifying := {"runId": "r-9", "status": "Verifying", "currentFloor": 0, "lastSeq": 6, "startedAt": "2026-11-09T12:00:00+00:00"}
+	bridge.answers["GetCurrentRun"] = [[true, verifying]]
+	bridge.answers["GetRun"] = [[true, verifying]]
 	var session := _server_session(bridge)
 	var game: GameMain = session[0]
 	var link: ServerLink = session[2]
@@ -816,21 +820,22 @@ func test_continue_offers_a_verifying_run_only_from_a_save_that_holds_its_end() 
 	var without_save: Dictionary = await game.can_continue()
 	check(not without_save["enabled"] and without_save["reason"] == "verifying", "no save: there is nothing to show but the wait is not ours: %s" % [without_save])
 
-	_write_save(link, "r-9", 6, {})
-	var no_end: Dictionary = await game.can_continue()
-	check(not no_end["enabled"] and no_end["reason"] == "verifying", "a save without the end request cannot resume the wait")
-
 	_write_save(link, "r-9", 3, {"seq": 4, "status": "Won", "runHash": "h", "snapshot": {}})
 	var behind: Dictionary = await game.can_continue()
-	check(not behind["enabled"], "a save behind the server's log is not offered (resume_into would refuse it)")
+	check(not behind["enabled"], "a save behind the server's log is not offered")
+	check(link.load_save().is_empty(), "and is dropped (the server holds all of it)")
 
+	bridge.answers["GetRun"] = [[false, {"status": 404, "errorCode": null, "title": "Run not found", "detail": ""}], [true, verifying]]
 	_write_save(link, "other-run", 6, {"seq": 7, "status": "Won", "runHash": "h", "snapshot": {}})
 	var other: Dictionary = await game.can_continue()
-	check(not other["enabled"], "another run's save is not offered")
+	check(not other["enabled"], "a save of a run the server does not have is not offered")
+	check(link.load_save().is_empty(), "and is dropped")
 
 	_write_save(link, "r-9", 6, {"seq": 7, "status": "Won", "runHash": "h", "snapshot": {}})
 	var ready: Dictionary = await game.can_continue()
-	check(ready["enabled"] and ready["tag"] == "Synced" and ready["subtitle"].contains("waiting for the server"), "a current save with its end request: %s" % [ready])
+	check(ready["enabled"] and ready.get("completion", false) and ready["tag"] == "Synced" \
+		and ready["subtitle"].ends_with("not completed"), "a current save of the finished run: %s" % [ready])
+	check(await game.pending_completion(), "New run sees it too")
 	forget_save(link)
 
 

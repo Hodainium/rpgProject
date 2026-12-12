@@ -507,7 +507,7 @@ func test_stairs_wait_shows_while_offline() -> void:
 	link.link(run, RUN_ID)
 	run.state.boss_cleared = true
 	run.next_floor()
-	eq(link.waiting_text(), link.wait_floor_text, "the stairs wait on the server")
+	eq(link.waiting_text(), link.wait_server_text, "the stairs wait on the server")
 	check(await _until(func() -> bool: return run.state.floor_index == 1), "the floor starts once the seed is in")
 	eq(link.waiting_text(), "", "and nothing waits any more")
 
@@ -529,7 +529,7 @@ func test_connecting_wait_starts_after_the_rest_stop() -> void:
 	eq(link.waiting_text(), "", "and nothing waits yet")
 	run.state.event = {}  # the rest stop ends
 	run.enter_floor(1)
-	eq(link.waiting_text(), link.wait_floor_text, "the wait starts when the run stands at the missing seed")
+	eq(link.waiting_text(), link.wait_server_text, "the wait starts when the run stands at the missing seed")
 
 
 ## Spec playtest-fixes B10: connected once signed in and answered; not when the server stops answering.

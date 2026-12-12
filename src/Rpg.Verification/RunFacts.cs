@@ -378,9 +378,15 @@ public static class RunFacts
             }
         }
 
-        if (await ClaimFinalAsync(connection, transaction, runId, FinalVerified, ct) is FinalClaim.Taken)
+        var claim = await ClaimFinalAsync(connection, transaction, runId, FinalVerified, ct);
+        if (claim is FinalClaim.Taken)
         {
             return false;
+        }
+
+        if (claim is FinalClaim.New && verifiedAt is null)
+        {
+            await FinalDelayAsync(connection, transaction, runId, FinalVerified, run, now, ct);
         }
 
         long partyMoves;
@@ -449,10 +455,21 @@ public static class RunFacts
     public static async Task<bool> RunRejectedIfRejectedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         Guid runId, string reason, DateTimeOffset now, CancellationToken ct, DateTimeOffset? rejectedAt = null)
     {
-        if (await ReadRunAsync(connection, transaction, runId, ct) is not { Status: nameof(RunStatus.Rejected) } run
-            || await ClaimFinalAsync(connection, transaction, runId, FinalRejected, ct) is FinalClaim.Taken)
+        if (await ReadRunAsync(connection, transaction, runId, ct) is not { Status: nameof(RunStatus.Rejected) } run)
         {
             return false;
+        }
+
+        var claim = await ClaimFinalAsync(connection, transaction, runId, FinalRejected, ct);
+        if (claim is FinalClaim.Taken)
+        {
+            return false;
+        }
+
+        if (claim is FinalClaim.New && rejectedAt is null)
+        {
+            // A rejected run's status is Rejected by now (the outcome it was ending with is not kept): its status label is "rejected".
+            await FinalDelayAsync(connection, transaction, runId, FinalRejected, run, now, ct);
         }
 
         var written = await InsertOneAsync(connection, transaction, FactIds.RunRejected(runId), FactTypes.RunRejected, run.PlayerId,
@@ -463,6 +480,36 @@ public static class RunFacts
         }
 
         return written;
+    }
+
+    /// <summary>
+    /// Spec run-completion 5: <c>rpg_run_final_delay_seconds</c>, once per run (on the claim that set its final fact, live path
+    /// only: the backfills pass their own times and are not counted). From when the server received the run's last action (a
+    /// win's end, a loss's death) for Won and Lost, else its <c>ended_at</c> (Abandoned, Rejected): a won run's <c>ended_at</c> is set only
+    /// when it becomes Won, so it would hide the wait.
+    /// </summary>
+    private static async Task FinalDelayAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId, string fact,
+        RunRow run, DateTimeOffset now, CancellationToken ct)
+    {
+        var from = run.EndedAt;
+        if (run.Status is nameof(RunStatus.Won) or nameof(RunStatus.Lost))
+        {
+            // Only there is the last seq the end itself (a win's end, a loss's death); an abandoned or rejected run's last
+            // action can be hours older than its end.
+            await using var select = new NpgsqlCommand(
+                "SELECT received_at FROM run_actions WHERE run_id = $1 AND seq = $2", connection, transaction);
+            select.Parameters.Add(new NpgsqlParameter { Value = runId });
+            select.Parameters.Add(new NpgsqlParameter { Value = run.LastSeq });
+            if (await select.ExecuteScalarAsync(ct) is DateTime received)
+            {
+                from = new DateTimeOffset(received, TimeSpan.Zero);
+            }
+        }
+
+        if (from is { } start)
+        {
+            FactMetrics.RunFinalDelay(fact, run.Status.ToLowerInvariant(), Math.Max(0, (now - start).TotalSeconds));
+        }
     }
 
     /// <summary><c>rpg_final_facts_total</c> (spec economy-split 5): fact verified | rejected, reason none | replay | operator.</summary>

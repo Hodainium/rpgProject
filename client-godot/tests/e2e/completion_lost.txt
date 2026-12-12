@@ -1,0 +1,13 @@
+# Spec run-completion R1-R3 (F9) end to end: a loss online waits on "Waiting for the server…" until the server says the run is
+# final, then shows the end screen. A lone medic loses the fixtures' first floor on every seed (no cheat in the log). The worker
+# starts only after the death, so the wait is seen before anything can be verified; then the run's last step is verified,
+# final_fact is set, the client reads `final` and ends. The final-delay histogram counts the run once (lost, verified).
+#! env Monitors__Interval=00:00:01
+new fixture.character.medic run=fixture.run.two_floors
+wait run
+autorun policy=smart
+expect status Lost
+wait popup Waiting 30
+server completion
+e2e worker-start 120
+wait ended 240
