@@ -28,7 +28,7 @@ weekly_pool = true
 script = ExtResource("3_tpl")
 source = 3
 id_pattern = "weekly.{class}.{chapter}"
-name_pattern = "Win through {chapter} with the {class}"
+name_pattern = "Win through {chapter} with {class}"
 entry = SubResource("Pattern_weekly")
 
 [sub_resource type="Resource" id="Entry_week_party"]
@@ -153,7 +153,7 @@ icon_key = "completions"
 script = ExtResource("3_tpl")
 source = 1
 id_pattern = "win.class.{class}"
-name_pattern = "Win with the {class}"
+name_pattern = "Win with {class}"
 entry = SubResource("Pattern_class")
 
 [sub_resource type="Resource" id="Entry_red_moon"]
