@@ -2,6 +2,8 @@
   <!-- Central package versions, all pinned exactly. client-godot/ opts out (see its Directory.Packages.props). -->
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <!-- A PackageVersion below also pins that package where it comes in transitively (the security pins below need it). -->
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup>
     <!-- Server -->
@@ -13,6 +15,9 @@
     <PackageVersion Include="Yarp.ReverseProxy" Version="2.3.0" />
     <!-- Spec player-auth A9: bearer tokens from the Keycloak realm (RS256, keys from its JWKS). -->
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.13" />
+    <!-- Security pin (transitive through Microsoft.IdentityModel.Tokens): GHSA-jhxf-6qff-p2jg / CVE-2026-128145, a .NET
+         denial of service fixed in 10.0.16. Drop it once the JWT packages bring 10.0.16 or later themselves. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.20.0" />
     <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.20.0" />
     <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.20.0" />
