@@ -25,9 +25,11 @@ const RARITY_ORDER: Array[String] = ["common", "rare", "epic", "legendary", "myt
 @export var face: StringName = &"grimoire"
 ## Overrides frame and outline for Item.Corrupted cards (the rarity gem stays). Used only when `corrupted_as` is empty.
 @export var corrupted: CardRarityLook
-## Void (Item.Corrupted) cards are drawn with this rarity's look: its frame, backdrop and effects (user, 2026-11-18: "Void cards
-## show as legendaries"); the set symbol keeps the card's real rarity colour. Empty: the `corrupted` look (the magenta glow).
-@export var corrupted_as: StringName = &"legendary"
+## The look Void (Item.Corrupted) cards wear: OWN_RARITY (the default since the user's 2026-12-11 call "only legendaries should
+## have that effect": an Epic Void card looks Epic), a rarity's name (its frame, backdrop and effects for every Void card; the
+## 2026-11-18 "Void cards show as legendaries" was "legendary"), or empty for the `corrupted` look (the magenta glow).
+@export var corrupted_as: StringName = OWN_RARITY
+const OWN_RARITY: StringName = &"own"
 ## A Void card's glyph colour (the one thing that sets it apart; other glyphs are the face's ivory).
 ## The user's pick of 2026-11-18 (option C of six): a near-black "void" glyph in a magenta glow.
 @export var corrupted_glyph: Color = Color(0.07, 0.0, 0.10)

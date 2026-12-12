@@ -23,7 +23,7 @@ floor in the style of Risk of Rain 2's pickups:
 | White | The model, a thin outline, a faint ground glint | Common: the rim, a faint floor glow, a few soft motes |
 | Green | A glowing outline, motes rising, a soft glow under it | Rare: a brighter rim, a faint floor disc, more motes |
 | Red | Luminous ribbons spiralling up, a bright glow pool | Epic: + sparks; Legendary: + ribbons spiralling up and a bright glow pool |
-| Void | A magenta outline and wisps on a dark item | Corrupted (`Item.Corrupted`): magenta at the Legendary tier, whatever its rarity |
+| Void | A magenta outline and wisps on a dark item | Corrupted (`Item.Corrupted`): magenta at its rarity's tier (user, 2026-12-11; was the Legendary tier) |
 
 3. **A floating label** with the name and, on a shop shelf, the price ("Battle Horn (5)"), the same for cards, keys and armor.
 
@@ -60,7 +60,7 @@ and a drop flash on chest items: the aura as built, no wisps, no flash. Section 
      an item look (`_beside_cards`); an armor piece plays the item aura at its rarity's tier (`_armor_aura`);
    - no item look → today's gold cube (a content set without the look still plays).
 2. `ItemPropView.for_item` reads the item's card face (`CardFaces.face_of` on its catalog row, with `CardStyle.current()`), its
-   tier (`ItemCardLook.tier_of`: the rarity tag, or the void tier for a corrupted item) and colour (the floor map, or `void_color`),
+   tier (`ItemCardLook.tier_of`: the rarity tag; `void_tier` overrides it for a corrupted item only when 0 or more) and colour (the floor map, or `void_color`),
    builds the card (`CardView3D` with its back) on a turning, bobbing holder, sets the rim, plays the aura with `color` and `tier`,
    and adds the label (`ItemPropView.label_for`).
 3. When the view is ready, the card **bakes** its face and back once into mipmapped textures (`CardView3D.bake`): a 4.7.2
@@ -95,7 +95,7 @@ enum LabelMode { NAME_AND_PRICE, PRICE_ONLY, NONE }
 @export var tier_by_rarity: Dictionary[StringName, int]   # Item.Rarity.* -> 0..3
 @export var void_tag: StringName = &"Item.Corrupted"
 @export var void_color: Color = Color(1.0, 0.25, 0.85)
-@export var void_tier: int = 3
+@export var void_tier: int = -1   # -1: the rarity's tier (user, 2026-12-11; was 3)
 @export var label: LabelMode = LabelMode.NAME_AND_PRICE
 @export var label_height: float = 1.6
 ```
@@ -165,7 +165,7 @@ content and style cannot fail them):
 - tiers by rarity, the corrupted override, an untagged item, the rim energy table;
 - the label modes and `label_for` with the session override;
 - an item as its card: its own face, the back, tier, floor-map colour, rim, aura and its parameters, label, size; a corrupted
-  item in magenta at the void tier;
+  item in magenta at its rarity's tier;
 - the room view: an item drawn as its card, a key and armor labelled like the cards at the cards' height, armor on the item aura
   at its tier, no item look → the cube path;
 - a pickup turning around its middle, its label risen along the camera's up and as high as a straight rise, and following the

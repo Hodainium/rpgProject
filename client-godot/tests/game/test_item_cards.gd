@@ -102,7 +102,11 @@ func test_tiers_follow_rarity_and_corrupted_overrides_it() -> void:
 	eq(look.tier_of([&"Item.Rarity.Rare"]), 1, "Rare")
 	eq(look.tier_of([&"Item.Rarity.Epic"]), 2, "Epic")
 	eq(look.tier_of([&"Card.Set.Core", &"Item.Rarity.Legendary"]), 3, "Legendary, whatever comes first")
-	eq(look.tier_of([&"Item.Rarity.Common", &"Item.Corrupted"]), look.void_tier, "corrupted takes the void tier over its rarity")
+	eq([look.tier_of([&"Item.Rarity.Epic", &"Item.Corrupted"]), look.tier_of([&"Item.Corrupted", &"Item.Rarity.Legendary"])], [2, 3],
+		"corrupted keeps its rarity's tier by default (user, 2026-12-11)")
+	look.void_tier = 3
+	eq(look.tier_of([&"Item.Rarity.Common", &"Item.Corrupted"]), 3, "a set void tier wins over the rarity")
+	look.void_tier = -1
 	eq(look.tier_of([]), 0, "no rarity: tier 0")
 	check(look.rim_energy(3) > look.rim_energy(0), "the rim glows brighter at a higher tier")
 	eq(look.rim_energy(9), look.rim_energy(3), "a tier past the table takes the last value")
@@ -140,7 +144,7 @@ func test_an_item_is_its_card_with_rim_aura_and_label() -> void:
 	eq(view.label_node.text, "t.rare (15)", "name and price")
 	check(is_equal_approx(view.card.card_height, registry.item_look().size), "the card at the look's size")
 	var dark: ItemPropView = _keep(ItemPropView.for_item(registry.item_look(), content, &"t.void", registry))
-	check(dark.corrupted and dark.tier == registry.item_look().void_tier, "a corrupted item at the void tier")
+	check(dark.corrupted and dark.tier == 2, "a corrupted Epic item at the Epic tier")
 	eq(dark.colour, registry.item_look().void_color, "in magenta, whatever its rarity")
 	eq(dark.label_node.text, "t.void", "free: its name only")
 

@@ -204,6 +204,20 @@ func test_the_face_fills_every_card() -> void:
 		"Legendary: the gold sheen")
 	eq([by_rarity["mythic"].get_node("%Mythic").visible, by_rarity["mythic"].get_node("%Prism").visible], [true, true],
 		"Mythic: glitter over the opal frame")
+	# User, 2026-12-11: a Void card wears its own rarity (only a Legendary has the gold sheen) and keeps its void glyph.
+	for rarity in ["epic", "legendary"]:
+		var void_face := CardFace.new()
+		void_face.id = "card.test.void_" + rarity
+		void_face.name = rarity
+		void_face.rarity = rarity
+		void_face.corrupted = true
+		var void_view: CardFaceView = scene.instantiate()
+		void_view.animate = false
+		host.add_child(void_view)
+		_nodes.append(void_view)
+		void_view.show_face(void_face, style)
+		eq([void_view.shown_rarity(), void_view.get_node("%Foil").visible, void_view.get_node("%Glow").visible],
+			[rarity, rarity == "legendary", false], "a Void %s card looks %s" % [rarity, rarity])
 	var hero: CardFace = faces["card.hero.a"]
 	var named: CardFaceView = scene.instantiate()
 	host.add_child(named)
