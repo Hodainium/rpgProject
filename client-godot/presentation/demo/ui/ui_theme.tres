@@ -482,6 +482,7 @@ UltButtonQueued/styles/normal = SubResource("ult_queued")
 UltButtonQueued/styles/disabled = SubResource("ult_queued")
 Toggle/base_type = &"Button"
 Toggle/font_sizes/font_size = 13
+Toggle/constants/outline_size = 0
 Toggle/styles/normal = SubResource("toggle_normal")
 Toggle/styles/hover = SubResource("toggle_hover")
 Toggle/styles/pressed = SubResource("toggle_on")
