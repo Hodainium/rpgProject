@@ -343,6 +343,9 @@ gamepad work); each `CardView3D` follows its slot through the stage camera (`Cam
   rarity colour (11 of the 16 Void cards are Epic). What sets it apart is its glyph: option C of six shown live, a near-black
   "void" glyph in a magenta glow (`corrupted_glyph`, `corrupted_glyph_halo`, `corrupted_glyph_halo_radius`). Setting
   `corrupted_as` to empty brings the old corrupted look back.
+  **Superseded (user, 2026-12-11: "only legendaries should have that effect"):** a Void card wears its own rarity's look
+  (`corrupted_as = &"own"`, `CardStyle.OWN_RARITY`, the default), so an Epic Void card is Epic and only a Legendary has the gold
+  sheen; the void glyph stays. Naming a rarity (`"legendary"`) brings the 2026-11-18 look back.
 - **Set symbol colour (user, 2026-11-18):** the rarity's colour, except where `CardStyle.set_symbol_colors` overrides it: Common's
   is `#7f8694` (its silver a few steps darker; the pale `#cfd3dc` vanished on the parchment name bar). The rarity colour itself is
   unchanged everywhere else.

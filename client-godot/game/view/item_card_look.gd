@@ -1,7 +1,7 @@
 ## Spec item-cards 3.1: how items look on the floor (item-room pedestals, shop shelves, an open chest's items): the item's card
 ## (concept D, picked at gate 1), turning and bobbing. On PropStyle.item, resolved through the style registry's base chain
 ## (StyleRegistry.item_look). The rim and the aura take the item's rarity colour (PropStyle.rarity_colors, the same map as the armor
-## icons) and a tier from its rarity tag; a corrupted item is magenta at the top tier. Presentation only.
+## icons) and a tier from its rarity tag; a corrupted item is magenta at its rarity's tier. Presentation only.
 class_name ItemCardLook
 extends Resource
 
@@ -33,18 +33,19 @@ const LABEL_TITLES: PackedStringArray = ["Name and price", "Price only", "No lab
 ## Item.Rarity.* -> tier 0..3; an unlisted rarity is tier 0.
 @export var tier_by_rarity: Dictionary[StringName, int] = {
 	&"Item.Rarity.Common": 0, &"Item.Rarity.Rare": 1, &"Item.Rarity.Epic": 2, &"Item.Rarity.Legendary": 3}
-## RoR's void tier: an item with this tag takes void_color and void_tier whatever its rarity.
+## RoR's void tier: an item with this tag takes void_color whatever its rarity, and void_tier when that is 0 or more.
 @export_custom(PROPERTY_HINT_NONE, "gas::tag") var void_tag: StringName = &"Item.Corrupted"
 @export var void_color: Color = Color(1.0, 0.25, 0.85)
-@export var void_tier: int = 3
+## -1: its rarity's tier (user, 2026-12-11: "the rarity glow should match their rarity"; was 3, the Legendary tier).
+@export var void_tier: int = -1
 ## The floating label and its height above the floor.
 @export var label: LabelMode = LabelMode.NAME_AND_PRICE
 @export var label_height: float = 1.6
 
 
-## The tier of an item with `tags` (a corrupted item: void_tier).
+## The tier of an item with `tags` (a corrupted item: void_tier when set, else its rarity's).
 func tier_of(tags: Array) -> int:
-	if void_tag != &"" and TagMatch.has(tags, void_tag):
+	if void_tier >= 0 and void_tag != &"" and TagMatch.has(tags, void_tag):
 		return void_tier
 	for tag in tags:
 		if tier_by_rarity.has(StringName(tag)):

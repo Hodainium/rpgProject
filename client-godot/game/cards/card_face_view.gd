@@ -57,15 +57,15 @@ func _tick(_seconds: float) -> void:
 	pass
 
 
-## The rarity's look, or for a corrupted (Void) card the look of `CardStyle.corrupted_as` (or the corrupted look when that is empty).
+## The rarity's look, or for a corrupted (Void) card the look `CardStyle.corrupted_as` names (or the corrupted look when that is empty).
 func frame_look() -> CardRarityLook:
 	return style.rarity(shown_rarity()) if not (face.corrupted and style.corrupted_as == &"" and style.corrupted != null) \
 		else style.corrupted
 
 
-## The rarity whose look the face wears: its own, or `CardStyle.corrupted_as` for a Void card.
+## The rarity whose look the face wears: its own, or `CardStyle.corrupted_as` for a Void card when that names a rarity.
 func shown_rarity() -> String:
-	if face.corrupted and style.corrupted_as != &"":
+	if face.corrupted and style.corrupted_as != &"" and style.corrupted_as != CardStyle.OWN_RARITY:
 		return String(style.corrupted_as)
 	return face.rarity
 
