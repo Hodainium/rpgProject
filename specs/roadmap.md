@@ -5,11 +5,12 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 
 ## Next up
 The build order from here (user, 2026-11-29; reordered 2026-12-06). The table below is sorted by slice number, not by this order.
-1. **5k `run-completion`** (added 2026-12-09, user; a small UI slice, any time after 4e): the end of a run waits for the
-   server like the stairs, then a "Run completed!" screen; offline-finished runs upload later and show it on the main menu;
-   Go offline on every wait except a hard block in a run.
+1. **5k `run-completion`** (added 2026-12-09, user; scope cut 2026-12-12, user): every wait in a run says "Waiting for the
+   server…"; every run end, won or lost, is final on the server before its end screen and the menu; a run finished
+   offline is kept, and on the next launch New run warns that it is not completed and Continue completes it. No "Run
+   completed!" screen. Go offline on the stairs' and the end's waits saves the run and returns to the menu offline.
 
-Design for 1: not written yet (`/spec run-completion`). Built and **awaiting the user's playtest**, any time alongside:
+Design for 1: `specs/run-completion.md` (draft 2026-12-12, awaiting the user's review; UI demo "Run completion UI demo (5k)"). Built and **awaiting the user's playtest**, any time alongside:
 1f4 `event-items`, 5f `upload-compression`, 5h `item-power`, 5i `level-cap`, 5j `second-pack`, 5j2 `descent-lifebinder`.
 **Claude keeps this list current:** when a slice is done, remove it; when the order changes, change it here and in the
 change log together.
