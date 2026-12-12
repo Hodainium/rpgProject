@@ -1,0 +1,142 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://presentation/demo/ui/challenges/challenge_row.gd" id="1_row"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/delapouite/calendar.svg" id="2_weekly"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/lorc/crossed-swords.svg" id="3_kills"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/lorc/crowned-skull.svg" id="4_bosses"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/delapouite/laurels-trophy.svg" id="5_completions"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/delapouite/check-mark.svg" id="6_check"]
+[ext_resource type="PackedScene" path="res://presentation/demo/ui/inbox/reward_tile.tscn" id="7_tile"]
+[ext_resource type="Script" path="res://game/ui/ui_tier_pips.gd" id="8_pips"]
+
+[node name="ChallengeRow" type="Button"]
+custom_minimum_size = Vector2(0, 80)
+size_flags_horizontal = 3
+theme_type_variation = &"ListEntry"
+script = ExtResource("1_row")
+icons = {
+"bosses": ExtResource("4_bosses"),
+"completions": ExtResource("5_completions"),
+"kills": ExtResource("3_kills"),
+"weekly": ExtResource("2_weekly")
+}
+
+[node name="Row" type="HBoxContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 12.0
+offset_top = 6.0
+offset_right = -12.0
+offset_bottom = -6.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 14
+
+[node name="Icon" type="TextureRect" parent="Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(40, 40)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("3_kills")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Text" type="VBoxContainer" parent="Row"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_constants/separation = 2
+
+[node name="Head" type="HBoxContainer" parent="Row/Text"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Title" type="Label" parent="Row/Text/Head"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Title"
+
+[node name="Tier" type="Label" parent="Row/Text/Head"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Caption"
+text = "Tier I of VI"
+
+[node name="Subtitle" type="Label" parent="Row/Text"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Caption"
+text = "Defeated in verified runs"
+text_overrun_behavior = 3
+
+[node name="Note" type="Label" parent="Row/Text"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_type_variation = &"Warning"
+text_overrun_behavior = 3
+
+[node name="Progress" type="HBoxContainer" parent="Row/Text"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 12
+
+[node name="Bar" type="ProgressBar" parent="Row/Text/Progress"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(240, 10)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_type_variation = &"UltBar"
+show_percentage = false
+
+[node name="Count" type="Label" parent="Row/Text/Progress"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(124, 0)
+layout_mode = 2
+text = "0 / 10"
+
+[node name="Pips" type="Control" parent="Row/Text/Progress"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+script = ExtResource("8_pips")
+
+[node name="Right" type="CenterContainer" parent="Row"]
+custom_minimum_size = Vector2(96, 0)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="Reward" parent="Row/Right" instance=ExtResource("7_tile")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="Done" type="HBoxContainer" parent="Row/Right"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 6
+
+[node name="DoneIcon" type="TextureRect" parent="Row/Right/Done"]
+custom_minimum_size = Vector2(20, 20)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("6_check")
+expand_mode = 1
+stretch_mode = 5
+self_modulate = Color(1, 0.8863, 0.5412, 1)
+
+[node name="DoneText" type="Label" parent="Row/Right/Done"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Gold"
+text = "Done"

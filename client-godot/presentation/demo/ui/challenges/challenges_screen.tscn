@@ -1,0 +1,159 @@
+[gd_scene format=3]
+
+[ext_resource type="PackedScene" path="res://presentation/demo/ui/menu_frame.tscn" id="1_frame"]
+[ext_resource type="Script" path="res://presentation/demo/ui/challenges/challenges_screen.gd" id="2_screen"]
+[ext_resource type="Script" path="res://game/ui/ui_tab_strip.gd" id="3_tabs"]
+[ext_resource type="Script" path="res://game/ui/ui_list.gd" id="4_list"]
+[ext_resource type="PackedScene" path="res://presentation/demo/ui/challenges/challenge_section.tscn" id="5_section"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/delapouite/laurels-trophy.svg" id="6_trophy"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/lorc/sands-of-time.svg" id="7_time"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/lorc/cut-diamond.svg" id="8_gem"]
+
+[node name="ChallengesScreen" instance=ExtResource("1_frame")]
+script = ExtResource("2_screen")
+focus_on_activate = NodePath("Back")
+
+[node name="Header" type="HBoxContainer" parent="Content/Stack"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Icon" type="TextureRect" parent="Content/Stack/Header"]
+custom_minimum_size = Vector2(32, 32)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("6_trophy")
+expand_mode = 1
+stretch_mode = 5
+self_modulate = Color(1, 0.8863, 0.5412, 1)
+
+[node name="Title" type="Label" parent="Content/Stack/Header"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"Title"
+text = "Challenges"
+
+[node name="Week" type="HBoxContainer" parent="Content/Stack/Header"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_constants/separation = 8
+
+[node name="WeekIcon" type="TextureRect" parent="Content/Stack/Header/Week"]
+custom_minimum_size = Vector2(20, 20)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("7_time")
+expand_mode = 1
+stretch_mode = 5
+self_modulate = Color(0.56, 0.83, 1, 1)
+
+[node name="WeekLine" type="Label" parent="Content/Stack/Header/Week"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Caption"
+text = "Week 50 · resets in 2d 14h"
+
+[node name="Gems" type="HBoxContainer" parent="Content/Stack/Header"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_constants/separation = 6
+
+[node name="GemIcon" type="TextureRect" parent="Content/Stack/Header/Gems"]
+custom_minimum_size = Vector2(22, 22)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("8_gem")
+expand_mode = 1
+stretch_mode = 5
+self_modulate = Color(0.55, 0.85, 1, 1)
+
+[node name="GemsLabel" type="Label" parent="Content/Stack/Header/Gems"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Gold"
+text = "0"
+
+[node name="Tabs" type="HBoxContainer" parent="Content/Stack"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 8
+script = ExtResource("3_tabs")
+
+[node name="Message" type="Label" parent="Content/Stack"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+autowrap_mode = 3
+
+[node name="ListWindow" type="PanelContainer" parent="Content/Stack"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="Margin" type="MarginContainer" parent="Content/Stack/ListWindow"]
+layout_mode = 2
+theme_override_constants/margin_left = 12
+theme_override_constants/margin_top = 10
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 12
+
+[node name="Weekly" type="ScrollContainer" parent="Content/Stack/ListWindow/Margin"]
+unique_name_in_owner = true
+layout_mode = 2
+horizontal_scroll_mode = 0
+
+[node name="WeeklyList" type="VBoxContainer" parent="Content/Stack/ListWindow/Margin/Weekly"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 14
+script = ExtResource("4_list")
+entry_scene = ExtResource("5_section")
+
+[node name="Kills" type="ScrollContainer" parent="Content/Stack/ListWindow/Margin"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+horizontal_scroll_mode = 0
+
+[node name="KillsList" type="VBoxContainer" parent="Content/Stack/ListWindow/Margin/Kills"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 14
+script = ExtResource("4_list")
+entry_scene = ExtResource("5_section")
+
+[node name="Bosses" type="ScrollContainer" parent="Content/Stack/ListWindow/Margin"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+horizontal_scroll_mode = 0
+
+[node name="BossesList" type="VBoxContainer" parent="Content/Stack/ListWindow/Margin/Bosses"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 14
+script = ExtResource("4_list")
+entry_scene = ExtResource("5_section")
+
+[node name="Completions" type="ScrollContainer" parent="Content/Stack/ListWindow/Margin"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+horizontal_scroll_mode = 0
+
+[node name="CompletionsList" type="VBoxContainer" parent="Content/Stack/ListWindow/Margin/Completions"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 14
+script = ExtResource("4_list")
+entry_scene = ExtResource("5_section")

@@ -14,7 +14,7 @@ enum Source { ENEMIES, CLASSES, CHAPTERS, CLASSES_X_CHAPTERS }
 @export var exclude_ids: Array[StringName] = []
 ## e.g. "kills.{enemy}", "weekly.{class}.{chapter}".
 @export var id_pattern: String = ""
-## e.g. "Defeat {enemy}", "Win through {chapter} with the {class}" (display names).
+## e.g. "Defeat {enemy}", "Win through {chapter} with {class}" (display names).
 @export var name_pattern: String = ""
 ## The pattern entry: tab, cycle, criterion type, tiers, reward rule, group, and any fixed filter.
 @export var entry: ChallengeCatalogEntry

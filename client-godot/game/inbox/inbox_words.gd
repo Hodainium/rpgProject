@@ -18,8 +18,9 @@ static func headline(prompt: Dictionary, words: Dictionary = {}) -> String:
 	return str(words.get("weekly", WEEKLY_HEADLINE)) if bool(prompt.get("weekly", false)) else str(words.get("headline", HEADLINE))
 
 
-## The challenge's name: a boss's mark `boss/<id>` → "Defeat <the boss's name>"; a catalog challenge → its display name, plus
-## " · Tier <roman>" when it has more than one tier; the id itself when content does not know it (a newer server).
+## The challenge's name: a boss's mark `boss/<id>` → "Defeat <the boss's name>"; a 4d challenge or a 4j catalog challenge
+## (templates expanded, ChallengeView.name_of: one lookup with the Challenges screen, spec challenges 11.6) → its display name,
+## plus " · Tier <roman>" when it has more than one tier; the id itself when content does not know it (a newer server).
 static func title(prompt: Dictionary, content: ContentIndex, words: Dictionary = {}) -> String:
 	var id := str(prompt.get("challengeId", ""))
 	var name := id
@@ -31,6 +32,8 @@ static func title(prompt: Dictionary, content: ContentIndex, words: Dictionary =
 		var challenge: Variant = content.challenges.get(StringName(id))
 		if challenge != null and str(challenge.display_name) != "":
 			name = challenge.display_name
+		else:
+			name = ChallengeView.name_of(content, id)
 	var tier: Variant = prompt.get("tier")
 	var count: Variant = prompt.get("tierCount")
 	if tier != null and count != null and int(count) > 1:
