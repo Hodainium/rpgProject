@@ -682,6 +682,13 @@ independent work uses the machine's cores.
 Builders, imports and golden updates stay sequential (they write shared files). Claude runs every headless Godot and
 `dotnet test` command through these tools.
 
+**Local Keycloak after a realm-file change** (specs `player-auth` 3.5, `economy-split` E11, `keycloak-theme` K9):
+`--import-realm` keeps a realm that exists, so a pulled change to `infra/keycloak/realms/*.json` needs
+`tools/keycloak_reimport.sh`. `--settings [realm ...]` updates the running realms' plain top-level settings and
+`smtpServer` from the files, keeping every account (how an existing Keycloak gets the `rpg` login theme and the
+"rpgDemo" name; a second run prints `nothing to change`); `--add-missing` adds missing roles and service clients; no
+option deletes and re-imports the realms with their accounts.
+
 ## End-to-end harness (added 2026-10-27)
 Status: ✅ Built 2026-10-27 (`2d30598`), synced. Builds on `server-authority` Part A (slice 2, built 2026-10-27).
 

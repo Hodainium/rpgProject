@@ -26,6 +26,56 @@ public sealed class NativeSignInTests
         return int.Parse(status!.Split(' ')[1]);
     }
 
+    /// <summary>Sends a raw GET to the listener and returns the whole answer (status line, headers and page).</summary>
+    private static async Task<string> GetPageAsync(int port, string target)
+    {
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, port, Ct);
+        var stream = tcp.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes($"GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"), Ct);
+        using var reader = new StreamReader(stream);
+        return await reader.ReadToEndAsync(Ct);   // Connection: close
+    }
+
+    /// <summary>
+    /// Spec keycloak-theme Q2: every page the listener answers is the themed card with the "rpgDemo" header and its message,
+    /// HTML-encoded and unchanged, and loads nothing: no stylesheet, script or URL, so the browser asks no other origin.
+    /// </summary>
+    [Fact]
+    public async Task Pages_AreThemedInline_AndLoadNothing()
+    {
+        var idp = new FakeIdentity();
+        using var pending = NativeSignIn.Begin(idp.Client(), ["openid"]);
+        var query = Query(pending.AuthorizeUrl);
+        idp.Answer = (_, _) => Task.FromResult(FakeIdentity.Tokens("rt-1", nonce: query["nonce"]));
+        var completing = pending.CompleteAsync(TimeSpan.FromSeconds(20), Ct);
+        var state = Uri.EscapeDataString(query["state"]);
+
+        var pages = new Dictionary<string, string>
+        {
+            ["Not found."] = await GetPageAsync(pending.Port, "/favicon.ico"),
+            ["This sign-in link is not the one the game is waiting for."] = await GetPageAsync(pending.Port, "/callback?code=x&state=wrong"),
+            ["The sign-in answer had no code."] = await GetPageAsync(pending.Port, $"/callback?state={state}"),
+            ["Signed in. You can return to the game."] = await GetPageAsync(pending.Port, $"/callback?code=c&state={state}"),
+        };
+        await completing;
+
+        foreach (var (message, answer) in pages)
+        {
+            var html = answer[(answer.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4)..];
+            Assert.Contains($"<p>{WebUtility.HtmlEncode(message)}</p>", html);
+            Assert.Contains("<h1>rpgDemo</h1>", html);
+            Assert.Contains("class=\"card\"", html);
+            Assert.Contains("#3a4fb8", html);   // the window gradient's top stop
+            Assert.DoesNotContain("http", html, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("//", html);
+            Assert.DoesNotContain("<link", html, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("<script", html, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("url(", html, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("@import", html, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     [Fact]
     public void Begin_BuildsAPkceRequestOnABoundLoopbackPort()
     {

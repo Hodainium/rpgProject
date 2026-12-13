@@ -59,6 +59,7 @@ public sealed class KeycloakFixture : IAsyncLifetime
             .WithEnvironment("KC_HOSTNAME_BACKCHANNEL_DYNAMIC", "true")
             .WithEnvironment("KC_HEALTH_ENABLED", "true")
             .WithResourceMapping(new DirectoryInfo(RealmsDirectory()), "/opt/keycloak/data/import/")
+            .WithResourceMapping(new DirectoryInfo(ThemeDirectory()), "/opt/keycloak/themes/rpg/")   // spec keycloak-theme K8
             .WithWaitStrategy(Wait.ForUnixContainer().UntilHttpRequestIsSucceeded(r => r.ForPort(9000).ForPath("/health/ready")))
             .Build();
         await _container.StartAsync();
@@ -126,7 +127,12 @@ public sealed class KeycloakFixture : IAsyncLifetime
         return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
-    private static string RealmsDirectory()
+    private static string RealmsDirectory() => Path.Combine(RepoRoot(), "infra", "keycloak", "realms");
+
+    /// <summary>Spec keycloak-theme K8: the committed login theme, named <c>rpg</c> by both realms.</summary>
+    private static string ThemeDirectory() => Path.Combine(RepoRoot(), "infra", "keycloak", "themes", "rpg");
+
+    private static string RepoRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory != null && !File.Exists(Path.Combine(directory.FullName, "Rpg.slnx")))
@@ -134,8 +140,7 @@ public sealed class KeycloakFixture : IAsyncLifetime
             directory = directory.Parent;
         }
 
-        return Path.Combine(directory?.FullName ?? throw new InvalidOperationException("Rpg.slnx not found."),
-            "infra", "keycloak", "realms");
+        return directory?.FullName ?? throw new InvalidOperationException("Rpg.slnx not found.");
     }
 }
 

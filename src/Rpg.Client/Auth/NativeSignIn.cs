@@ -271,12 +271,30 @@ public sealed class PendingSignIn : IDisposable
         return result;
     }
 
+    /// <summary>
+    /// Spec keycloak-theme Q2: the page the browser shows after Keycloak, in the login theme's look (the game's window card,
+    /// its colours and the "rpgDemo" header), all inline with the system font: it loads nothing, from Keycloak or anywhere.
+    /// </summary>
+    private static string Page(string message) =>
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"light\">" +
+        "<title>rpgDemo</title><style>" +
+        "html,body{margin:0;min-height:100%}" +
+        "body{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;" +
+        "padding:40px;box-sizing:border-box;color:#fff;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-weight:600;" +
+        "background:#050820 radial-gradient(ellipse at 50% 30%,#1b2577 0%,#0b1040 55%,#050820 100%) fixed}" +
+        "h1{margin:0;font-size:40px;font-weight:700;letter-spacing:1px;text-shadow:0 3px 0 rgba(0,0,0,.6)}" +
+        ".card{width:100%;max-width:420px;box-sizing:border-box;padding:28px 32px 30px;border:2px solid #d8dbe6;border-radius:7px;" +
+        "background:linear-gradient(180deg,#3a4fb8 2px,#1b2577 55%,#121a5a calc(100% - 2px));" +
+        "box-shadow:inset 0 0 0 2px #4b5276,0 3px 0 rgba(0,0,0,.6),0 18px 40px rgba(0,0,0,.45);text-align:center}" +
+        "p{margin:0;font-size:18px;line-height:1.5}" +
+        "</style></head><body><h1>rpgDemo</h1>" +
+        $"<div class=\"card\"><p>{WebUtility.HtmlEncode(message)}</p></div></body></html>";
+
     private static async Task RespondAsync(NetworkStream stream, int status, string message, CancellationToken ct)
     {
         var reason = status switch { 200 => "OK", 404 => "Not Found", _ => "Bad Request" };
-        var html = "<!doctype html><html><head><meta charset=\"utf-8\"><title>RPG</title></head>" +
-                   $"<body style=\"font-family:sans-serif;text-align:center;margin-top:20vh\"><p>{WebUtility.HtmlEncode(message)}</p></body></html>";
-        var body = Encoding.UTF8.GetBytes(html);
+        var body = Encoding.UTF8.GetBytes(Page(message));
         var head = Encoding.ASCII.GetBytes(
             $"HTTP/1.1 {status} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {body.Length}\r\n" +
             "Cache-Control: no-store\r\nConnection: close\r\n\r\n");

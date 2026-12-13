@@ -104,6 +104,10 @@ services:
       KC_SMTP_PORT: "1025"
     volumes:
       - ./keycloak/realms:/opt/keycloak/data/import:ro
+      # Spec keycloak-theme K8: the game's login theme (CSS only), named by both realms' loginTheme. start-dev reads it
+      # uncached, so a CSS change shows on reload. A Keycloak whose realms predate the theme keeps the stock look until
+      # tools/keycloak_reimport.sh --settings (F6).
+      - ./keycloak/themes/rpg:/opt/keycloak/themes/rpg:ro
     ports:
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:9000:9000"   # management: /health/ready, /metrics

@@ -1,0 +1,233 @@
+/*
+ * Spec keycloak-theme (slice 6b) K3: the game's window look on every login page Keycloak shows a player.
+ * Values copied once from the game (UIWindowStyle's defaults, the main menu's title, the toggle buttons) and the approved
+ * canvas; the Godot resources stay the source of the game's look. Only PatternFly v5 classes and keycloak.v2's ids are
+ * styled: no template is copied (K2). No URL outside this theme (F5): the fonts are the theme's own copies (K5).
+ */
+
+@font-face {
+    font-family: "Chakra Petch";
+    font-style: normal;
+    font-weight: 600;
+    font-display: swap;
+    src: url("../fonts/ChakraPetch-SemiBold.ttf") format("truetype");
+}
+
+@font-face {
+    font-family: "Chakra Petch";
+    font-style: normal;
+    font-weight: 700;
+    font-display: swap;
+    src: url("../fonts/ChakraPetch-Bold.ttf") format("truetype");
+}
+
+:root {
+    --rpg-font: "Chakra Petch", sans-serif;
+    --rpg-top: #3a4fb8;
+    --rpg-middle: #1b2577;
+    --rpg-bottom: #121a5a;
+    --rpg-border: #d8dbe6;
+    --rpg-ring: #4b5276;
+    --rpg-text: #ffffff;
+    --rpg-text-soft: #d8dbe6;
+    --rpg-link: #ffe28a;
+    --rpg-button: #1b2577;
+    --rpg-button-hover: #2c3a9e;
+    --rpg-button-border: #9aa2d4;
+    --rpg-input: rgba(8, 13, 48, 0.55);
+    --rpg-input-border: rgba(216, 219, 230, 0.35);
+    --rpg-outline: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 2px 0 #000;
+    --keycloak-card-top-color: transparent;
+}
+
+/* The page: dark navy so the card reads as a game window (replaces the parent's background picture). */
+.login-pf body,
+#keycloak-bg {
+    background: radial-gradient(ellipse at 50% 30%, #1b2577 0%, #0b1040 55%, #050820 100%) fixed;
+    background-color: #050820;
+    color: var(--rpg-text);
+    font-family: var(--rpg-font);
+    font-weight: 600;
+}
+
+/* PatternFly's own colour and font variables, set once for everything inside the login layout. */
+.pf-v5-c-login {
+    --pf-v5-global--FontFamily--text: var(--rpg-font);
+    --pf-v5-global--FontFamily--heading: var(--rpg-font);
+    --pf-v5-global--FontWeight--normal: 600;
+    --pf-v5-global--Color--100: var(--rpg-text);
+    --pf-v5-global--Color--200: var(--rpg-text-soft);
+    --pf-v5-global--BorderColor--100: var(--rpg-input-border);
+    --pf-v5-global--BorderColor--200: var(--rpg-input-border);
+    --pf-v5-global--BorderColor--300: var(--rpg-input-border);
+    --pf-v5-global--BackgroundColor--100: var(--rpg-input);
+    --pf-v5-global--link--Color: var(--rpg-link);
+    --pf-v5-global--link--Color--hover: var(--rpg-text);
+    --pf-v5-global--link--Color--visited: var(--rpg-link);
+    font-family: var(--rpg-font);
+}
+
+/* The header: the realm's display name, like the main menu's "rpgDemo" title. */
+#kc-header-wrapper {
+    font-family: var(--rpg-font);
+    font-weight: 700;
+    font-size: 40px;
+    letter-spacing: 1px;
+    text-transform: none;
+    color: var(--rpg-text) !important;
+    text-shadow: 0 3px 0 rgba(0, 0, 0, 0.6);
+}
+
+/* The card: UIWindowStyle's three-stop gradient inside an inner ring and a light border, rounded, with a drop shadow. */
+.pf-v5-c-login__main {
+    /* The fill starts and ends inside the 2px ring (the inset shadow below), as UIWindowStyle's does: the ring covers the
+       first and last 2px of this background, so the stops sit there. */
+    background: linear-gradient(180deg, var(--rpg-top) 2px, var(--rpg-middle) 55%, var(--rpg-bottom) calc(100% - 2px));
+    border: 2px solid var(--rpg-border);
+    border-radius: 7px;
+    box-shadow: inset 0 0 0 2px var(--rpg-ring), 0 3px 0 rgba(0, 0, 0, 0.6), 0 18px 40px rgba(0, 0, 0, 0.45);
+    color: var(--rpg-text);
+}
+
+.pf-v5-c-login__main-header {
+    border-top: none;
+}
+
+#kc-page-title {
+    font-family: var(--rpg-font);
+    font-weight: 700;
+    font-size: 24px;
+    letter-spacing: 1px;
+    color: var(--rpg-text);
+    text-shadow: 0 2px 0 rgba(0, 0, 0, 0.5);
+}
+
+.pf-v5-c-login__main-footer-band {
+    --pf-v5-c-login__main-footer-band--BackgroundColor: transparent;
+    --pf-v5-c-login__main-footer-band--BorderTopColor: rgba(216, 219, 230, 0.25);
+    background-color: transparent;
+    color: var(--rpg-text-soft);
+}
+
+.pf-v5-c-form__label,
+.pf-v5-c-form__label-text,
+.pf-v5-c-check__label {
+    color: var(--rpg-text-soft);
+}
+
+/* Links: gold, white on hover. */
+.pf-v5-c-login a:not(.pf-v5-c-button),
+.pf-v5-c-login .pf-v5-c-button.pf-m-link {
+    color: var(--rpg-link);
+    text-decoration: none;
+}
+
+.pf-v5-c-login a:not(.pf-v5-c-button):hover,
+.pf-v5-c-login .pf-v5-c-button.pf-m-link:hover {
+    color: var(--rpg-text);
+    text-decoration: underline;
+}
+
+/* Inputs: dark fill, light border, white text. */
+.pf-v5-c-form-control {
+    --pf-v5-c-form-control--BackgroundColor: var(--rpg-input);
+    --pf-v5-c-form-control--Color: var(--rpg-text);
+    --pf-v5-c-form-control--before--BorderTopColor: var(--rpg-input-border);
+    --pf-v5-c-form-control--before--BorderRightColor: var(--rpg-input-border);
+    --pf-v5-c-form-control--before--BorderLeftColor: var(--rpg-input-border);
+    --pf-v5-c-form-control--after--BorderBottomColor: var(--rpg-input-border);
+    --pf-v5-c-form-control--hover--after--BorderBottomColor: rgba(255, 255, 255, 0.8);
+    --pf-v5-c-form-control--focus--after--BorderBottomColor: rgba(255, 255, 255, 0.8);
+    border-radius: 5px;
+    font-family: var(--rpg-font);
+}
+
+.pf-v5-c-form-control > input,
+.pf-v5-c-form-control > select,
+.pf-v5-c-form-control > textarea {
+    color: var(--rpg-text);
+    font-family: var(--rpg-font);
+    font-weight: 600;
+}
+
+.pf-v5-c-form-control.pf-m-readonly {
+    --pf-v5-c-form-control--m-readonly--BackgroundColor: var(--rpg-input);
+}
+
+/* Buttons: the game's blue toggle style, white text with a black outline. */
+.pf-v5-c-button {
+    font-family: var(--rpg-font);
+}
+
+.pf-v5-c-button.pf-m-primary,
+.pf-v5-c-button.pf-m-secondary {
+    --pf-v5-c-button--m-primary--BackgroundColor: var(--rpg-button);
+    --pf-v5-c-button--m-primary--hover--BackgroundColor: var(--rpg-button-hover);
+    --pf-v5-c-button--m-primary--focus--BackgroundColor: var(--rpg-button-hover);
+    --pf-v5-c-button--m-primary--active--BackgroundColor: var(--rpg-button-hover);
+    --pf-v5-c-button--m-primary--Color: var(--rpg-text);
+    --pf-v5-c-button--m-primary--hover--Color: var(--rpg-text);
+    --pf-v5-c-button--m-primary--focus--Color: var(--rpg-text);
+    --pf-v5-c-button--m-primary--active--Color: var(--rpg-text);
+    --pf-v5-c-button--m-secondary--BackgroundColor: var(--rpg-button);
+    --pf-v5-c-button--m-secondary--hover--BackgroundColor: var(--rpg-button-hover);
+    --pf-v5-c-button--m-secondary--focus--BackgroundColor: var(--rpg-button-hover);
+    --pf-v5-c-button--m-secondary--active--BackgroundColor: var(--rpg-button-hover);
+    --pf-v5-c-button--m-secondary--Color: var(--rpg-text);
+    --pf-v5-c-button--m-secondary--hover--Color: var(--rpg-text);
+    --pf-v5-c-button--m-secondary--focus--Color: var(--rpg-text);
+    --pf-v5-c-button--m-secondary--active--Color: var(--rpg-text);
+    --pf-v5-c-button--m-secondary--after--BorderColor: transparent;
+    --pf-v5-c-button--m-secondary--hover--after--BorderColor: transparent;
+    --pf-v5-c-button--m-secondary--focus--after--BorderColor: transparent;
+    --pf-v5-c-button--m-secondary--active--after--BorderColor: transparent;
+    border: 1px solid var(--rpg-button-border);
+    border-radius: 4px;
+    min-height: 46px;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    text-shadow: var(--rpg-outline);
+}
+
+/* Messages: PatternFly's coloured icons stay; each box is a dark tint of its colour with white text on the card. */
+.pf-v5-c-alert {
+    --pf-v5-c-alert--BoxShadow: none;
+    --pf-v5-c-alert--BorderTopWidth: 0;
+    --pf-v5-c-alert--m-inline--m-danger--BackgroundColor: rgba(120, 20, 30, 0.55);
+    --pf-v5-c-alert--m-inline--m-warning--BackgroundColor: rgba(110, 80, 10, 0.55);
+    --pf-v5-c-alert--m-inline--m-info--BackgroundColor: var(--rpg-input);
+    --pf-v5-c-alert--m-inline--m-success--BackgroundColor: rgba(20, 90, 45, 0.55);
+    --pf-v5-c-alert--m-danger__title--Color: var(--rpg-text);
+    --pf-v5-c-alert--m-warning__title--Color: var(--rpg-text);
+    --pf-v5-c-alert--m-info__title--Color: var(--rpg-text);
+    --pf-v5-c-alert--m-success__title--Color: var(--rpg-text);
+    --pf-v5-c-alert__title--Color: var(--rpg-text);
+    border: 1px solid var(--rpg-input-border);
+    border-radius: 5px;
+    font-family: var(--rpg-font);
+}
+
+.pf-v5-c-alert.pf-m-danger {
+    border-color: #ff9a8a;
+}
+
+.pf-v5-c-alert.pf-m-warning {
+    border-color: var(--rpg-link);
+}
+
+.pf-v5-c-alert.pf-m-success {
+    border-color: #8fe3a0;
+}
+
+.pf-v5-c-helper-text__item-text.pf-m-error,
+.pf-v5-c-helper-text__item.pf-m-error .pf-v5-c-helper-text__item-text {
+    color: var(--rpg-text);
+}
+
+/* The "Restart login" tooltip and similar small controls stay readable on the card. */
+.pf-v5-c-button.pf-m-control {
+    --pf-v5-c-button--m-control--BackgroundColor: var(--rpg-input);
+    --pf-v5-c-button--m-control--Color: var(--rpg-text);
+}
