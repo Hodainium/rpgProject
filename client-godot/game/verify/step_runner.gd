@@ -37,6 +37,8 @@ var _current_log: Dictionary = {}
 var _digest: Dictionary = {}
 # Spec challenges 3.10: the run milestones this step saw hold, id -> the first seq; reported in the verdict, never hashed.
 var _milestones_held: Dictionary = {}
+## Spec daily-challenges 2.1: what each replayed action added to the run stats, seq -> {stat: count}; reported, never hashed.
+var _stats_by_seq: Dictionary = {}
 ## The content's milestones in order, read once per request (the content is the request's).
 var _milestones_order: Array[RunMilestone] = []
 
@@ -78,6 +80,7 @@ func run_on(request: Dictionary, content: ContentIndex, host: Node) -> Dictionar
 	_battles = []
 	_digest = {}
 	_milestones_held = {}   # a genesis verdict reads it without a replay
+	_stats_by_seq = {}
 	_milestones_order = []
 	_run = RunController.new()
 	_run.name = "StepRun"
@@ -194,6 +197,8 @@ func _replay(request: Dictionary) -> Dictionary:
 	for item in request["actions"]:
 		var seq := int(item["seq"])
 		var wire: Dictionary = item["action"]
+		# Before the waiting floor is entered: what its on_floor_start hooks add counts toward this seq (review fix).
+		var stats_before: Dictionary = _run.stats.duplicate()
 		# A client that acted on a floor it was waiting for had its seed: hand it over before the action.
 		RunWire.provide_waiting(_run, _server_seeds)
 		var failure := await _apply(wire, seq)
@@ -205,6 +210,9 @@ func _replay(request: Dictionary) -> Dictionary:
 			return _reject("StateHashMismatch", seq, "the replay reaches %s, the log claims %s" % [_run.state.run_hash(),
 				item["stateHash"]])
 		_note_milestones(seq)
+		var added := RunStats.delta(stats_before, _run.stats)
+		if not added.is_empty():
+			_stats_by_seq[seq] = added
 	var last_seq := int(request["actions"][-1]["seq"])
 	if str(request["kind"]) == "End":
 		if _run.state.status != RunState.WON:
@@ -319,6 +327,9 @@ func _verified(start_hash: String, end_hash: String, end_snapshot: Dictionary, f
 	var held := milestone_facts(_milestones_held)
 	if not held.is_empty():
 		verdict["milestones"] = held   # spec challenges 3.10: absent when none, so every verdict before stays the same
+	var stat_facts := RunStats.facts(_stats_by_seq)
+	if not stat_facts.is_empty():
+		verdict["stats"] = stat_facts   # spec daily-challenges 2.1: absent when none, so older verdicts stay the same
 	return _finish(verdict)
 
 

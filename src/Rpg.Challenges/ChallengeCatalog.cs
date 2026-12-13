@@ -29,6 +29,9 @@ public sealed class CatalogVersion
     public IEnumerable<ChallengeEntry> Pool => Entries.Where(e => e.WeeklyPool);
 
     public IEnumerable<ChallengeEntry> AlwaysWeekly => Entries.Where(e => e.Always);
+
+    /// <summary>Spec daily-challenges DC5: the daily pool the day's set is drawn from.</summary>
+    public IEnumerable<ChallengeEntry> DailyPool => Entries.Where(e => e.DailyPool);
 }
 
 /// <summary>
@@ -65,9 +68,26 @@ public static partial class ChallengeWeeks
         return year is >= 2000 and <= 9998 && week >= 1 && week <= ISOWeek.GetWeeksInYear(year);
     }
 
-    /// <summary>The cycle key of <paramref name="cycle"/> at <paramref name="at"/>: <c>once</c>, or the ISO week.</summary>
-    public static string CycleKey(string cycle, DateTimeOffset at) =>
-        cycle == ChallengeCycles.Weekly ? WeekKey(at) : ChallengeCycles.Once;
+    /// <summary>Spec daily-challenges DC4: the UTC day, <c>2026-12-13</c>; the Inbox reads it as "DAILY COMPLETED!".</summary>
+    public static string DayKey(DateTimeOffset at) =>
+        at.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    /// <summary>When the day of <paramref name="at"/> ends: the next 00:00 UTC.</summary>
+    public static DateTimeOffset DayEndsAt(DateTimeOffset at) => new(at.UtcDateTime.Date.AddDays(1), TimeSpan.Zero);
+
+    /// <summary>A valid day key (the admin pin's path): an ISO date that exists, years 2000 to 9998 as the week's.</summary>
+    public static bool IsDayKey(string key) =>
+        DayKeyPattern().IsMatch(key)
+        && DateOnly.TryParseExact(key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
+        && day.Year is >= 2000 and <= 9998;
+
+    /// <summary>The cycle key of <paramref name="cycle"/> at <paramref name="at"/>: <c>once</c>, the ISO week or the UTC day.</summary>
+    public static string CycleKey(string cycle, DateTimeOffset at) => cycle switch
+    {
+        ChallengeCycles.Weekly => WeekKey(at),
+        ChallengeCycles.Daily => DayKey(at),
+        _ => ChallengeCycles.Once,
+    };
 
     /// <summary>J8: the pool sorted on <c>SHA-256(weekKey + ":" + entryId)</c>, the first <paramref name="count"/>.</summary>
     public static IReadOnlyList<string> DrawEntries(string weekKey, IEnumerable<string> pool, int count) =>
@@ -96,8 +116,20 @@ public static partial class ChallengeWeeks
         return [.. chosen, .. catalog.AlwaysWeekly.Select(e => e.Id).Where(id => !chosen.Contains(id, StringComparer.Ordinal))];
     }
 
+    /// <summary>
+    /// Spec daily-challenges DC5: the day's set, the pinned ids when an operator pinned the day (only those still in the catalog's
+    /// daily pool), else the daily pool drawn by J8's hash on the day key (<c>SHA-256(dayKey + ":" + entryId)</c>, first N).
+    /// </summary>
+    public static IReadOnlyList<string> DaySet(CatalogVersion catalog, string dayKey, IReadOnlyList<string>? pinned, int count) =>
+        pinned is not null
+            ? [.. pinned.Where(id => catalog.ById.TryGetValue(id, out var e) && e.DailyPool).Distinct(StringComparer.Ordinal)]
+            : DrawEntries(dayKey, catalog.DailyPool.Select(e => e.Id), count);
+
     [GeneratedRegex(@"^\d{4}-W\d{2}$", RegexOptions.CultureInvariant)]
     private static partial Regex WeekKeyPattern();
+
+    [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}$", RegexOptions.CultureInvariant)]
+    private static partial Regex DayKeyPattern();
 }
 
 /// <summary>Spec challenges 3.2, F21: what a catalog or reward rule PUT must hold (400 1601 otherwise, nothing written).</summary>
@@ -199,6 +231,17 @@ public static partial class ChallengeValidator
             return "an entry is either drawn (weeklyPool) or always in the set, not both.";
         }
 
+        // Spec daily-challenges DC5, DC9: every daily entry is in the daily pool and on the Daily tab, and only a daily entry is.
+        if (entry.DailyPool != (entry.Cycle == ChallengeCycles.Daily))
+        {
+            return "a daily entry is in the daily pool (dailyPool), and only a daily entry is.";
+        }
+
+        if ((entry.Tab == ChallengeTabs.Daily) != (entry.Cycle == ChallengeCycles.Daily))
+        {
+            return "a daily entry is on the daily tab, and only a daily entry is.";
+        }
+
         if ((entry.Group ?? "").Length > 100 || (entry.TitleKey ?? "").Length > 100 || (entry.IconKey ?? "").Length > 200)
         {
             return "group and titleKey take at most 100 characters, iconKey 200.";
@@ -235,7 +278,7 @@ public static partial class ChallengeValidator
         // Which filters each type takes (J3): a filter a type does not take is a catalog mistake, never ignored.
         var takes = c.Type switch
         {
-            CriterionTypes.Kill or CriterionTypes.Milestone => Filters.Subjects,
+            CriterionTypes.Kill or CriterionTypes.Milestone or CriterionTypes.Stat => Filters.Subjects,
             CriterionTypes.RunWon => Filters.Party | Filters.Route,
             CriterionTypes.FloorReached => Filters.Route,
             CriterionTypes.RunEnded => Filters.Structure,
@@ -258,6 +301,12 @@ public static partial class ChallengeValidator
         if (c.WeeklyParty && cycle != ChallengeCycles.Weekly)
         {
             return "a weekly-party criterion is a weekly entry.";
+        }
+
+        // Spec daily-challenges 3.1: a stat is a run stat tag (Stat.*, Godot's RunStats); the catalog check in Godot names the list.
+        if (c.Type == CriterionTypes.Stat && c.Subjects!.Any(s => !StatPattern().IsMatch(s)))
+        {
+            return "a stat subject is a Stat.* tag (e.g. Stat.Keys.Found).";
         }
 
         return null;
@@ -292,4 +341,7 @@ public static partial class ChallengeValidator
 
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$", RegexOptions.CultureInvariant)]
     private static partial Regex IdPattern();
+
+    [GeneratedRegex(@"^Stat(\.[A-Za-z0-9_]+)+$", RegexOptions.CultureInvariant)]
+    private static partial Regex StatPattern();
 }

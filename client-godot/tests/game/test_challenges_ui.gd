@@ -33,7 +33,8 @@ static func _entry(id: String, name: String, tab: String, criterion: String, tie
 	entry.id = StringName(id)
 	entry.display_name = name
 	entry.tab = tab
-	entry.cycle = "weekly" if tab == "weekly" else "once"
+	entry.cycle = tab if tab in ["weekly", "daily"] else "once"
+	entry.daily_pool = tab == "daily"
 	entry.criterion = criterion
 	entry.tiers = tiers
 	entry.group = group
@@ -51,7 +52,9 @@ static func _catalog() -> ChallengeCatalog:
 	var floors := _entry("floors", "Reach floor 5, 8 and 10", "completions", "floor_reached", [5, 8, 10], "The Descent")
 	var duo := _entry("party.2", "Win with a party of two", "completions", "run_won", [1], "Party")
 	duo.party_size = 2
-	catalog.entries.assign([party, floors, duo])
+	var keys := _entry("daily.keys", "Collect 10 keys", "daily", "stat", [10], "Today")
+	keys.subjects.assign([RunStats.KEYS_FOUND])
+	catalog.entries.assign([party, floors, duo, keys])
 	var kills := ChallengeTemplate.new()
 	kills.source = ChallengeTemplate.Source.ENEMIES
 	kills.id_pattern = "kills.{enemy}"
@@ -68,7 +71,7 @@ static func _with_catalog() -> ContentIndex:
 static func _progress(id: String, tab: String, criterion: Dictionary, tiers: Array, value: int, last: Variant = null,
 		reward: int = 100) -> Dictionary:
 	var done := tiers.filter(func(t: int) -> bool: return t <= value).size()
-	return {"entry": {"id": id, "tab": tab, "cycle": "weekly" if tab == "weekly" else "once", "criterion": criterion,
+	return {"entry": {"id": id, "tab": tab, "cycle": tab if tab in ["weekly", "daily"] else "once", "criterion": criterion,
 			"tiers": tiers, "rewardRule": "standard"},
 		"value": value, "tiersDone": done, "nextThreshold": tiers[done] if done < tiers.size() else null,
 		"rewardPerTier": reward, "currency": "gems", "lastCompletedAt": last}
@@ -77,6 +80,12 @@ static func _progress(id: String, tab: String, criterion: Dictionary, tiers: Arr
 ## A ChallengesResponse: three rows completed (two NEW against an older mark), one from a newer server (unknown id).
 static func _response() -> Dictionary:
 	return {"weekKey": "2026-W50", "weekEndsAt": "2026-12-14T00:00:00+00:00", "weekParty": PARTY,
+		"dayKey": "2026-12-13", "dayEndsAt": "2026-12-14T00:00:00+00:00",
+		"daily": [
+			_progress("daily.keys", "daily", {"type": "stat", "subjects": ["Stat.Keys.Found"]}, [10], 4),
+			_progress("daily.floor5", "daily", {"type": "floor_reached"}, [5], 5, "2026-12-13T09:00:00+00:00"),
+			_progress("daily.win", "daily", {"type": "clears"}, [1], 0),
+		],
 		"weekly": [
 			_progress("weekly.party", "weekly", {"type": "run_won", "weeklyParty": true}, [1], 0),
 			_progress("weekly.titan.a", "weekly", {"type": "run_won", "partyIncludes": ["fixture.character.titan"],
@@ -312,11 +321,18 @@ func test_screen_tabs_and_sections() -> void:
 	var game := _game(bridge)
 	var screen := await _open_screen(game)
 	var shown: Dictionary = screen.shown()
-	eq(shown["tab"], "weekly", "Weekly open by default")
-	eq(shown["tabs"].map(func(t: Dictionary) -> String: return t["text"]), ["Weekly", "Kills", "Bosses", "Completions"],
+	eq(shown["tab"], "daily", "Daily open by default (spec daily-challenges DC9)")
+	eq(shown["tabs"].map(func(t: Dictionary) -> String: return t["text"]), ["Daily", "Weekly", "Kills", "Bosses", "Completions"],
 		"the tabs, no counts (no NEW mark, user 2026-12-10)")
 	eq([shown["gems"], shown["message"]], ["1240", ""], "the gems")
+	check(shown["day"].begins_with("Today · resets in "), "the Daily tab shows the day's countdown: " + shown["day"])
+	eq(shown["week"], "", "and not the week's")
+	eq(shown["sections"].map(func(s: Dictionary) -> Array: return s["rows"].map(func(r: Dictionary) -> String: return r["title"])),
+		[["Collect 10 keys"], ["daily.floor5", "daily.win"]], "today's three, as the server sent them")
+	screen.get_node("%Tabs").select("weekly")
+	shown = screen.shown()
 	check(shown["week"].begins_with("Week 50 · resets in "), "the week's countdown: " + shown["week"])
+	eq(shown["day"], "", "the day's line only on the Daily tab")
 	eq(shown["sections"].map(func(s: Dictionary) -> String: return s["header"]), ["THIS WEEK", ""],
 		"the catalog's group; an entry the build does not know has none")
 	eq(shown["sections"].map(func(s: Dictionary) -> Array: return s["rows"].map(func(r: Dictionary) -> String: return r["title"])),
@@ -331,6 +347,40 @@ func test_screen_tabs_and_sections() -> void:
 	game.ui.back()
 	await _frames(2)
 	eq(bridge.count("GetChallenges"), 1, "one read per visit; the main menu reads nothing")
+
+
+## Spec daily-challenges 3.10: the Daily tab's rows, its day line, and an older server that sends no day.
+func test_daily_rows_and_the_day_line() -> void:
+	var content := _with_catalog()
+	var response := _response()
+	eq(ChallengeView.rows(response, "daily", content).map(func(r: Dictionary) -> String: return r["id"]),
+		["daily.keys", "daily.floor5", "daily.win"], "the Daily tab is today's set, in the server's order")
+	var keys := ChallengeView.row(response["daily"][0], content)
+	eq([keys["title"], keys["subtitle"], keys["count"], keys["tier"], keys["icon"]],
+		["Collect 10 keys", "In verified runs today", "4 / 10", "", "daily"], "a stat daily: today's count")
+	eq(ChallengeView.row(response["daily"][1], content)["subtitle"], "Reach floor 5 today", "a floor daily says today")
+	eq(ChallengeView.row(response["daily"][2], content)["subtitle"], "Win verified runs", "a run criterion keeps its words")
+	var end := ChallengeView.instant("2026-12-14T00:00:00+00:00")
+	eq(ChallengeView.day_line(response, end - (5 * 3600 + 12 * 60 + 30)), "Today · resets in 5h 12m", "hours")
+	eq(ChallengeView.day_line(response, end - 7 * 60), "Today · resets in 7m", "minutes")
+	var older := _response()
+	older.erase("daily")
+	older.erase("dayKey")
+	older.erase("dayEndsAt")
+	eq([ChallengeView.rows(older, "daily", content), ChallengeView.day_line(older, end)], [[], ""],
+		"an older server: no daily rows, no day line")
+	eq(ChallengeView.rows(older, "weekly", content).size(), 2, "the weekly rows unchanged")
+
+
+## Spec daily-challenges DC8: a daily tier's prompt says DAILY COMPLETED!; the screen's export words win.
+func test_the_daily_prompt_headline() -> void:
+	eq(InboxWords.headline({"daily": true}), "DAILY COMPLETED!", "daily")
+	eq(InboxWords.headline({"weekly": true}), "WEEKLY COMPLETED!", "weekly unchanged")
+	eq(InboxWords.headline({}), "CHALLENGE COMPLETED!", "any other")
+	eq(InboxWords.headline({"daily": true}, {"daily": "TODAY!"}), "TODAY!", "the export word")
+	var prompts := InboxPrompts.new()
+	eq(prompts.words()["daily"], "DAILY COMPLETED!", "InboxPrompts exports the daily headline")
+	prompts.free()
 
 
 func test_challenges_unavailable_and_local_mode() -> void:

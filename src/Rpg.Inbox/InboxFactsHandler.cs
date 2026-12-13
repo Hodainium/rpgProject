@@ -36,7 +36,7 @@ public static class InboxResults
 /// <item><c>GiftSent</c>: <b>mail</b> with the gift, unread and unclaimed (or claimed, after a redrive, F14); then the cap (I12).</item>
 /// <item><c>ChallengeCompleted</c> (spec challenges 2.5, slice 4j, in the group <c>rpg-inbox-challenges</c> on <c>challenge.facts</c>):
 /// a <b>prompt</b> per completed tier, source key <c>challenge:{eventId}</c>, with its tier, tier count, weekly (an ISO week cycle
-/// key) and gems.</item>
+/// key), daily (a day cycle key, spec daily-challenges DC8) and gems.</item>
 /// <item>Any other reason or type: <c>ignored</c>, nothing written.</item>
 /// </list>
 /// Both groups run this handling (each consumer is its own subclass, <see cref="InboxChallengeFactsHandler"/>) and park into the one
@@ -57,6 +57,12 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
 
     [GeneratedRegex(@"^\d{4}-W\d{2}(\.|$)", RegexOptions.CultureInvariant)]
     private static partial Regex WeeklyKey();
+
+    /// <summary>Spec daily-challenges 3.5: a UTC day cycle key (<c>2026-12-13</c>): "DAILY COMPLETED!". Never true with <see cref="IsWeekly"/>.</summary>
+    public static bool IsDaily(string? cycleKey) => cycleKey is not null && DailyKey().IsMatch(cycleKey);
+
+    [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}$", RegexOptions.CultureInvariant)]
+    private static partial Regex DailyKey();
 
     public async Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct)
     {
@@ -283,12 +289,13 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
 
         await using var insert = new NpgsqlCommand(
             """
-            INSERT INTO inbox_prompts (player_id, kind, challenge_id, tier, tier_count, weekly, gems, source_key, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            INSERT INTO inbox_prompts (player_id, kind, challenge_id, tier, tier_count, weekly, gems, source_key, created_at, daily)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             ON CONFLICT (player_id, source_key) DO NOTHING
             """, connection, transaction);
         foreach (var value in new object[] { envelope.PlayerId, InboxPromptKinds.ChallengeReward, completed.ChallengeId, completed.Tier,
-                     completed.TierCount, IsWeekly(completed.CycleKey), completed.Amount, $"challenge:{eventId:D}", occurred })
+                     completed.TierCount, IsWeekly(completed.CycleKey), completed.Amount, $"challenge:{eventId:D}", occurred,
+                     IsDaily(completed.CycleKey) })
         {
             insert.Parameters.Add(new NpgsqlParameter { Value = value });
         }

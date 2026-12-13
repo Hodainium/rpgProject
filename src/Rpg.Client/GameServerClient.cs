@@ -264,6 +264,19 @@ public sealed class GameServerClient(HttpClient http, string? accessToken = null
         SendAsync<object>(HttpMethod.Delete, $"api/v1/admin/challenges/weeks/{Uri.EscapeDataString(weekKey)}", null, ct,
             allowNoContent: true);
 
+    /// <summary>
+    /// PUT /api/v1/admin/challenges/days/{dayKey} (economy-admin): pins a day's set (spec daily-challenges DC5); answers the set now
+    /// pinned.
+    /// </summary>
+    public Task<ChallengeDayRequest> PinChallengeDayAsync(string dayKey, ChallengeDayRequest request, CancellationToken ct = default) =>
+        RequiredAsync<ChallengeDayRequest>(HttpMethod.Put, $"api/v1/admin/challenges/days/{Uri.EscapeDataString(dayKey)}",
+            JsonContent.Create(request, options: RpgJson.Options), ct);
+
+    /// <summary>DELETE /api/v1/admin/challenges/days/{dayKey} (economy-admin, 204): the day is drawn again.</summary>
+    public Task UnpinChallengeDayAsync(string dayKey, CancellationToken ct = default) =>
+        SendAsync<object>(HttpMethod.Delete, $"api/v1/admin/challenges/days/{Uri.EscapeDataString(dayKey)}", null, ct,
+            allowNoContent: true);
+
     private async Task<T> RequiredAsync<T>(HttpMethod method, string route, HttpContent? content, CancellationToken ct)
         where T : class =>
         (await SendAsync<T>(method, route, content, ct).ConfigureAwait(false))!;  // null only with allowNoContent

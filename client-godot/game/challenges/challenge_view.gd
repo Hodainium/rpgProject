@@ -6,7 +6,8 @@
 class_name ChallengeView
 extends RefCounted
 
-const TABS: Array[String] = ["weekly", "kills", "bosses", "completions"]
+## Spec daily-challenges DC9: Daily first (the screen opens on it).
+const TABS: Array[String] = ["daily", "weekly", "kills", "bosses", "completions"]
 const ROMAN: Array[String] = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"]
 ## The default words; the screen passes its exports in `words` (client-godot/CLAUDE.md 6: screen texts are exports).
 const WORDS: Dictionary = {
@@ -25,6 +26,9 @@ const WORDS: Dictionary = {
 	"run_ended": "Finish verified runs",
 	"and": " and ",
 	"week": "Week %s · resets in %s",
+	"day": "Today · resets in %s",
+	"stat": "In verified runs today",
+	"floor_today": "Reach floor %s today",
 	"days": "%dd %dh",
 	"hours": "%dh %dm",
 	"minutes": "%dm",
@@ -142,7 +146,8 @@ static func row(progress: Dictionary, content: ContentIndex, week_party: Array =
 		"tab": str(entry.get("tab", "")),
 		"group": group,
 		"title": name_of(content, id),
-		"subtitle": subtitle(criterion, tiers, content, week_party, words),
+		"subtitle": _daily_subtitle(criterion, tiers, words) if str(entry.get("cycle", "")) == "daily" \
+			else subtitle(criterion, tiers, content, week_party, words),
 		"note": missing_note(criterion, week_party, content, owned, words),
 		"icon": str(entry.get("tab", "")),
 		"tier": _word(words, "tier") % [roman(mini(done + (0 if complete else 1), count)), roman(count)] if count > 1 else "",
@@ -191,6 +196,16 @@ static func subtitle(criterion: Dictionary, tiers: Array, content: ContentIndex,
 	return ""
 
 
+## Spec daily-challenges 3.10: a daily's line counts today only; a run criterion keeps its words (a win, a party size).
+static func _daily_subtitle(criterion: Dictionary, tiers: Array, words: Dictionary) -> String:
+	match str(criterion.get("type", "")):
+		"stat":
+			return _word(words, "stat")
+		"floor_reached":
+			return _word(words, "floor_today") % (str(int(tiers[-1])) if not tiers.is_empty() else "")
+	return subtitle(criterion, tiers, null, [], words)
+
+
 ## "Not in your collection: X and Y" for a weekly-party row when the account lacks some of the drawn classes (LOCKED in `owned`;
 ## a class `owned` does not name is unknown, never reported missing); "" otherwise.
 static func missing_note(criterion: Dictionary, week_party: Array, content: ContentIndex, owned: Dictionary,
@@ -209,27 +224,40 @@ static func week_line(response: Dictionary, now: float, words: Dictionary = {}) 
 	var key := str(response.get("weekKey", ""))
 	var number := key.get_slice("-W", 1) if key.contains("-W") else key
 	var left := maxf(0.0, instant(str(response.get("weekEndsAt", ""))) - now)
+	return _word(words, "week") % [number.lstrip("0"), _span(left, words)]
+
+
+## "Today · resets in 5h 12m" from the response's day end, at `now` (unix seconds, UTC); "" when the server sent no day.
+static func day_line(response: Dictionary, now: float, words: Dictionary = {}) -> String:
+	if not response.get("dayEndsAt") is String:
+		return ""
+	return _word(words, "day") % _span(maxf(0.0, instant(str(response["dayEndsAt"])) - now), words)
+
+
+## Seconds left as "2d 14h", "5h 12m" or "7m".
+static func _span(left: float, words: Dictionary) -> String:
 	var minutes := int(left / 60.0)
-	var span: String
 	var hours := floori(minutes / 60.0)
 	if hours >= 24:
-		span = _word(words, "days") % [floori(hours / 24.0), hours % 24]
-	elif hours >= 1:
-		span = _word(words, "hours") % [hours, minutes % 60]
-	else:
-		span = _word(words, "minutes") % minutes
-	return _word(words, "week") % [number.lstrip("0"), span]
+		return _word(words, "days") % [floori(hours / 24.0), hours % 24]
+	if hours >= 1:
+		return _word(words, "hours") % [hours, minutes % 60]
+	return _word(words, "minutes") % minutes
 
 
-## The progress rows the screen shows, with their tab: [{tab, progress}]. The Weekly tab reads only `weekly`, the others
-## only `challenges` on their own tab; a row of an unknown tab is not shown.
+## The progress rows the screen shows, with their tab: [{tab, progress}]. The Daily tab reads only `daily` (spec
+## daily-challenges), the Weekly tab only `weekly`, the others only `challenges` on their own tab; a row of an unknown tab is
+## not shown.
 static func _shown(response: Dictionary) -> Array[Dictionary]:
 	var found: Array[Dictionary] = []
 	for tab in TABS:
-		var source: Array = response.get("weekly", []) if tab == "weekly" else response.get("challenges", [])
+		var whole := tab in ["daily", "weekly"]
+		var source: Variant = response.get(tab) if whole else response.get("challenges")
+		if not source is Array:
+			continue   # an older server sends no `daily`
 		for progress in source:
 			if progress is Dictionary and progress.get("entry") is Dictionary \
-					and (tab == "weekly" or str(progress["entry"].get("tab", "")) == tab):
+					and (whole or str(progress["entry"].get("tab", "")) == tab):
 				found.append({"tab": tab, "progress": progress})
 	return found
 

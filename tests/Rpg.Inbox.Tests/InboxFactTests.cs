@@ -33,6 +33,21 @@ public class InboxFactTests(StackFixture stack)
     [InlineData("mark", false)]
     public void IsWeekly_ReadsTheCycleKey(string? key, bool weekly) => Assert.Equal(weekly, InboxFactsHandler.IsWeekly(key));
 
+    /// <summary>Spec daily-challenges 3.5: a day cycle key is daily; never a week, a reset week, <c>once</c> or a mark.</summary>
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("2026-12-13", true)]
+    [InlineData("2026-W50", false)]
+    [InlineData("2026-W49.r1", false)]
+    [InlineData("once", false)]
+    [InlineData("2026-12-13.r1", false)]
+    [InlineData("2026-12-1", false)]
+    public void IsDaily_ReadsTheCycleKey(string? key, bool daily)
+    {
+        Assert.Equal(daily, InboxFactsHandler.IsDaily(key));
+        Assert.False(InboxFactsHandler.IsDaily(key) && InboxFactsHandler.IsWeekly(key));
+    }
+
     /// <summary>2.1: the first mark of a battle makes the prompt; a weekly cycle key makes it weekly.</summary>
     [Fact]
     public async Task CompletionMark_MakesAPrompt()

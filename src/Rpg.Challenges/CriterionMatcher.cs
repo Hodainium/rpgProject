@@ -10,7 +10,7 @@ public enum CounterOp { Add, Max }
 /// <summary>One counter change a fact makes (spec challenges 2.2).</summary>
 public sealed record Increment(ChallengeEntry Entry, CounterOp Op, long Amount);
 
-/// <summary>What the matcher needs about the week the fact falls in (J8, J9).</summary>
+/// <summary>What the matcher needs about the week (J8, J9) and the day (spec daily-challenges DC5) the fact falls in.</summary>
 /// <param name="WeekSet">The week's set: drawn or pinned, plus the <c>always</c> entries.</param>
 /// <param name="Party">The week's drawn party.</param>
 public sealed record WeekContext(string WeekKey, IReadOnlySet<string> WeekSet, IReadOnlySet<string> Party)
@@ -20,6 +20,17 @@ public sealed record WeekContext(string WeekKey, IReadOnlySet<string> WeekSet, I
 
     /// <summary>The week's party in draw order.</summary>
     public IReadOnlyList<string> PartyOrdered { get; init; } = [];
+
+    /// <summary>The UTC day (spec daily-challenges DC4); empty when not given.</summary>
+    public string DayKey { get; init; } = "";
+
+    /// <summary>The day's set, drawn or pinned, in its order: the daily entries that count (DC5).</summary>
+    public IReadOnlyList<string> DayOrdered { get; init; } = [];
+
+    /// <summary>The day's set as a lookup.</summary>
+    public IReadOnlySet<string> DaySet => _daySet ??= DayOrdered.ToHashSet(StringComparer.Ordinal);
+
+    private IReadOnlySet<string>? _daySet;
 }
 
 /// <summary>
@@ -39,6 +50,9 @@ public static class CriterionMatcher
         var kills = (fact.Facts?.Kills ?? []).Where(k => k is { Count: > 0 } && !string.IsNullOrEmpty(k.EnemyId))
             .GroupBy(k => k.EnemyId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Sum(k => (long)k.Count), StringComparer.Ordinal);
         var milestones = (fact.Milestones ?? []).Where(m => !string.IsNullOrEmpty(m)).ToHashSet(StringComparer.Ordinal);
+        // Spec daily-challenges DC2, DC10: absent stats (none, or a verifier from before the field) count nothing.
+        var stats = (fact.Stats ?? []).Where(s => s is { Count: > 0 } && !string.IsNullOrEmpty(s.Stat))
+            .GroupBy(s => s.Stat, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Sum(s => (long)s.Count), StringComparer.Ordinal);
         foreach (var entry in Counting(catalog, week))
         {
             var subjects = entry.Criterion.Subjects ?? [];
@@ -56,6 +70,15 @@ public static class CriterionMatcher
                     if (subjects.Any(milestones.Contains))
                     {
                         increments.Add(new Increment(entry, CounterOp.Add, 1));
+                    }
+
+                    break;
+                // Any of the subjects, summed (DC2); each subject once, so a catalog naming one twice does not count it twice.
+                case CriterionTypes.Stat when stats.Count > 0:
+                    var added = subjects.Distinct(StringComparer.Ordinal).Sum(s => stats.GetValueOrDefault(s));
+                    if (added > 0)
+                    {
+                        increments.Add(new Increment(entry, CounterOp.Add, added));
                     }
 
                     break;
@@ -120,9 +143,17 @@ public static class CriterionMatcher
         return !c.WeeklyParty || (weekParty.Count > 0 && party.Count == weekParty.Count && members.SetEquals(weekParty));
     }
 
-    /// <summary>The entries that count in this week: every once entry, and the weekly ones in the week's set.</summary>
+    /// <summary>
+    /// The entries that count at the fact's time: every once entry, the weekly ones in the week's set and the daily ones in the
+    /// day's set (spec daily-challenges D9).
+    /// </summary>
     private static IEnumerable<ChallengeEntry> Counting(CatalogVersion catalog, WeekContext week) =>
-        catalog.Entries.Where(e => e.Cycle != ChallengeCycles.Weekly || week.WeekSet.Contains(e.Id));
+        catalog.Entries.Where(e => e.Cycle switch
+        {
+            ChallengeCycles.Weekly => week.WeekSet.Contains(e.Id),
+            ChallengeCycles.Daily => week.DaySet.Contains(e.Id),
+            _ => true,
+        });
 
     /// <summary>The tiers crossed by a counter going from <paramref name="before"/> to <paramref name="after"/> (1-based, lowest first, F7).</summary>
     public static IReadOnlyList<int> Crossed(IReadOnlyList<long> tiers, long before, long after) =>

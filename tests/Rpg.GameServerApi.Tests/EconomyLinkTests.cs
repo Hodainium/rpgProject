@@ -597,6 +597,7 @@ public class EconomyLinkTests(StackFixture stack)
                      (HttpMethod.Get, "/api/v1/challenges"), (HttpMethod.Get, "/api/v1/admin/challenges/catalog"),
                      (HttpMethod.Put, "/api/v1/admin/challenges/catalog"), (HttpMethod.Put, "/api/v1/admin/challenges/rewards/standard"),
                      (HttpMethod.Put, "/api/v1/admin/challenges/weeks/2026-W50"), (HttpMethod.Delete, "/api/v1/admin/challenges/weeks/2026-W50"),
+                     (HttpMethod.Put, "/api/v1/admin/challenges/days/2026-12-13"), (HttpMethod.Delete, "/api/v1/admin/challenges/days/2026-12-13"),
                      (HttpMethod.Post, "/api/v1/admin/challenges/redrive"),
                  })
         {
@@ -617,7 +618,7 @@ public class EconomyLinkTests(StackFixture stack)
         }
 
         var forwarded = factory.Challenges.Requests.ToList();
-        Assert.Equal(7, forwarded.Count);
+        Assert.Equal(9, forwarded.Count);
         Assert.All(forwarded, r => Assert.Equal($"Bearer {token}", r.Authorization));
         Assert.Contains(forwarded, r => r.PathAndQuery == "/api/v1/admin/challenges/rewards/standard" && r.Body!.Contains("\"amount\":7", StringComparison.Ordinal));
         Assert.Empty(factory.Inbox.Requests);

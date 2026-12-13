@@ -6,6 +6,8 @@ extends RefCounted
 
 const BOSS_PREFIX: String = "boss/"
 const WEEKLY_HEADLINE: String = "WEEKLY COMPLETED!"
+## Spec daily-challenges DC8: a daily challenge's prompt (its cycle key is a UTC day).
+const DAILY_HEADLINE: String = "DAILY COMPLETED!"
 const HEADLINE: String = "CHALLENGE COMPLETED!"
 const DEFEAT: String = "Defeat %s"
 const TIER: String = "%s · Tier %s"
@@ -13,9 +15,14 @@ const REWARDED: String = "You were rewarded"
 const ROMAN: Array[String] = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"]
 
 
-## "WEEKLY COMPLETED!" for a weekly challenge (its cycle key is an ISO week), else "CHALLENGE COMPLETED!".
+## "WEEKLY COMPLETED!" for a weekly challenge (its cycle key is an ISO week), "DAILY COMPLETED!" for a daily one (a day), else
+## "CHALLENGE COMPLETED!".
 static func headline(prompt: Dictionary, words: Dictionary = {}) -> String:
-	return str(words.get("weekly", WEEKLY_HEADLINE)) if bool(prompt.get("weekly", false)) else str(words.get("headline", HEADLINE))
+	if bool(prompt.get("weekly", false)):
+		return str(words.get("weekly", WEEKLY_HEADLINE))
+	if bool(prompt.get("daily", false)):
+		return str(words.get("daily", DAILY_HEADLINE))
+	return str(words.get("headline", HEADLINE))
 
 
 ## The challenge's name: a boss's mark `boss/<id>` → "Defeat <the boss's name>"; a 4d challenge or a 4j catalog challenge
@@ -47,7 +54,7 @@ static func roman(value: int) -> String:
 
 
 ## The item a notice's content scene shows: {headline, title, gems}. `words` overrides the defaults above (the screen's exports:
-## weekly, headline, defeat, tier).
+## weekly, daily, headline, defeat, tier).
 static func notice(prompt: Dictionary, content: ContentIndex, words: Dictionary = {}) -> Dictionary:
 	return {"id": int(prompt["id"]), "version": int(prompt.get("version", 1)), "headline": headline(prompt, words),
 		"title": title(prompt, content, words), "gems": int(prompt.get("gems", 0))}

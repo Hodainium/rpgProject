@@ -15,6 +15,8 @@ signal summary_changed(summary: Dictionary)
 @export var prompt_scene: PackedScene
 ## The prompt's words (spec I6): screen texts are exports (client-godot/CLAUDE.md section 6).
 @export var weekly_headline_text: String = InboxWords.WEEKLY_HEADLINE
+## Spec daily-challenges DC8: a daily challenge's prompt.
+@export var daily_headline_text: String = InboxWords.DAILY_HEADLINE
 @export var headline_text: String = InboxWords.HEADLINE
 @export var defeat_text: String = InboxWords.DEFEAT
 @export var tier_text: String = InboxWords.TIER
@@ -86,7 +88,8 @@ func queue() -> UINoticeQueue:
 
 ## The words a notice uses (the exports above).
 func words() -> Dictionary:
-	return {"weekly": weekly_headline_text, "headline": headline_text, "defeat": defeat_text, "tier": tier_text}
+	return {"weekly": weekly_headline_text, "daily": daily_headline_text, "headline": headline_text, "defeat": defeat_text,
+		"tier": tier_text}
 
 
 func _set_summary(summary: Dictionary) -> void:

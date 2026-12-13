@@ -691,3 +691,9 @@ Seen live in the user's demo windows (2026-12-10/11); no separate playtest was h
    section at the end of its tab when it has none. A row on a tab the client does not know is not shown.
 6. `UITabStrip` listens to `toggled`, so the console's `ui press Kills` (which sets the toggle in code) changes the page; each
    tab names itself in the `ui_text` meta so a count would not hide it.
+
+## 14. Extended by `daily-challenges` (4l, built 2026-12-13)
+Spec `daily-challenges` adds a third cycle, `daily` (keyed by the UTC day, `2026-12-13`; drawn from the catalog's daily pool,
+`DailyCount` 3, or pinned in `challenge_days`), a `daily` tab (first, and the screen's default), and a sixth criterion, `stat`,
+counted from the run stats the verifier reports per action (`StepVerdict.Stats` → `ActionVerified.Stats`). Everything else in
+this spec (the consumer, outbox, payment, prompts, proxy) is unchanged; the Inbox flags a daily prompt `daily`.

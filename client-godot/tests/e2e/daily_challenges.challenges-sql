@@ -1,0 +1,6 @@
+select count(*) = 3 from challenge_completions
+select count(*) = 3 from challenge_completions where cycle_key = to_char(now() at time zone 'utc', 'YYYY-MM-DD') and amount = 100
+select count(*) = 0 from challenge_completions where challenge_id = 'e2e.daily.enemies'
+select count(*) = 1 from challenge_days
+select count(*) = 3 from challenge_outbox where published_at is not null
+select count(*) = 0 from challenge_parked_events

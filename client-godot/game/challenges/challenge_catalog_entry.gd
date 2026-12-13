@@ -5,17 +5,18 @@
 class_name ChallengeCatalogEntry
 extends Resource
 
-const TABS: Array[String] = ["weekly", "kills", "bosses", "completions"]
-const CYCLES: Array[String] = ["once", "weekly"]
-const TYPES: Array[String] = ["kill", "run_won", "floor_reached", "milestone", "run_ended", "clears"]
+## Spec daily-challenges DC9: "daily" first, as the screen's tabs.
+const TABS: Array[String] = ["daily", "weekly", "kills", "bosses", "completions"]
+const CYCLES: Array[String] = ["once", "weekly", "daily"]
+const TYPES: Array[String] = ["kill", "run_won", "floor_reached", "milestone", "run_ended", "clears", "stat"]
 
 @export var id: StringName
 @export var display_name: String = ""
-@export_enum("weekly", "kills", "bosses", "completions") var tab: String = "completions"
-@export_enum("once", "weekly") var cycle: String = "once"
+@export_enum("daily", "weekly", "kills", "bosses", "completions") var tab: String = "completions"
+@export_enum("once", "weekly", "daily") var cycle: String = "once"
 @export_group("Criterion")
-@export_enum("kill", "run_won", "floor_reached", "milestone", "run_ended", "clears") var criterion: String = "run_won"
-## kill: enemy ids; milestone: milestone ids (any of).
+@export_enum("kill", "run_won", "floor_reached", "milestone", "run_ended", "clears", "stat") var criterion: String = "run_won"
+## kill: enemy ids; milestone: milestone ids (any of); stat: run stat tags (RunStats.ALL, any of, summed).
 @export var subjects: Array[StringName] = []
 ## run_won: every one of these classes is in the winning party.
 @export var party_includes: Array[StringName] = []
@@ -39,6 +40,8 @@ const TYPES: Array[String] = ["kill", "run_won", "floor_reached", "milestone", "
 @export var weekly_pool: bool = false
 ## Weekly: in every week's set.
 @export var always: bool = false
+## Spec daily-challenges DC5: daily, one of the pool the day's set is drawn from (every daily entry is).
+@export var daily_pool: bool = false
 
 
 ## The server's `ChallengeEntry` JSON (null and default fields left out, as the C# record writes them). Lists sorted as String.
@@ -66,6 +69,8 @@ func to_wire() -> Dictionary:
 		wire["weeklyPool"] = true
 	if always:
 		wire["always"] = true
+	if daily_pool:
+		wire["dailyPool"] = true
 	return wire
 
 

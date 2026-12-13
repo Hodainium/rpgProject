@@ -1,0 +1,1 @@
+{"id":"daily.keys_found","tab":"daily","cycle":"daily","criterion":{"type":"stat","subjects":["Stat.Keys.Found"]},"tiers":[10],"rewardRule":"standard","titleKey":"challenge.daily.keys_found","dailyPool":true}

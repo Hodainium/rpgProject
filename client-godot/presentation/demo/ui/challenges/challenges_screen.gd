@@ -1,6 +1,7 @@
 ## Spec challenges 2.4, 3.10 (slice 4j Part B): the Challenges screen, as the approved demo, on the shared parts: the menu frame
 ## (Back top left, the description window on top: hover previews a challenge), a header with the week's countdown and the gems,
-## a UITabStrip (Weekly · Kills · Bosses · Completions, Weekly open by default, Q / E and LB / RB) bound to one page per tab, each
+## a UITabStrip (Daily · Weekly · Kills · Bosses · Completions, Daily open by default (spec daily-challenges DC9), Q / E and
+## LB / RB) bound to one page per tab, each
 ## page a UIList of sections (the catalog's groups) of ChallengeRows. One read of GET /api/v1/challenges per visit (behind the
 ## connecting pop-up, as the Inbox); the names come from content (ChallengeView). No NEW mark (user, 2026-12-10: the Inbox's
 ## prompts announce each tier). Down: "Challenges are unavailable right now."
@@ -12,12 +13,13 @@ extends DemoMenuFrame
 @export var offline_text: String = "You must be online to see challenges."
 @export var empty_text: String = "No challenges here yet."
 @export var gems_text: String = "%d"
-@export var tab_texts: Dictionary = {"weekly": "Weekly", "kills": "Kills", "bosses": "Bosses", "completions": "Completions"}
+@export var tab_texts: Dictionary = {"daily": "Daily", "weekly": "Weekly", "kills": "Kills", "bosses": "Bosses",
+	"completions": "Completions"}
 @export var reward_text: String = "%d gems per tier"
 @export var done_text: String = "Completed"
 ## The rows' words (ChallengeView.WORDS keys); a key left out keeps the default.
 @export var words: Dictionary = {}
-## How often the week's countdown is redrawn while the screen is open.
+## How often the day's and the week's countdowns are redrawn while the screen is open.
 @export var countdown_seconds: float = 30.0
 
 const WAIT_KEY: StringName = &"challenges.screen"
@@ -30,20 +32,22 @@ var response: Dictionary = {}
 var _owned: Dictionary = {}
 var _generation: int = 0
 var _timer: Timer
-var _refreshed_for_end: float = 0.0   # the weekEndsAt the countdown already re-read for
+var _refreshed_for_end: float = 0.0   # the day or week end the countdown already re-read for
 var _pages: Dictionary = {}   # tab → the page's sections UIList
 
 
 func bind(_context: UIContext) -> void:
 	%Title.text = title_text
-	_pages = {"weekly": %WeeklyList, "kills": %KillsList, "bosses": %BossesList, "completions": %CompletionsList}
-	var pages := {"weekly": %Weekly, "kills": %Kills, "bosses": %Bosses, "completions": %Completions}
+	_pages = {"daily": %DailyList, "weekly": %WeeklyList, "kills": %KillsList, "bosses": %BossesList,
+		"completions": %CompletionsList}
+	var pages := {"daily": %Daily, "weekly": %Weekly, "kills": %Kills, "bosses": %Bosses, "completions": %Completions}
 	var tabs: Array = []
 	for tab in ChallengeView.TABS:
 		tabs.append({"id": tab, "text": str(tab_texts.get(tab, tab)), "page": pages[tab]})
-	%Tabs.set_tabs(tabs)   # Weekly first: selected
+	%Tabs.set_tabs(tabs)   # Daily first: selected
 	%Tabs.tab_selected.connect(func(_id: String) -> void:
 		describe({})   # the hovered row was on the page just hidden
+		_show_week()   # the Daily tab shows the day's countdown, the others the week's
 		_say_empty())
 	_timer = Timer.new()
 	_timer.timeout.connect(_tick)
@@ -116,11 +120,14 @@ func _show(data: Dictionary, message: String) -> void:
 		_say_empty()
 
 
-## The countdown's tick: once the week has ended, read the new week's set; until then, redraw the line.
-## Once per ended week: a server whose week has not turned yet (or a fast local clock) answers the same week again, and
+## The countdown's tick: once the day (the first to end) or the week has ended, read the new set; until then, redraw the line.
+## Once per ended day or week: a server whose day has not turned yet (or a fast local clock) answers the same day again, and
 ## the screen then only redraws its line until the next open.
 func _tick() -> void:
 	var ends := ChallengeView.instant(str(response.get("weekEndsAt", "")))
+	var day_ends := ChallengeView.instant(str(response.get("dayEndsAt", ""))) if response.get("dayEndsAt") is String else 0.0
+	if day_ends > 0.0 and (ends <= 0.0 or day_ends < ends):
+		ends = day_ends
 	if not loading and ends > 0.0 and ends != _refreshed_for_end and Time.get_unix_time_from_system() >= ends:
 		_refreshed_for_end = ends
 		refresh()
@@ -129,9 +136,14 @@ func _tick() -> void:
 
 
 func _show_week() -> void:
-	%Week.visible = not response.is_empty() and str(response.get("weekKey", "")) != ""
+	var daily: bool = %Tabs.selected == "daily"
+	%Week.visible = not daily and not response.is_empty() and str(response.get("weekKey", "")) != ""
 	if %Week.visible:
 		%WeekLine.text = ChallengeView.week_line(response, Time.get_unix_time_from_system(), _words())
+	var day_line := ChallengeView.day_line(response, Time.get_unix_time_from_system(), _words()) if daily else ""
+	%Day.visible = day_line != ""
+	if %Day.visible:
+		%DayLine.text = day_line
 
 
 func _preview(row: Dictionary) -> void:
@@ -188,7 +200,7 @@ func _current(generation: int) -> bool:
 	return generation == _generation and is_instance_valid(self) and is_inside_tree()
 
 
-## The screen as shown: {tab, tabs, week, gems, message, sections: [{header, rows: [ChallengeRow.shown()]}]} of the open tab
+## The screen as shown: {tab, tabs, week, day, gems, message, sections: [{header, rows: [ChallengeRow.shown()]}]} of the open tab
 ## (or of `tab`): the console and the tests.
 func shown(tab: String = "") -> Dictionary:
 	var which: String = tab if tab != "" else %Tabs.selected
@@ -200,5 +212,6 @@ func shown(tab: String = "") -> Dictionary:
 			sections.append({"header": section.get_node("%Header").text,
 				"rows": section.rows().map(func(row: Node) -> Dictionary: return row.shown())})
 	return {"tab": which, "tabs": %Tabs.shown()["tabs"], "week": %WeekLine.text if %Week.visible else "",
+		"day": %DayLine.text if %Day.visible else "",
 		"gems": %GemsLabel.text if %Gems.visible else "", "message": %Message.text if %Message.visible else "",
 		"sections": sections}

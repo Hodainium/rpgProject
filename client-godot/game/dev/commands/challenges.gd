@@ -2,13 +2,13 @@
 ## catalog's export for the Challenges service, and the catalog check. The admin calls are `server challenges ...`.
 extends DevCommand
 
-const TABS: Array[String] = ["weekly", "kills", "bosses", "completions"]
+const TABS: Array[String] = ["daily", "weekly", "kills", "bosses", "completions"]
 
 
 func _init() -> void:
 	name = "challenges"
-	usage = "challenges [weekly|kills|bosses|completions] | export [path] | check"
-	help = "No argument: this week (key, party, the drawn set) and the counts per tab (server mode). <tab>: that tab's rows (id, value / next, tiers done, reward per tier). export [path]: writes the content's challenge catalog, templates expanded, as the server's ChallengeCatalogRequest (default ../infra/challenges/challenge_catalog.json, the service's seed; PUT it with server challenges catalog put). check: the catalog's problems, as the server's validator and the content would see them."
+	usage = "challenges [daily|weekly|kills|bosses|completions] | export [path] | check"
+	help = "No argument: today (its key and the drawn set), this week (key, party, the drawn set) and the counts per tab (server mode). daily: today's three rows (spec daily-challenges). <tab>: that tab's rows (id, value / next, tiers done, reward per tier). export [path]: writes the content's challenge catalog, templates expanded, as the server's ChallengeCatalogRequest (default ../infra/challenges/challenge_catalog.json, the service's seed; PUT it with server challenges catalog put). check: the catalog's problems, as the server's validator and the content would see them."
 	cheat = false
 
 
@@ -25,7 +25,7 @@ func run(ctx: DevContext, args: PackedStringArray) -> String:
 			var problems := catalog.problems(content)
 			return "catalog %s: %d entries, no problems" % [catalog.id, catalog.all_entries(content).size()] \
 				if problems.is_empty() else ctx.fail("\n".join(problems))
-		"", "weekly", "kills", "bosses", "completions":
+		"", "daily", "weekly", "kills", "bosses", "completions":
 			return await _read(ctx, sub)
 	return ctx.fail("usage: " + usage)
 
@@ -72,7 +72,8 @@ func _read(ctx: DevContext, tab: String) -> String:
 		return ctx.fail("GET challenges: " + ServerLink.describe(answer["error"]))
 	var data: Dictionary = answer["data"]
 	# This week's set comes apart from every other entry (ChallengesResponse.Weekly / Challenges).
-	var rows: Array = data.get("weekly", []) + data.get("challenges", [])
+	var rows: Array = data.get("weekly", []) + data.get("challenges", []) \
+		+ (data["daily"] if data.get("daily") is Array else [])   # spec daily-challenges: the day's set
 	if tab == "":
 		var counts := PackedStringArray()
 		for name in TABS:
@@ -83,8 +84,10 @@ func _read(ctx: DevContext, tab: String) -> String:
 					total += 1
 					done += 1 if int(row.get("tiersDone", 0)) > 0 else 0
 			counts.append("%s %d/%d" % [name, done, total])
-		return "week %s (ends %s), party %s, this week %s\n%s" % [data.get("weekKey", "?"), data.get("weekEndsAt", "?"),
-			", ".join(PackedStringArray(data.get("weekParty", []))), ", ".join(_ids(data.get("weekly", []))), "  ".join(counts)]
+		return "today %s (ends %s): %s\nweek %s (ends %s), party %s, this week %s\n%s" % [data.get("dayKey", "?"),
+			data.get("dayEndsAt", "?"), ", ".join(_ids(data["daily"] if data.get("daily") is Array else [])),
+			data.get("weekKey", "?"), data.get("weekEndsAt", "?"), ", ".join(PackedStringArray(data.get("weekParty", []))),
+			", ".join(_ids(data.get("weekly", []))), "  ".join(counts)]
 	var lines := PackedStringArray()
 	for row: Dictionary in rows:
 		if str(row["entry"]["tab"]) == tab:

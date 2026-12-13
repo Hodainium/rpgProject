@@ -74,16 +74,22 @@ public sealed record StepMismatch(StepMismatchReason Reason, int Seq, string Det
 /// <param name="Milestones">Spec challenges 3.1 (slice 4j, additive): the run milestones (content <c>RunMilestone</c>s) whose
 /// conditions first held inside this step, each with the action seq after which it held; computed by the replay. Stored whole
 /// in <c>run_steps.verdict</c>. Omitted from JSON when null.</param>
+/// <param name="Stats">Spec daily-challenges 3.1 (slice 4l, additive): what each action added to the run stats (<c>Stat.*</c>
+/// tags), counted by the replay; ordered by seq, then stat. Omitted from JSON when null (no stats, or an older verifier).</param>
 public sealed record StepVerdict(ReplayVerdict Status, int? ErrorCode, string? Error, StepMismatch? Mismatch,
     string StartHash, string EndHash,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? EndSnapshot,
     IReadOnlyList<ReplayResult> Battles,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? FloorDigest,
     string VerifierRulesetVersion, string EngineVersion, DateTimeOffset VerifiedAt,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<MilestoneFact>? Milestones = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<MilestoneFact>? Milestones = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<StatFact>? Stats = null);
 
 /// <summary>Spec challenges 3.1: a run milestone that held after action <paramref name="Seq"/> (once per run).</summary>
 public sealed record MilestoneFact(string MilestoneId, int Seq);
+
+/// <summary>Spec daily-challenges 3.1: what action <paramref name="Seq"/> added to a run stat, by the replay. Count &gt; 0.</summary>
+public sealed record StatFact(int Seq, string Stat, int Count);
 
 /// <summary>What a worker publishes on <see cref="VerifyTopics.Verdicts"/> (spec economy-split 3.2).</summary>
 public enum StepResultKind { Verdict, DeadLettered }

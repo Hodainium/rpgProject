@@ -186,13 +186,16 @@ public static class RunFacts
         var milestones = withVerdicts
             ? await ReadMilestonesAsync(connection, transaction, runId, actions[0].Seq, actions[^1].Seq, ct)
             : [];
+        var stats = withVerdicts
+            ? await ReadStatsAsync(connection, transaction, runId, actions[0].Seq, actions[^1].Seq, ct)
+            : [];
         var envelopes = actions.Select(a =>
         {
             var verdict = verdicts.GetValueOrDefault(a.Seq);
             return new FactEnvelope<ActionVerified>(FactIds.Verified(runId, a.Seq), FactTypes.ActionVerified, SchemaVersion, now,
                 playerId, runId,
                 new ActionVerified(a.Epoch, a.Seq, a.Floor, a.Action, a.PlayedAt, a.ReceivedAt, now, verdict.Facts, verdict.Outcome,
-                    milestones.GetValueOrDefault(a.Seq), runStartedAt));
+                    milestones.GetValueOrDefault(a.Seq), runStartedAt, stats.GetValueOrDefault(a.Seq)));
         }).ToList();
         return await InsertRowAsync(connection, transaction, rowId, playerId, FactTypes.ActionVerified,
             JsonSerializer.Serialize(envelopes, RpgJson.Options), envelopes.Count, ct);
@@ -312,6 +315,58 @@ public static class RunFacts
 
         // Sorted as String (ordinal), so the fact's bytes never depend on the order the rows came in.
         return bySeq.ToDictionary(e => e.Key, e => (IReadOnlyList<string>)[.. e.Value.Order(StringComparer.Ordinal)]);
+    }
+
+    /// <summary>
+    /// Spec daily-challenges 2.1: what each action in <paramref name="fromSeq"/>..<paramref name="toSeq"/> added to the run stats,
+    /// from its live verified step's stored verdict (<c>StepVerdict.Stats</c>). Each action belongs to exactly one live verified
+    /// step (a rollback voids the steps it cuts), and only a seq inside that step's own range counts, so a stat is reported once
+    /// (D6). <c>max</c> over steps, never a sum: should two live steps ever both report a seq, it still counts once. An entry that
+    /// does not read is skipped, never a guess (absent stats count nothing, DC10). By seq, then stat as String.
+    /// </summary>
+    private static async Task<Dictionary<int, IReadOnlyList<StatCount>>> ReadStatsAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, Guid runId, int fromSeq, int toSeq, CancellationToken ct)
+    {
+        var bySeq = new SortedDictionary<int, List<StatCount>>();
+        await using (var select = new NpgsqlCommand(
+                         """
+                         SELECT seq, stat, max(n) FROM (
+                           -- CASE guards every cast: Postgres does not promise the order a WHERE's conditions run in.
+                           SELECT CASE WHEN jsonb_typeof(m -> 'seq') = 'number' AND (m ->> 'seq') ~ '^[0-9]{1,9}$'
+                                       THEN (m ->> 'seq')::int END AS seq,
+                                  CASE WHEN jsonb_typeof(m -> 'stat') = 'string' AND length(m ->> 'stat') BETWEEN 1 AND 100
+                                       THEN m ->> 'stat' END AS stat,
+                                  CASE WHEN jsonb_typeof(m -> 'count') = 'number' AND (m ->> 'count') ~ '^[0-9]{1,9}$'
+                                       THEN (m ->> 'count')::int END AS n,
+                                  s.from_seq, s.to_seq
+                           FROM run_steps s,
+                             jsonb_array_elements(CASE WHEN jsonb_typeof(s.verdict -> 'stats') = 'array'
+                                                       THEN s.verdict -> 'stats' ELSE '[]'::jsonb END) m
+                           WHERE s.run_id = $1 AND s.status = 'Verified' AND s.from_seq < $3 AND s.to_seq >= $2
+                             AND jsonb_typeof(m) = 'object') e
+                         WHERE seq IS NOT NULL AND stat IS NOT NULL AND n > 0 AND seq > from_seq AND seq <= to_seq
+                           AND seq BETWEEN $2 AND $3
+                         GROUP BY seq, stat
+                         """, connection, transaction))
+        {
+            select.Parameters.Add(new NpgsqlParameter { Value = runId });
+            select.Parameters.Add(new NpgsqlParameter { Value = fromSeq });
+            select.Parameters.Add(new NpgsqlParameter { Value = toSeq });
+            await using var reader = await select.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                if (!bySeq.TryGetValue(reader.GetInt32(0), out var counts))
+                {
+                    bySeq[reader.GetInt32(0)] = counts = [];
+                }
+
+                counts.Add(new StatCount(reader.GetString(1), reader.GetInt32(2)));
+            }
+        }
+
+        // Sorted as String (ordinal), so the fact's bytes never depend on the order the rows came in.
+        return bySeq.ToDictionary(e => e.Key,
+            e => (IReadOnlyList<StatCount>)[.. e.Value.OrderBy(c => c.Stat, StringComparer.Ordinal)]);
     }
 
     /// <summary>

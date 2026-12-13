@@ -180,6 +180,53 @@ public class ChallengeFactFieldTests(StackFixture stack)
         Assert.Null(actions.Single(a => a.Payload.Seq == 1).Payload.Facts);
     }
 
+    /// <summary>
+    /// Spec daily-challenges 2.1, D6: <c>ActionVerified.Stats</c> carries each seq's stat deltas from its live verified step's
+    /// stored verdict, only seqs inside that step's own range (so a stat is never counted by two steps), sorted by stat as String;
+    /// a step voided by a rollback contributes nothing; entries that do not read are skipped; an action with no stats has none.
+    /// </summary>
+    [Fact]
+    public async Task TheVerifiedFacts_CarryEachSeqsStats_FromItsLiveStepOnly()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
+        var client = await ClientAsync(factory, "erin");
+        var run = await client.StartFencedRunAsync(Start, Ct);
+        var runId = Guid.Parse(run.RunId);
+        // Steps are cut at the snapshot-bearing actions (run-verify 2.1): genesis 0-1, the battle's 1-3, the stairs' 3-5.
+        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start(), RunLog.Room(2), RunLog.Battle(run.RunId, 3)), Ct);
+        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Room(4), RunLog.NextFloor(5)), Ct);
+        Assert.Equal(3L, await ScalarAsync(factory, $"SELECT count(*) FROM run_steps WHERE run_id = '{run.RunId}'"));
+
+        // Every step reports the same list; each counts only its own seqs. Junk entries are skipped.
+        await ExecuteAsync(factory, $$"""
+            UPDATE run_steps SET status = 'Verified', verdict = '{"stats":[{"seq":1,"stat":"Stat.Keys.Found","count":1},
+              {"seq":2,"stat":"Stat.Keys.Found","count":2},{"seq":3,"stat":"Stat.Battles.Won","count":1},
+              {"seq":4,"stat":"Stat.Keys.Used","count":1},{"seq":4,"stat":"Stat.Chests.Opened","count":1},
+              {"seq":5,"stat":"Stat.Floors.Descended","count":1},
+              {"seq":4,"stat":"Stat.Bad","count":0},{"seq":4,"stat":"Stat.Bad","count":-1},{"seq":4,"stat":"","count":1},
+              {"seq":4,"stat":7,"count":1},{"seq":"4","stat":"Stat.Bad","count":1},{"seq":4,"stat":"Stat.Bad","count":"1"},
+              {"seq":4,"stat":"Stat.Bad","count":1.5},"junk"]}'::jsonb
+            WHERE run_id = '{{run.RunId}}'
+            """);
+        // A rollback voided the battle's step (1-3): its stats never reach a fact.
+        await ExecuteAsync(factory, $"UPDATE run_steps SET status = 'Voided' WHERE run_id = '{run.RunId}' AND from_seq = 1");
+        var data = factory.Services.GetRequiredService<NpgsqlDataSource>();
+        var player = Guid.Parse((await ScalarTextAsync(factory, $"SELECT player_id::text FROM runs WHERE run_id = '{run.RunId}'"))!);
+        await using (var connection = await data.OpenConnectionAsync(Ct))
+        await using (var transaction = await connection.BeginTransactionAsync(Ct))
+        {
+            await RunFacts.ActionsVerifiedAsync(connection, transaction, player, runId, 1, 5, DateTimeOffset.UtcNow, Ct);
+            await transaction.CommitAsync(Ct);
+        }
+
+        var actions = (await OutboxAsync<ActionVerified>(factory, FactTypes.ActionVerified)).ToDictionary(a => a.Payload.Seq, a => a.Payload);
+        Assert.Equal([new StatCount("Stat.Keys.Found", 1)], actions[1].Stats!);
+        Assert.Null(actions[2].Stats);   // the voided step's
+        Assert.Null(actions[3].Stats);
+        Assert.Equal([new StatCount("Stat.Chests.Opened", 1), new StatCount("Stat.Keys.Used", 1)], actions[4].Stats!);
+        Assert.Equal([new StatCount("Stat.Floors.Descended", 1)], actions[5].Stats!);
+    }
+
     /// <summary>A run that picked no chapter says so (an empty list, not a missing field: Challenges reads "no route").</summary>
     [Fact]
     public async Task ARunWithoutChapters_HasAnEmptyList()

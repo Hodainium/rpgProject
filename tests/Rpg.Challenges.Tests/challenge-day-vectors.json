@@ -1,0 +1,247 @@
+{
+  "description": "Spec daily-challenges DC5: the day draw, J8's draw on the day key. entries = the daily pool sorted on SHA-256(dayKey + ':' + id) as lower-case hex, then id (ordinal), the first count. Computed with Python's hashlib (tests/Rpg.Challenges.Tests, regenerate only with a deliberate change of the draw).",
+  "days": [
+    {
+      "dayKey": "2026-12-13",
+      "pool": [
+        "daily.keys_found",
+        "daily.coins",
+        "daily.shop",
+        "daily.bosses",
+        "daily.enemies",
+        "daily.battles",
+        "daily.challenge_room",
+        "daily.keys_used",
+        "daily.items",
+        "daily.gear",
+        "daily.chests",
+        "daily.events",
+        "daily.stairs",
+        "daily.coins_spent",
+        "daily.armory",
+        "daily.levels",
+        "daily.skills",
+        "daily.breaks",
+        "daily.one_more",
+        "daily.ultimates",
+        "daily.flawless",
+        "daily.win",
+        "daily.floor5",
+        "daily.party2",
+        "daily.party3"
+      ],
+      "count": 3,
+      "expected": [
+        "daily.chests",
+        "daily.coins",
+        "daily.one_more"
+      ]
+    },
+    {
+      "dayKey": "2026-12-14",
+      "pool": [
+        "daily.keys_found",
+        "daily.coins",
+        "daily.shop",
+        "daily.bosses",
+        "daily.enemies",
+        "daily.battles",
+        "daily.challenge_room",
+        "daily.keys_used",
+        "daily.items",
+        "daily.gear",
+        "daily.chests",
+        "daily.events",
+        "daily.stairs",
+        "daily.coins_spent",
+        "daily.armory",
+        "daily.levels",
+        "daily.skills",
+        "daily.breaks",
+        "daily.one_more",
+        "daily.ultimates",
+        "daily.flawless",
+        "daily.win",
+        "daily.floor5",
+        "daily.party2",
+        "daily.party3"
+      ],
+      "count": 3,
+      "expected": [
+        "daily.coins",
+        "daily.enemies",
+        "daily.skills"
+      ]
+    },
+    {
+      "dayKey": "2026-12-31",
+      "pool": [
+        "daily.keys_found",
+        "daily.coins",
+        "daily.shop",
+        "daily.bosses",
+        "daily.enemies",
+        "daily.battles",
+        "daily.challenge_room",
+        "daily.keys_used",
+        "daily.items",
+        "daily.gear",
+        "daily.chests",
+        "daily.events",
+        "daily.stairs",
+        "daily.coins_spent",
+        "daily.armory",
+        "daily.levels",
+        "daily.skills",
+        "daily.breaks",
+        "daily.one_more",
+        "daily.ultimates",
+        "daily.flawless",
+        "daily.win",
+        "daily.floor5",
+        "daily.party2",
+        "daily.party3"
+      ],
+      "count": 3,
+      "expected": [
+        "daily.keys_found",
+        "daily.win",
+        "daily.breaks"
+      ]
+    },
+    {
+      "dayKey": "2027-01-01",
+      "pool": [
+        "daily.keys_found",
+        "daily.coins",
+        "daily.shop",
+        "daily.bosses",
+        "daily.enemies",
+        "daily.battles",
+        "daily.challenge_room",
+        "daily.keys_used",
+        "daily.items",
+        "daily.gear",
+        "daily.chests",
+        "daily.events",
+        "daily.stairs",
+        "daily.coins_spent",
+        "daily.armory",
+        "daily.levels",
+        "daily.skills",
+        "daily.breaks",
+        "daily.one_more",
+        "daily.ultimates",
+        "daily.flawless",
+        "daily.win",
+        "daily.floor5",
+        "daily.party2",
+        "daily.party3"
+      ],
+      "count": 3,
+      "expected": [
+        "daily.win",
+        "daily.ultimates",
+        "daily.party3"
+      ]
+    },
+    {
+      "dayKey": "2028-02-29",
+      "pool": [
+        "daily.keys_found",
+        "daily.coins",
+        "daily.shop",
+        "daily.bosses",
+        "daily.enemies",
+        "daily.battles",
+        "daily.challenge_room",
+        "daily.keys_used",
+        "daily.items",
+        "daily.gear",
+        "daily.chests",
+        "daily.events",
+        "daily.stairs",
+        "daily.coins_spent",
+        "daily.armory",
+        "daily.levels",
+        "daily.skills",
+        "daily.breaks",
+        "daily.one_more",
+        "daily.ultimates",
+        "daily.flawless",
+        "daily.win",
+        "daily.floor5",
+        "daily.party2",
+        "daily.party3"
+      ],
+      "count": 3,
+      "expected": [
+        "daily.armory",
+        "daily.items",
+        "daily.breaks"
+      ]
+    },
+    {
+      "dayKey": "2026-12-13",
+      "pool": [
+        "daily.keys_found",
+        "daily.coins",
+        "daily.shop",
+        "daily.bosses",
+        "daily.enemies"
+      ],
+      "count": 5,
+      "expected": [
+        "daily.coins",
+        "daily.bosses",
+        "daily.keys_found",
+        "daily.enemies",
+        "daily.shop"
+      ]
+    },
+    {
+      "dayKey": "2026-12-13",
+      "pool": [
+        "daily.keys_found",
+        "daily.coins"
+      ],
+      "count": 3,
+      "expected": [
+        "daily.coins",
+        "daily.keys_found"
+      ]
+    },
+    {
+      "dayKey": "2026-12-13",
+      "pool": [
+        "daily.keys_found",
+        "daily.coins",
+        "daily.shop",
+        "daily.bosses",
+        "daily.enemies",
+        "daily.battles",
+        "daily.challenge_room",
+        "daily.keys_used",
+        "daily.items",
+        "daily.gear",
+        "daily.chests",
+        "daily.events",
+        "daily.stairs",
+        "daily.coins_spent",
+        "daily.armory",
+        "daily.levels",
+        "daily.skills",
+        "daily.breaks",
+        "daily.one_more",
+        "daily.ultimates",
+        "daily.flawless",
+        "daily.win",
+        "daily.floor5",
+        "daily.party2",
+        "daily.party3"
+      ],
+      "count": 0,
+      "expected": []
+    }
+  ]
+}

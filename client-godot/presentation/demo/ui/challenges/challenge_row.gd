@@ -8,6 +8,7 @@ extends Button
 ## Tab → icon (white game-icons, tinted by `icon_colors`).
 @export var icons: Dictionary = {}
 @export var icon_colors: Dictionary = {
+	"daily": Color(1, 0.8863, 0.5412, 1),   # spec daily-challenges: the sunrise, the header's day icon tint
 	"weekly": Color(0.56, 0.83, 1, 1),
 	"kills": Color(0.94, 0.63, 0.48, 1),
 	"bosses": Color(1, 0.48, 0.85, 1),

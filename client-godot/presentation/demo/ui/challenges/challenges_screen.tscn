@@ -8,6 +8,7 @@
 [ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/delapouite/laurels-trophy.svg" id="6_trophy"]
 [ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/lorc/sands-of-time.svg" id="7_time"]
 [ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/lorc/cut-diamond.svg" id="8_gem"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/lorc/sunrise.svg" id="9_sunrise"]
 
 [node name="ChallengesScreen" instance=ExtResource("1_frame")]
 script = ExtResource("2_screen")
@@ -57,6 +58,29 @@ layout_mode = 2
 theme_type_variation = &"Caption"
 text = "Week 50 · resets in 2d 14h"
 
+[node name="Day" type="HBoxContainer" parent="Content/Stack/Header"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_constants/separation = 8
+
+[node name="DayIcon" type="TextureRect" parent="Content/Stack/Header/Day"]
+custom_minimum_size = Vector2(20, 20)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+texture = ExtResource("9_sunrise")
+expand_mode = 1
+stretch_mode = 5
+self_modulate = Color(1, 0.8863, 0.5412, 1)
+
+[node name="DayLine" type="Label" parent="Content/Stack/Header/Day"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"Caption"
+text = "Today · resets in 5h 12m"
+
 [node name="Gems" type="HBoxContainer" parent="Content/Stack/Header"]
 unique_name_in_owner = true
 visible = false
@@ -103,8 +127,22 @@ theme_override_constants/margin_top = 10
 theme_override_constants/margin_right = 12
 theme_override_constants/margin_bottom = 12
 
+[node name="Daily" type="ScrollContainer" parent="Content/Stack/ListWindow/Margin"]
+unique_name_in_owner = true
+layout_mode = 2
+horizontal_scroll_mode = 0
+
+[node name="DailyList" type="VBoxContainer" parent="Content/Stack/ListWindow/Margin/Daily"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 14
+script = ExtResource("4_list")
+entry_scene = ExtResource("5_section")
+
 [node name="Weekly" type="ScrollContainer" parent="Content/Stack/ListWindow/Margin"]
 unique_name_in_owner = true
+visible = false
 layout_mode = 2
 horizontal_scroll_mode = 0
 

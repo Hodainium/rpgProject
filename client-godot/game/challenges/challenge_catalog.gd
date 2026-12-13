@@ -14,7 +14,7 @@ const MAX_LIST_ITEMS: int = 100   # ChallengeValidator.MaxListItems
 const WEEKLY_PARTY_SIZE: int = 4
 ## Which filters each criterion type takes (ChallengeValidator.Criterion, J3): any other filter is refused, never ignored.
 const TAKES := {"kill": ["subjects"], "milestone": ["subjects"], "run_won": ["party", "chapters", "structure"],
-	"floor_reached": ["chapters", "structure"], "run_ended": ["structure"], "clears": []}
+	"floor_reached": ["chapters", "structure"], "run_ended": ["structure"], "clears": [], "stat": ["subjects"]}
 const EXPORT_PATH := "../infra/challenges/challenge_catalog.json"
 
 @export var id: StringName
@@ -76,6 +76,9 @@ func problems(content: ContentIndex) -> PackedStringArray:
 			found.append("%s: 1 to %d tiers, each at least 1 and ascending" % [where, MAX_TIERS])
 		if (entry.weekly_pool or entry.always) != (entry.cycle == "weekly") or (entry.weekly_pool and entry.always):
 			found.append("%s: a weekly entry is either drawn (weekly_pool) or always in the set, and only a weekly entry is" % where)
+		# Spec daily-challenges DC5, DC9 (ChallengeValidator): every daily entry is in the daily pool and on the daily tab, and only one is.
+		if entry.daily_pool != (entry.cycle == "daily") or (entry.tab == "daily") != (entry.cycle == "daily"):
+			found.append("%s: a daily entry is in the daily pool (daily_pool) and on the daily tab, and only a daily entry is" % where)
 		found.append_array(_unknown_ids(entry, content, where))
 		found.append_array(_filter_problems(entry, where))
 	var party := party_pool(content)
@@ -142,6 +145,11 @@ static func _ascending(tiers: Array[int]) -> bool:
 static func _unknown_ids(entry: ChallengeCatalogEntry, content: ContentIndex, where: String) -> PackedStringArray:
 	var found := PackedStringArray()
 	for subject in entry.subjects:
+		if entry.criterion == "stat":
+			# Spec daily-challenges 3.10: a run stat the game counts (RunStats.ALL), never a free-form tag.
+			if not RunStats.ALL.has(StringName(subject)):
+				found.append("%s: unknown stat %s (RunStats.ALL)" % [where, subject])
+			continue
 		var known: bool = content.milestones.has(subject) if entry.criterion == "milestone" else \
 			(content.units.has(subject) and not content.characters.has(subject))
 		if not known:

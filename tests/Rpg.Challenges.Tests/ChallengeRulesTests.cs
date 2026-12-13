@@ -22,6 +22,18 @@ public class ChallengeRulesTests
     private static ChallengeEntry Weekly(string id, ChallengeCriterion criterion, bool always = false) =>
         new(id, ChallengeTabs.Weekly, ChallengeCycles.Weekly, criterion, [1], WeeklyPool: !always, Always: always);
 
+    private static ChallengeEntry Daily(string id, ChallengeCriterion criterion, params long[] tiers) =>
+        new(id, ChallengeTabs.Daily, ChallengeCycles.Daily, criterion, tiers.Length == 0 ? [1] : tiers, DailyPool: true);
+
+    private static ChallengeEntry StatDaily(string id, params string[] stats) =>
+        Daily(id, new ChallengeCriterion(CriterionTypes.Stat, Subjects: stats), 10);
+
+    private static WeekContext Day(params string[] set) => Week() with { DayKey = "2026-12-09", DayOrdered = set };
+
+    private static ActionVerified Stats(params (string Stat, int Count)[] stats) =>
+        new(0, 5, 1, new RunAction(RunActionTypes.Battle, 1), At, At, At, RunStartedAt: At,
+            Stats: [.. stats.Select(s => new StatCount(s.Stat, s.Count))]);
+
     private static CatalogVersion Catalog(params ChallengeEntry[] entries) => new(1, At, entries, ["warrior", "cleric", "rogue", "mage", "lich"]);
 
     private static WeekContext Week(IEnumerable<string>? set = null, IEnumerable<string>? party = null) =>
@@ -75,6 +87,123 @@ public class ChallengeRulesTests
         var entry = Weekly("weekly_slimes", new ChallengeCriterion(CriterionTypes.Kill, Subjects: ["enemy.slime"]));
         Assert.Empty(CriterionMatcher.Match(Catalog(entry), Week(), Battle(("enemy.slime", 2))));
         Assert.Single(CriterionMatcher.Match(Catalog(entry), Week(["weekly_slimes"]), Battle(("enemy.slime", 2))));
+    }
+
+    // ---- stat and dailies (spec daily-challenges) -----------------------------------------------------------------------------
+
+    /// <summary>DC2: a stat entry adds its subjects' counts, summed; zero, negative and unnamed stats add nothing.</summary>
+    [Fact]
+    public void Stat_SumsItsSubjects_AndIgnoresTheOthers()
+    {
+        var keys = StatDaily("daily.keys", "Stat.Keys.Found", "Stat.Keys.Used", "Stat.Keys.Found");
+        var fact = Stats(("Stat.Keys.Found", 2), ("Stat.Keys.Used", 1), ("Stat.Keys.Found", 1), ("Stat.Coins.Gained", 9),
+            ("Stat.Keys.Used", 0), ("Stat.Keys.Used", -4), ("", 3));
+
+        var one = Assert.Single(CriterionMatcher.Match(Catalog(keys), Day("daily.keys"), fact));
+        Assert.Equal((keys, CounterOp.Add, 4L), (one.Entry, one.Op, one.Amount));
+        Assert.Empty(CriterionMatcher.Match(Catalog(keys), Day("daily.keys"), Stats(("Stat.Coins.Gained", 9))));
+    }
+
+    /// <summary>D7, DC10: an action without stats (an older verifier, or nothing happened) counts nothing for a stat entry.</summary>
+    [Fact]
+    public void NoStats_CountsNothing()
+    {
+        var keys = StatDaily("daily.keys", "Stat.Keys.Found");
+        Assert.Empty(CriterionMatcher.Match(Catalog(keys), Day("daily.keys"), Stats() with { Stats = null }));
+        Assert.Empty(CriterionMatcher.Match(Catalog(keys), Day("daily.keys"), Stats()));
+    }
+
+    /// <summary>D8: one stat in two dailies drawn the same day counts for both.</summary>
+    [Fact]
+    public void OneStat_TwoDailies_BothCount()
+    {
+        var a = StatDaily("daily.a", "Stat.Battles.Won");
+        var b = StatDaily("daily.b", "Stat.Battles.Won", "Stat.Battles.Flawless");
+        var increments = CriterionMatcher.Match(Catalog(a, b), Day("daily.a", "daily.b"), Stats(("Stat.Battles.Won", 1), ("Stat.Battles.Flawless", 1)));
+        Assert.Equal([("daily.a", 1L), ("daily.b", 2L)], increments.Select(i => (i.Entry.Id, i.Amount)));
+    }
+
+    /// <summary>D9: a daily counts only on a day whose set holds it; a stat entry may also be once (the cycle only keys the counter).</summary>
+    [Fact]
+    public void Daily_OnlyTheDaysSetCounts()
+    {
+        var keys = StatDaily("daily.keys", "Stat.Keys.Found");
+        var lifetime = Once("keys_ever", new ChallengeCriterion(CriterionTypes.Stat, Subjects: ["Stat.Keys.Found"]));
+        Assert.Equal(["keys_ever"], CriterionMatcher.Match(Catalog(keys, lifetime), Day("daily.other"), Stats(("Stat.Keys.Found", 1))).Select(i => i.Entry.Id));
+        Assert.Equal(["daily.keys", "keys_ever"],
+            CriterionMatcher.Match(Catalog(keys, lifetime), Day("daily.keys"), Stats(("Stat.Keys.Found", 1))).Select(i => i.Entry.Id));
+        // In the week's set does not make a daily count.
+        Assert.Empty(CriterionMatcher.Match(Catalog(keys), Week(["daily.keys"]), Stats(("Stat.Keys.Found", 1))));
+    }
+
+    /// <summary>DC2: the existing criteria work on a daily ("Win a run today", "Reach floor 5", "Win with a party of 2").</summary>
+    [Fact]
+    public void ADaily_TakesTheExistingRunCriteria()
+    {
+        var win = Daily("daily.win", new ChallengeCriterion(CriterionTypes.Clears));
+        var floor = Daily("daily.floor5", new ChallengeCriterion(CriterionTypes.FloorReached), 5);
+        var duo = Daily("daily.party2", new ChallengeCriterion(CriterionTypes.RunWon, PartySize: 2));
+        var catalog = Catalog(win, floor, duo);
+        Assert.Equal(["daily.win", "daily.floor5", "daily.party2"],
+            CriterionMatcher.Match(catalog, Day("daily.win", "daily.floor5", "daily.party2"), Run(RunStatus.Won, ["lich", "mage"])).Select(i => i.Entry.Id));
+        Assert.Empty(CriterionMatcher.Match(catalog, Day(), Run(RunStatus.Won, ["lich", "mage"])));
+    }
+
+    [Theory]
+    [InlineData("2026-12-13T23:59:59.999Z", "2026-12-13", "2026-12-14T00:00:00Z")]
+    [InlineData("2026-12-14T00:00:00Z", "2026-12-14", "2026-12-15T00:00:00Z")]
+    [InlineData("2026-12-31T23:00:00Z", "2026-12-31", "2027-01-01T00:00:00Z")]
+    [InlineData("2028-02-29T12:00:00Z", "2028-02-29", "2028-03-01T00:00:00Z")]
+    [InlineData("2026-12-14T01:00:00+05:00", "2026-12-13", "2026-12-14T00:00:00Z")]   // UTC decides, not the offset
+    public void DayKey_IsTheUtcDate(string at, string key, string endsAt)
+    {
+        var time = DateTimeOffset.Parse(at, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(key, ChallengeWeeks.DayKey(time));
+        Assert.Equal(key, ChallengeWeeks.CycleKey(ChallengeCycles.Daily, time));
+        Assert.Equal(DateTimeOffset.Parse(endsAt, System.Globalization.CultureInfo.InvariantCulture), ChallengeWeeks.DayEndsAt(time));
+        Assert.True(ChallengeWeeks.IsDayKey(key));
+    }
+
+    [Theory]
+    [InlineData("2026-02-29")]   // not a leap year
+    [InlineData("2026-13-01")]
+    [InlineData("2026-12-32")]
+    [InlineData("2026-12-1")]
+    [InlineData("26-12-13")]
+    [InlineData("2026/12/13")]
+    [InlineData("2026-W50")]
+    [InlineData("1999-12-31")]
+    [InlineData("2026-12-13 ")]
+    public void IsDayKey_RefusesWhatIsNotADay(string key) => Assert.False(ChallengeWeeks.IsDayKey(key));
+
+    private sealed record DayVector(string DayKey, IReadOnlyList<string> Pool, int Count, IReadOnlyList<string> Expected);
+
+    private sealed record DayVectors(IReadOnlyList<DayVector> Days);
+
+    /// <summary>D9, DC5: the day draw matches vectors computed with Python's hashlib, an implementation independent of ours.</summary>
+    [Fact]
+    public void DailyDraw_Vectors()
+    {
+        var vectors = JsonSerializer.Deserialize<DayVectors>(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "challenge-day-vectors.json")),
+            RpgJson.Options)!;
+        Assert.NotEmpty(vectors.Days);
+        foreach (var v in vectors.Days)
+        {
+            var catalog = Catalog([.. v.Pool.Select(id => StatDaily(id, "Stat.Keys.Found"))]);
+            Assert.Equal(v.Expected, ChallengeWeeks.DaySet(catalog, v.DayKey, null, v.Count));
+            Assert.Equal(v.Expected, ChallengeWeeks.DrawEntries(v.DayKey, v.Pool.Reverse(), v.Count));   // the pool's order never matters
+        }
+    }
+
+    [Fact]
+    public void DaySet_IsThePinOrTheDraw()
+    {
+        var pool = Enumerable.Range(1, 6).Select(i => StatDaily($"d{i}", "Stat.Keys.Found")).ToArray();
+        var catalog = Catalog([.. pool, Weekly("w1", new ChallengeCriterion(CriterionTypes.Clears)), Once("once", new ChallengeCriterion(CriterionTypes.Clears))]);
+        Assert.Equal(ChallengeWeeks.DrawEntries("2026-12-13", pool.Select(e => e.Id), 3), ChallengeWeeks.DaySet(catalog, "2026-12-13", null, 3));
+        // A pin replaces the draw; an id no longer in the daily pool (or not a daily entry) is dropped.
+        Assert.Equal(["d5", "d2"], ChallengeWeeks.DaySet(catalog, "2026-12-13", ["d5", "gone", "w1", "once", "d2", "d5"], 3));
+        Assert.Empty(ChallengeWeeks.DaySet(Catalog(Once("once", new ChallengeCriterion(CriterionTypes.Clears))), "2026-12-13", null, 3));
     }
 
     // ---- run facts (RunVerified) --------------------------------------------------------------------------------------------
@@ -265,7 +394,11 @@ public class ChallengeRulesTests
             Once("ends", new ChallengeCriterion(CriterionTypes.RunEnded, RunStructureId: "run.the_descent")),
             Once("clears", new ChallengeCriterion(CriterionTypes.Clears)),
             Weekly("w1", new ChallengeCriterion(CriterionTypes.Milestone, Subjects: ["milestone.x"])),
-            Weekly("week_party", new ChallengeCriterion(CriterionTypes.RunWon, WeeklyParty: true), always: true)));
+            Weekly("week_party", new ChallengeCriterion(CriterionTypes.RunWon, WeeklyParty: true), always: true),
+            StatDaily("daily.keys", "Stat.Keys.Found"),
+            Daily("daily.win", new ChallengeCriterion(CriterionTypes.Clears)),
+            Daily("daily.duo", new ChallengeCriterion(CriterionTypes.RunWon, PartySize: 2)),
+            Once("keys_ever", new ChallengeCriterion(CriterionTypes.Stat, Subjects: ["Stat.Keys.Found", "Stat.Keys.Used"]), 100)));
 
     public static TheoryData<ChallengeEntry> BadEntries() => new()
     {
@@ -293,6 +426,22 @@ public class ChallengeRulesTests
         Weekly("a", new ChallengeCriterion(CriterionTypes.Clears)) with { Always = true },            // drawn and always
         Once("a", new ChallengeCriterion(CriterionTypes.Clears)) with { TitleKey = new string('x', 101) },
         Once("a", null!),
+        // Spec daily-challenges D13: invalid daily entries.
+        Once("a", new ChallengeCriterion(CriterionTypes.Stat)),                                       // stat needs subjects
+        Once("a", new ChallengeCriterion(CriterionTypes.Stat, Subjects: ["Keys.Found"])),             // not a Stat.* tag
+        Once("a", new ChallengeCriterion(CriterionTypes.Stat, Subjects: ["Stat"])),
+        Once("a", new ChallengeCriterion(CriterionTypes.Stat, Subjects: ["Stat.Keys-Found"])),
+        Once("a", new ChallengeCriterion(CriterionTypes.Stat, Subjects: ["Stat.Keys."])),
+        Once("a", new ChallengeCriterion(CriterionTypes.Stat, Subjects: ["Stat.Keys.Found"], PartySize: 2)),   // a filter stat does not take
+        Once("a", new ChallengeCriterion(CriterionTypes.Stat, Subjects: ["Stat.Keys.Found"], RunStructureId: "run.x")),
+        StatDaily("a", "Stat.Keys.Found") with { DailyPool = false },                                // a daily entry outside the pool
+        Once("a", new ChallengeCriterion(CriterionTypes.Clears)) with { DailyPool = true },           // the pool holds only dailies
+        Weekly("a", new ChallengeCriterion(CriterionTypes.Clears)) with { DailyPool = true },
+        StatDaily("a", "Stat.Keys.Found") with { Always = true },                                    // no always on a daily
+        StatDaily("a", "Stat.Keys.Found") with { WeeklyPool = true },
+        Daily("a", new ChallengeCriterion(CriterionTypes.RunWon, WeeklyParty: true)),                 // the week's party is weekly
+        StatDaily("a", "Stat.Keys.Found") with { Tab = ChallengeTabs.Weekly },                       // a daily on another tab
+        Once("a", new ChallengeCriterion(CriterionTypes.Clears)) with { Tab = ChallengeTabs.Daily },  // the daily tab holds only dailies
     };
 
     [Theory]

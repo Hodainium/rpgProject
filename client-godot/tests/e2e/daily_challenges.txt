@@ -1,0 +1,26 @@
+# Spec daily-challenges 6 (slice 4l): a verified run completes today's daily challenges end to end. This scenario's catalog
+# (daily_challenges.challenges-catalog.json) holds a daily pool of four; today is pinned to three of them (the admin path,
+# `today` is the UTC day). The titan wins the two-floor run; the verifier reports the run stats per action (battles won,
+# the stairs taken) on its step verdicts, Runs copies them onto run.verified, and Challenges counts them with today as the
+# cycle key: the three pinned dailies complete (100 gems each, once), the unpinned one never counts though the run defeated
+# enemies, and each completion is a DAILY COMPLETED! prompt in the Inbox (beside the boss's).
+#! worker
+#! inbox
+#! challenges
+#! env Monitors__Interval=00:00:01
+server challenges day pin today e2e.daily.battles e2e.daily.stairs e2e.daily.win
+new fixture.character.titan run=fixture.run.two_floors
+wait run
+autorun policy=smart
+wait floor 1 120
+autorun policy=smart
+wait ended 60
+wait verdict all 240
+wait challenge e2e.daily.battles 1 120
+wait challenge e2e.daily.stairs 1 60
+wait challenge e2e.daily.win 1 60
+challenges
+challenges daily
+wait gems 300 120
+inbox wait prompts 4 60
+inbox prompts
