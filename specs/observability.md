@@ -1,0 +1,258 @@
+# Spec: observability (slice 6): one trace per battle across every service, and dashboards that tell the story
+
+Status: **reviewed, ready for `/implement` (2026-12-12)**: all six questions answered (section 8). Roadmap **6**, first in
+Next up (user, 2026-12-12, after 5k). No game code, no wire contract, no table.
+
+## 0. Decisions
+
+What already exists (surveyed 2026-12-12, so this slice builds only the gaps):
+- **Traces are emitted but go nowhere.** All six services use OpenTelemetry .NET 1.20 (ASP.NET Core, HttpClient, Npgsql,
+  Redis in the API, our own sources: `outbox.publish`, `verify.step`, the fact consumers' spans) and export OTLP **only when
+  `OTEL_EXPORTER_OTLP_ENDPOINT` is set**; nothing sets it and compose has no trace backend (`Program.cs`: "No trace backend
+  in compose yet (slice 6)").
+- **`traceparent` rides every hop but two:** the outbox stores it (`OutboxWriter`), the relay continues it, Kafka headers
+  carry it, the worker continues it into `verify.verdicts`, `FactConsumerHost` continues it, the YARP proxies forward it.
+  **Gaps:** (a) the worker's retry and dead-letter messages are built with `VerifyKafka.Headers(...)`, which has no
+  `traceparent`, so a retried step starts a **new root trace**; (b) `FactConsumerHost.StartSpan` parents a batch span to
+  `batch[0]` only, so every other message of a batch loses its trace (Economy's payouts, the Inbox, Challenges,
+  Analytics, Runs' verdict apply).
+- **Metrics:** ~180 instrument names; Prometheus scrapes the six services and Keycloak; 29 alerts, unit tested with
+  promtool (`AlertRuleTests`); five provisioned dashboards (Run verification, Verification workers and settlement,
+  Analytics pipeline, Identity; the Inbox and gifts as a row of the second). Every `rpg_*` name a panel or alert reads
+  exists in code, but **about 70 instruments are on no panel and no alert**, and three are **dead** (declared, never
+  recorded since run-verify: `rpg_verify_jobs_total`, `rpg_verify_latency_seconds`, `rpg_verify_replay_duration_seconds`;
+  the panel "Godot replay time (p95, by result)" reads the last one and is always empty).
+- **Owed panels from earlier slices:** the Challenges row (`challenges` 5), the Card economy row (`card-collection` 5),
+  `rpg_run_final_delay_seconds` beside the stairs gate (`run-completion` 5), `rpg_analytics_redis_errors_total`
+  (`game-analytics` 9), the Inbox's `rpg-inbox-challenges` lag (only the economy group is graphed).
+- **No alert** says the API, the verifier or the Runs outbox is in trouble (`up` alerts exist for Economy, Inbox,
+  Challenges and Keycloak only; outbox alerts for Economy and Challenges dead letters only).
+- **`error_code="2002"`** (root `CLAUDE.md`: "use code 2002 in … metric labels") is on no metric.
+
+| # | Decision | Chosen | Why |
+|---|---|---|---|
+| O1 | Trace backend | **Grafana Tempo** (user, 2026-12-12) (single-binary, local storage, pinned at implement time) under the `observability` profile, OTLP on 127.0.0.1:4317 (gRPC) and 4318 (HTTP), its API on 127.0.0.1:3200; a provisioned Grafana Tempo datasource. Jaeger v2 was the alternative. Q1 | Tempo lives inside the Grafana we already run: one UI for metrics and traces, exemplar click-through (O4), trace-to-metrics links, TraceQL search by `rpg.run_id`. |
+| O2 | How services reach it | **Direct OTLP from each service, no OpenTelemetry Collector.** `OTEL_EXPORTER_OTLP_ENDPOINT` set by `tools/dev_stack.sh --observability` for the services it starts on the host and in compose for the containerized ones (`http://tempo:4317`); unset = no export, as today | A collector adds a hop and a config for nothing we need yet (no tail sampling, no second backend). The env var is the OTel standard, so adding one later changes no code. |
+| O3 | Sampling | **Parent-based, always on** (the SDK default). The standard `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG` env vars work unchanged; slice 8 measures whether Tempo keeps up under Locust and lowers the ratio there if not | Every battle traced is the demo; a dev stack makes few traces. Parent-based keeps a trace whole across services. |
+| O4 | Metrics ↔ traces | **Exemplars:** Prometheus `--enable-feature=exemplar-storage`, the services' exporters set `ExemplarFilter` trace-based, the Prometheus datasource links an exemplar's `trace_id` to Tempo. Applied to the latency histograms on the Overview (O7). **Verify first** on the pinned packages (`OpenTelemetry.Exporter.Prometheus.AspNetCore` emits exemplars only in OpenMetrics; memory rule "verify documented claims"): if it does not, the panels link to a TraceQL search instead and section 9 records it | A slow point on the verification p95 opens the trace that made it. |
+| O5 | Fix the two trace gaps | (a) **Retry and dead-letter messages carry the job's `traceparent`** (`VerifyKafka.Headers` gains it; `RetryRelay` already passes headers through). (b) **A batch span links every message's trace:** `FactConsumerHost.StartSpan` keeps `batch[0]` as parent (unchanged) and adds an `ActivityLink` for each other message's `traceparent`; a single-message retry (the poison path) is already one parent. The outbox rows a batch writes keep `Activity.Current` (the batch span) | A retried step stays in its battle's trace (with its attempt as a span attribute); a payout batched with nine others is still findable from its own upload. Links are the OTel answer for fan-in; one consumer span per message would cost a span per fact. |
+| O6 | Trace ids in logs | **Console logs only for now** (user, 2026-12-12): the console logger includes scopes (`ActivityTrackingOptions` TraceId, SpanId), so every log line written inside a span shows its trace id; no log backend (Loki later, if wanted). Q2 | Find a trace from an error log and the other way round, at no infrastructure cost. Loki is a later choice, not needed for the demo. |
+| O7 | Dashboards | **Reorganise** (user, 2026-12-12): one new **Overview** dashboard (Grafana home): the roadmap's "battles per minute against server load" (O8), each service's up / request rate / 5xx rate / p95 (from the ASP.NET `http_server_request_duration_seconds`), verification end to end, step queue age, outbox lag of all three outboxes, consumer lag of every group, 2002 rejections, players online and in battle, run final delay; each tile links to its drill-down. Drill-downs **one per owning team** (the target-architecture premise): **Runs and verification** (today's Run verification plus the worker panels of "Verification workers and settlement"), **Economy** (payouts, gifts, grants, the run-start call and breaker, and the owed Card economy row), **Inbox**, **Challenges** (the owed row), **Analytics pipeline** and **Identity** unchanged. Existing dashboard uids kept where a dashboard survives; "Verification workers and settlement" is split up and removed. Q3 | One screen answers "is the system healthy and is it keeping up"; each team owns one page. The current split (economy and inbox inside a "verification" dashboard) predates the service split. |
+| O8 | "Battles per minute against server load" | **One panel, two axes, plus a strip** (user, 2026-12-12): left, battles started and verified per minute; right, CPU cores of the API and of all verifier workers. Directly under it, three thin panels on the same time axis (shared crosshair): memory, API p95, step queue age. Q4 | Four units on one panel is unreadable; two axes keep the roadmap's one-panel story (throughput against load), the strip shows the rest at the same instant. |
+| O9 | Battles verified per minute needs a `kind` | **`rpg_step_jobs_total` gains `kind`** (`genesis`, `segment`, `battle`, `end`; the job already knows it, as `rpg_step_duration_seconds` does) | Today "battles verified" cannot be told from segments. Four values, bounded. |
+| O10 | `error_code="2002"` | **`rpg_step_mismatches_total` and `rpg_battle_rejections_total` gain `error_code="2002"`** (every rejection is 2002, root `CLAUDE.md`); the Overview's rejection tile reads `sum(rate(rpg_step_mismatches_total{error_code="2002"}[5m]))` | The root contract asks for the code on metric labels; one constant value costs nothing and lets a future second code fit. |
+| O11 | Infra metrics | **All three** (user, 2026-12-12): scrape **Redpanda's built-in `/public_metrics`** (no new container), add **`postgres-exporter` for the Runs Postgres** and **`redis-exporter`**, both pinned, under `observability`; no cAdvisor or node-exporter (Docker Desktop on Windows hides the host; process CPU and memory come from each service's `System.Runtime` meter). The Overview gets a "Stores and broker" row: Postgres connections, transactions/s, slowest query age; Redis hit ratio and memory; Redpanda produce/fetch rate and under-replicated partitions. Q5 | "Server load" in a distributed system is the stores too, and slice 8 needs to see which saturates first (the 4i baseline found the Postgres primary). The other four Postgres servers are quiet; add them when a load test shows a reason. |
+| O12 | Tempo service graph | **Yes** (user, 2026-12-12): Tempo's metrics generator (service graphs and span metrics) remote-writes to Prometheus (`--web.enable-remote-write-receiver`); the Overview gets a **node graph** of the services, edges labelled with request rate and error rate, built from the traces. Q6 | A live map of the architecture drawn from real traffic: the strongest single picture for the demo, and it checks the target architecture against what actually calls what. |
+| O13 | Missing alerts | **Add:** `RunsApiDown` (`up{job="rpg-game-server-api"} == 0` for 1m), `VerifierDown` (`up{job="rpg-verifier-worker"} == 0` for 2m, critical only while `rpg_steps_pending > 0`), `RunsOutboxLagging` (`rpg_outbox_oldest_unpublished_age_seconds{job="rpg-game-server-api"} > 60` for 5m), `RunsOutboxDeadLettered` (`> 0`), `ApiErrorRate` (5xx over 5% of requests for 5m, per job), `TracesNotExported` (only with O1: the OTel exporter's dropped-span count rising, if the SDK exposes one on the pinned version; else dropped). Each with a promtool unit test in `alerts.test.yml` | The two services every battle passes through have no alert of their own. |
+| O14 | Metric hygiene | **Remove the three dead instruments** (`rpg.verify_jobs`, `rpg.verify_latency`, `rpg.verify_replay_duration` and their `WorkerMetrics` methods) and the panel that reads one. **Every instrument is on a panel or an alert, or listed in `infra/grafana/not_graphed.md` with one line why** (checked by a test, 6.1). Before removing, check that `rpg_battles_unverified` / `rpg_battle_oldest_unverified_age_seconds` / `rpg_battles_submitted` still mean something since run-verify (battle sessions are still stored at upload; if so they stay and are graphed) | A dashboard that reads a dead metric shows "all quiet" during an outage. The test keeps panels and code in step from now on. |
+| O15 | Godot client | **Out:** traces start at the API. The client sends no `traceparent` and keeps no spans | The game has no exporter and needs none; the server side is the distributed system. A client-made trace id in the dev console for bug reports is a possible later item. |
+| O16 | Scaling the verifier scrape | **Out (slice 8):** with several worker containers, Prometheus needs DNS service discovery on `verifier`; today one worker on host port 5100 is scraped | Slice 8 is where replicas appear; changing the scrape now would double-count the single worker through its published port. |
+
+## 1. Purpose & enterprise mapping
+
+Make the system explain itself: a battle uploaded by the game can be followed as **one trace** through every service it
+touches, and two or three screens answer "is it healthy, is it keeping up, where is the time going". Slice 8 (load and
+chaos) is the demo of this slice: its spike, backpressure and recovery (acceptance scenario 7) must be visible on the
+Overview without opening anything else.
+
+Components used: the six .NET services (OpenTelemetry configuration, two trace fixes, three label changes, three removed
+instruments), `Rpg.Hosting` (`FactConsumerHost`, the outbox relay), `Rpg.Verification` (`VerifyKafka.Headers`),
+Prometheus (config, rules, exemplars, remote write), Grafana (datasources, dashboards), and new compose services under the
+`observability` profile: Tempo, `postgres-exporter`, `redis-exporter`. **Not touched:** the Godot client, `Rpg.Contracts`,
+`Rpg.Client`, any table, topic, endpoint or Redis key.
+
+Mapping: the three pillars on an event-driven system: distributed tracing across synchronous HTTP and asynchronous Kafka
+hops with W3C trace context (including fan-in, which naive tracing loses), RED metrics per service and USE metrics for the
+stores, SLO-style alerts with tested rules, exemplars joining a metric to the trace behind it, and dashboards as code with
+a test that the code and the dashboards agree.
+
+## 2. Sequence flow
+
+### 2.1 One battle, one trace (what Tempo shows after this slice)
+
+```
+Godot ──POST /runs/{id}/actions──► rpg-game-server-api
+                                    span  POST /api/v1/runs/{runId}/actions   (rpg.run_id)
+                                      ├─ Npgsql INSERT run_actions, run_steps, outbox (traceparent stored)
+                                      └─ Redis
+                                   outbox.publish (producer)  ──► Kafka verify.steps  [header traceparent]
+rpg-verifier-worker                verify.step (consumer; rpg.step_no, rpg.step_kind, attempt)
+                                      ├─ GET /internal/runs/{id}/steps/{n} ──► rpg-game-server-api span + Npgsql
+                                      ├─ godot.replay (child span: the headless process, its wall time)   [new, small]
+                                      └─ Kafka txn: verify.verdicts [traceparent]   | retry topic [traceparent, O5a]
+rpg-game-server-api                verdict.apply (consumer batch span, links O5b)
+                                      ├─ Npgsql UPDATE run_steps, runs; outbox ActionVerified / RunVerified
+                                   outbox.publish ──► run.verified / run.facts / run.actions
+rpg-economy                        payout batch span ──► Npgsql ledger; outbox economy.facts ──► outbox.publish
+rpg-challenges                     count batch span   ──► outbox challenge.facts ──► outbox.publish
+rpg-inbox                          prompt batch span (economy.facts, challenge.facts)
+rpg-analytics                      projection batch span
+```
+
+A retried step's second attempt appears in the same trace as a second `verify.step` span (`attempt=1`), after the retry
+topic's hold. The `godot.replay` child span is the one new span: it separates Godot's wall time from the worker's own work
+(today only a histogram tells them apart, `rpg_step_outside_godot_seconds`).
+
+### 2.2 From a dashboard to a trace
+
+```
+Overview: "Verification end to end p95" spikes
+  └─ exemplar dot on the spike (O4) ──► Tempo: that step's trace ──► the slow span (queue wait? Godot? verdict apply?)
+Overview: node graph (O12) ──► click an edge ──► TraceQL search of spans on that edge with errors
+Log line with TraceId=… (O6) ──► Tempo search by trace id
+```
+
+### 2.3 The run start and the proxies (unchanged, now visible)
+
+`POST /runs` → the API's HttpClient span → Economy's run-start endpoint (and Challenges' start call) in the same trace; a
+proxied economy, inbox or challenge request → YARP forwards `traceparent` → the service's ASP.NET span.
+
+## 3. Data contracts
+
+**`src/Rpg.Contracts`: N/A**, no DTO changes. Header and attribute names that change or are added (all outside
+Contracts):
+
+| Where | Change |
+|---|---|
+| `Rpg.Verification` `VerifyKafka.Headers(messageId, attempt, …, traceParent)` | Gains `traceParent`; retry (`verify.steps.retry.*`) and dead-letter (`verify.steps.dlq`) messages carry the job's `traceparent` header (`VerifyTopics.TraceParentHeader`, existing name) |
+| `Rpg.Hosting` `FactConsumerHost` | Batch span links: one `ActivityLink` per message after the first whose `traceparent` parses |
+| Span attributes (new) | `verify.step`: `rpg.run_id`, `rpg.step_no`, `rpg.step_kind`, `rpg.attempt`, `rpg.result`; `godot.replay`: `rpg.exit_code`, `rpg.timed_out`; consumer batch spans: `messaging.batch.message_count`, `messaging.destination.name`. **Ids are span attributes, never metric labels** (root `CLAUDE.md`) |
+| Metric labels | `rpg_step_jobs_total` + `kind`; `rpg_step_mismatches_total` and `rpg_battle_rejections_total` + `error_code` (`"2002"`) |
+
+**Kafka topics: N/A** (no new topic; headers above). **Redis: N/A.** **RabbitMQ: N/A** (gone since `kafka-jobs`).
+
+Configuration (compose and `dev_stack.sh`, not wire contracts): `OTEL_EXPORTER_OTLP_ENDPOINT` (unset = no export),
+`OTEL_EXPORTER_OTLP_PROTOCOL` (`grpc`), `OTEL_TRACES_SAMPLER` (unset = parent-based always on). New files:
+`infra/tempo/tempo.yml`, `infra/grafana/provisioning/datasources/tempo.yml` (and the Prometheus datasource's exemplar link),
+`infra/grafana/provisioning/dashboards/{overview,runs_verification,economy,inbox,challenges}.json`,
+`infra/grafana/not_graphed.md`.
+
+## 4. Failure modes
+
+| # | Failure | Behaviour | Test |
+|---|---|---|---|
+| F1 | Tempo down or not started | The OTLP exporter's batch processor drops spans after its queue fills; requests, jobs and facts are unaffected (export is off the request path). No retry storm: the SDK's default exporter timeout and queue size | `Services_run_without_a_trace_backend`: each service's test host with `OTEL_EXPORTER_OTLP_ENDPOINT` pointing at a closed port serves a request and handles a job normally |
+| F2 | Prometheus down | Nothing changes for the system; alerts do not fire (Prometheus is the alert evaluator). Known, documented: no meta-monitoring in a dev stack | N/A (documented) |
+| F3 | A message with a missing or malformed `traceparent` | The consumer starts a new root span, as today (`ActivityContext.TryParse` false); a malformed link is skipped | `Batch_span_links_each_message_trace` includes one message without a header and one with garbage |
+| F4 | A retried step | Same trace as the first attempt (O5a); the retry hold shows as the gap between the two `verify.step` spans | `Retry_and_dead_letter_keep_the_traceparent` |
+| F5 | Exemplars not supported by the pinned exporter | Panels fall back to a TraceQL link; nothing else changes (O4) | Checked once at implement time; recorded in section 9 |
+| F6 | A dashboard reads a metric that no longer exists | Caught in CI, not in an outage | `Every_dashboard_metric_exists` (6.1) |
+| F7 | An exporter (Postgres, Redis) down | Its `up` is 0; the stores row shows no data; no alert (dev stack, the store itself has its own health in `rpg_dependency_health`) | promtool not needed |
+| F8 | Trace volume under load (slice 8) | Measured there; lower `OTEL_TRACES_SAMPLER_ARG` if Tempo falls behind (O3) | Slice 8 |
+
+**Idempotency, retries and dead letters:** no new queue or consumer. O5 changes only headers and spans, never what is
+published, committed or applied; the step guards, processed-events tables and Kafka transactions are unchanged.
+
+**Acceptance scenarios (root `CLAUDE.md`) this slice serves:** it does not implement a scenario's behaviour; it makes them
+**visible**, which scenario 7 requires:
+- **7 (load spike → queue age, backpressure and recovery in Grafana):** the Overview shows battles started vs verified,
+  step queue age, consumer lag, the stairs gate's blocked rate and the stores' load on one screen. The spike itself is
+  slice 8; here a test proves the panels' queries return data for a synthetic spike (`Overview_queries_return_series`, 6.2).
+- **2 and 3:** a redelivered or outbox-delayed step is one trace with two `verify.step` spans or a long gap before
+  `outbox.publish` (F4; e2e check in 6.3).
+- **5 (tampered log → 2002):** the rejection is counted with `error_code="2002"` (O10) and its trace carries
+  `rpg.result=rejected` (6.1).
+
+## 5. Observability
+
+This slice **is** the observability; the metrics it adds or changes:
+
+| Metric | Service | Type | Change |
+|---|---|---|---|
+| `rpg_step_jobs_total` | worker | counter | + `kind` (O9) |
+| `rpg_step_mismatches_total`, `rpg_battle_rejections_total` | worker | counter | + `error_code="2002"` (O10) |
+| `rpg_verify_jobs_total`, `rpg_verify_latency_seconds`, `rpg_verify_replay_duration_seconds` | worker | — | **removed** (dead, O14) |
+| Tempo span metrics `traces_spanmetrics_*`, `traces_service_graph_*` | Tempo (remote write) | counter / histogram | new with O12; labels are service, span name, status: bounded (span names are fixed strings; routes are templates, never ids) |
+| `pg_*` (postgres-exporter), `redis_*` (redis-exporter), `redpanda_*` (`/public_metrics`) | infra | — | new scrapes with O11 |
+
+**Never an id as a label** (root `CLAUDE.md`): run, step, player, item, card and challenge ids are span attributes only.
+Tempo's span metrics are configured with no extra dimensions beyond service, span name, kind and status for that reason.
+
+**Panels** (O7; the full list goes into the dashboards, here what each new one must answer):
+- **Overview:** O8's panel and strip; per service up / rps / 5xx % / p95; verification end to end p50/p95 (exemplars);
+  step queue age and consumer lag (all groups); outbox lag (Runs, Economy, Challenges); 2002 rejections per minute;
+  players online / in battle; run final delay p50/p95; stores and broker row (O11); the node graph (O12).
+- **Runs and verification:** today's Run verification panels, plus the worker panels moved from "Verification workers and
+  settlement" (CPU, memory, Godot CPU and peak memory, busy slots, slot idle and handback, step input, watchdog trips),
+  run final delay beside the stairs gate (owed, 5k), run starts and floor seeds by result, cache reads and errors, rate
+  limited, upload refused.
+- **Economy:** payouts, delay, lag of its three groups, parked; gifts; grants; run-start calls and the breaker
+  (`rpg_economy_breaker_open`, `rpg_economy_call_seconds`); fences and orphan checks; **Card economy row** (owed: packs
+  bought/opened, pity triggers, dust in/out ratio, crafts, refunds, refusals).
+- **Inbox:** lag of both groups (`rpg-inbox-economy`, `rpg-inbox-challenges`), parked, fact-to-prompt delay, prompts and mail.
+- **Challenges:** the owed row (`challenges` 5): both lags, counted-to-paid delay p95, completions per tab, parked on both sides.
+- **Analytics pipeline:** + `rpg_analytics_redis_errors_total` (owed).
+
+**Alerts:** O13, each with its promtool test.
+
+## 6. Test plan
+
+### 6.1 Unit and integration (.NET)
+- `Retry_and_dead_letter_keep_the_traceparent` (`Rpg.VerifierWorker.Tests`): a job with a `traceparent` decided Retry and
+  DeadLetter produces messages whose header equals the job's; `RetryRelay` keeps it when moving the message back.
+- `Step_span_has_its_attributes_and_a_godot_child` (`Rpg.VerifierWorker.Tests`, in-memory exporter, fake runner):
+  `verify.step` continues the header's trace, carries `rpg.step_kind`, `rpg.attempt`, `rpg.result`; a rejected step has
+  `rpg.result=rejected`; `godot.replay` is its child.
+- `Batch_span_links_each_message_trace` (`Rpg.Hosting.Tests`): a batch of three facts with three trace ids → one span whose
+  parent is the first and whose links are the other two; a missing and a malformed header add no link (F3).
+- `Outbox_written_in_a_batch_keeps_the_batch_span` (`Rpg.Hosting.Tests`): a row written by a handler carries the batch
+  span's id.
+- `Step_metrics_carry_kind_and_error_code` (`Rpg.VerifierWorker.Tests`, `MeterListener`): `rpg.step_jobs` has `kind`;
+  `rpg.step_mismatches` and `rpg.battle_rejections` have `error_code="2002"`.
+- `Services_run_without_a_trace_backend` (F1): one per service test project that already boots a host.
+- **Dashboards as code** (`DashboardTests`, in the test project that can reference every service's metrics class; placement
+  decided at implement time):
+  - `Every_dashboard_parses_and_has_a_unique_uid` (JSON, uid, title, no duplicate panel ids).
+  - `Every_dashboard_metric_exists`: every `rpg_*` name in a dashboard or `alerts.yml` maps to an instrument the services
+    publish. Instruments are collected with a `MeterListener` over each service's metrics class (not by grepping source),
+    and mapped to Prometheus names the way the exporter does (dots to underscores, counters `_total`, unit `s` → `_seconds`,
+    `By` → `_bytes`).
+  - `Every_instrument_is_graphed_or_listed`: the reverse; every instrument is on a panel or alert or in
+    `infra/grafana/not_graphed.md` (O14).
+  - `Every_query_parses`: each panel expression is sent to a Testcontainers Prometheus of the pinned image
+    (`/api/v1/query` at a fixed time over an empty TSDB: a syntax error is a 400, an empty result is fine). Same container
+    pattern as `AlertRuleTests`.
+- **Alerts:** `alerts.test.yml` gains a test per O13 rule (fires, and does not fire on the healthy series); `AlertRuleTests`
+  runs it unchanged.
+
+### 6.2 Golden vectors
+- **Trace shape golden** (`tests/fixtures/traces/battle_trace.json`, .NET): the expected span tree of one battle step from
+  upload to verdict apply in the API and worker test hosts with in-memory exporters (span names, kinds, parent relations,
+  attribute keys; never timings or ids). `Battle_trace_matches_golden` compares a normalised tree; an intended change
+  re-records it with an env var (`RPG_UPDATE_TRACE_GOLDEN=1`; the .NET suite has no update switch today, checked at
+  implement time against the contract goldens in `Rpg.Contracts.Tests`).
+- `Overview_queries_return_series`: the Prometheus container is fed a synthetic scrape fixture
+  (`tests/fixtures/metrics/spike.prom`, a spike and recovery of the metrics O8 reads) and every Overview query returns at
+  least one series.
+
+### 6.3 End to end (`tools/e2e.sh`, opt-in like `#! inbox`)
+- New scenario **`#! traces`** (needs `--observability`): one server-mode bot floor with a boss; then TraceQL
+  `{ span.rpg.run_id = "<run>" }` on Tempo finds the upload traces, and the boss battle's trace contains spans from
+  `rpg-game-server-api`, `rpg-verifier-worker`, `rpg-economy`, `rpg-challenges`, `rpg-inbox` and `rpg-analytics`.
+- `traces_worker_kill`: as `verify_worker_kill` (acceptance scenario 2: the worker is killed with a job in flight and the
+  job is redelivered), then the step's trace holds both `verify.step` spans, the killed one unfinished or absent and the
+  redelivered one with the verdict. The retry-topic path (O5a) is covered by the unit test, not e2e: no scenario forces a
+  retryable failure today.
+- Manual, once (recorded in section 9): Grafana home is the Overview; a click on an exemplar opens a trace; the node graph
+  shows the services.
+
+## 7. Delivery
+
+| PR | Branch | Content |
+|---|---|---|
+| 1 | `feat/observability-traces` | Tempo in compose, datasource, `OTEL_*` wiring in compose and `dev_stack.sh`, O5 fixes, the new span attributes and `godot.replay`, O6 log scopes, exemplars (O4) if verified, trace tests and golden, `#! traces` e2e |
+| 2 | `feat/observability-dashboards` | O9, O10, O14 code changes; exporters (O11); Tempo metrics generator (O12); the dashboards (O7, O8), owed panels, `not_graphed.md`, `DashboardTests`; alerts O13 with promtool tests; `CLAUDE.md` row for `infra/docker-compose.yml` and the roadmap |
+
+Each PR runs `tools/dotnet_test.sh` (Docker up) and, for PR 1, the targeted e2e scenarios; the Godot suite is untouched
+(no client change) but runs once as the gate requires.
+
+## 8. Questions (all answered by the user, 2026-12-12)
+
+| # | Question | Answer |
+|---|---|---|
+| Q1 | Trace backend: Tempo (in Grafana) or Jaeger (own UI)? | **Tempo** (O1) |
+| Q2 | Trace ids in console logs only, or also a log backend (Loki) now? | **Console logs only for now** (O6) |
+| Q3 | Reorganise dashboards one per owning team plus an Overview, retiring "Verification workers and settlement"? | **Reorganise** (O7) |
+| Q4 | "Battles per minute against server load": two axes plus a strip under it, or everything on one panel? | **Two axes plus the strip** (O8) |
+| Q5 | Infra exporters: Redpanda's built-in metrics, postgres-exporter for the Runs DB, redis-exporter? | **All three** (O11) |
+| Q6 | Tempo's metrics generator for a live service graph (Prometheus remote write on)? | **Yes** (O12) |
