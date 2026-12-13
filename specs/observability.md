@@ -1,8 +1,9 @@
 # Spec: observability (slice 6): one trace per battle across every service, and dashboards that tell the story
 
 Status: **PR 1 (traces) merged (#155, 2026-12-13); PR 2 (dashboards, exporters, service graph, alerts) built on
-`feat/observability-dashboards` (2026-12-13), not yet reviewed by the user.** What each PR decided on the way is section 9 (PR 1)
-and section 10 (PR 2). Reviewed 2026-12-12: all six questions answered (section 8). Roadmap **6**, first in
+`feat/observability-dashboards` (2026-12-13), not yet reviewed by the user; PR 3 (the `TracesNotExported` alert) built on
+`feat/observability-trace-alert` (2026-12-13).** What each PR decided on the way is section 9 (PR 1), section 10 (PR 2)
+and section 11 (PR 3). Reviewed 2026-12-12: all six questions answered (section 8). Roadmap **6**, first in
 Next up (user, 2026-12-12, after 5k). No game code, no wire contract, no table.
 
 ## 0. Decisions
@@ -244,6 +245,7 @@ Tempo's span metrics are configured with no extra dimensions beyond service, spa
 |---|---|---|
 | 1 | `feat/observability-traces` | Tempo in compose, datasource, `OTEL_*` wiring in compose and `dev_stack.sh`, O5 fixes, the new span attributes and `godot.replay`, O6 log scopes, exemplars (O4) if verified, trace tests and golden, `#! traces` e2e |
 | 2 | `feat/observability-dashboards` | O9, O10, O14 code changes; exporters (O11); Tempo metrics generator (O12); the dashboards (O7, O8), owed panels, `not_graphed.md`, `DashboardTests`; alerts O13 with promtool tests; `CLAUDE.md` row for `infra/docker-compose.yml` and the roadmap |
+| 3 | `feat/observability-trace-alert` | `TracesNotExported` (D11, added 2026-12-13): the `rpg_trace_export_enabled` gauge in the shared telemetry setup, the rule, its promtool tests, a live check with Tempo stopped (section 11) |
 
 Each PR runs `tools/dotnet_test.sh` (Docker up) and, for PR 1, the targeted e2e scenarios; the Godot suite is untouched
 (no client change) but runs once as the gate requires.
@@ -318,3 +320,26 @@ Checked live on the dev stack (2026-12-13): the exporters' and Redpanda's metric
 `traces_service_graph_*` and `traces_spanmetrics_*`; Grafana provisions every dashboard with no new error and its home is the
 Overview. **Open (manual, 6.3, for the user):** an exemplar click opens its trace; the node graph shows the services.
 
+
+## 11. As built: PR 3, the trace export alert (`feat/observability-trace-alert`, 2026-12-13)
+
+What was built (D11's next step): **`rpg_trace_export_enabled`** (`Rpg.Hosting/Telemetry/TraceExportMetrics.cs`, meter
+`Rpg.Hosting.Telemetry`), a gauge that is 1 when the service exports spans over OTLP and 0 when it does not, created by the shared
+`AddRpgTelemetry` as metrics instrumentation, so all six services publish it with no change of their own; **`TracesNotExported`**
+(`info`, group `services` in `alerts.yml`): a job's request rate (probes left out) above zero, unless Tempo's
+`traces_spanmetrics_calls_total` for the same service (`label_replace` of `service` into `job`: the scrape jobs and the service
+names are the same strings) has a rate above zero, and only where the gauge is 1. A missing span-metric series counts as flat
+(`unless`), so it fires for Tempo stopped as well as for a service whose spans stop arriving. Tests: promtool (`alerts.test.yml`:
+fires for spans gone flat and for spans never seen, quiet for a healthy service, an idle one, one with export off, and probe-only
+traffic), the API's `TraceExportTests` reads the gauge from `/metrics` (1 with an endpoint, 0 with it blank), and `DashboardTests`
+lists the new meter (the alert reads the gauge, so it is graphed).
+
+| # | Spec said | Built | Why |
+|---|---|---|---|
+| D21 | D11: "flat for 10 minutes" | Both rates over `[5m]`, held `for: 5m`: no span for 5 minutes, then 5 more | A `for` covers the start of Prometheus or Tempo, when a fresh series has too few samples for a rate; a single `[10m]` window with no `for` would fire on that gap. **Accepted (user, 2026-12-13).** |
+| D22 | D11: "a service's request rate" | As written, so **the verifier worker never fires it**: its work comes from Kafka, and its only HTTP is the probes and the scrape, which leave the request metrics (D16) | Its `verify.step` spans are children of the API's traces, so a Tempo outage still fires for the API first. **Accepted (user, 2026-12-13), with D21.** The Kafka variant (`rate(rpg_step_jobs_total[5m]) > 0` against `rpg-verifier-worker`'s span metrics) is **deferred to slice 8, together with O16**: today one host worker exports with the API, so it adds nothing; slice 8's compose replicas take their endpoint from `RPG_OTLP_ENDPOINT` and can miss it alone, and per-replica scraping and whether span metrics carry the replica (cardinality) are slice 8's choices. |
+
+Checked live on the dev stack (2026-12-13): every service reports `rpg_trace_export_enabled` 1 under `--observability`; with API
+traffic and Tempo up the rule stays inactive; with Tempo stopped (`docker stop rpg-tempo-1`) it went pending after 6 minutes and fired after 11,
+for `rpg-game-server-api` only (the one service with traffic; the idle five stayed quiet), and resolved 2 minutes after Tempo was
+started again.
