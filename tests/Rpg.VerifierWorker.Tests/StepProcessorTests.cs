@@ -502,6 +502,29 @@ public class StepProcessorTests(Stack stack)
 
     // ---- idempotency and retries (F1, F2, F8, F9, F10, F16) ------------------------------------------------------------
 
+    /// <summary>Spec observability O9, O10: a step job carries its kind (unknown when decided before Runs served the input), and a
+    /// rejected step and a rejected battle in it carry error_code 2002.</summary>
+    [Fact]
+    public async Task Step_metrics_carry_kind_and_error_code()
+    {
+        await using var worker = await CreateAsync(stack);
+        var run = await VerifiedStartAsync(worker);
+        await worker.UploadAsync(run, 2, RunActionTypes.Battle, snapshot: true);   // step 1: a battle step
+        var battle = new ReplayResult(1, $"{run.RunId:D}/f0/c2", ReplayVerdict.Rejected, ReplayErrors.ReplayMismatchCode,
+            ReplayErrors.ReplayMismatchName, new ReplayMismatch(MismatchReason.FinalHashMismatch, 2, "tampered"), BattleOutcome.Victory,
+            12, new string('d', 64), "fake-engine");
+        worker.StepRunner.Handler = (_, _) => Task.FromResult(FakeStepRunner.Rejected(StepMismatchReason.ActionRefused, seq: 2, [battle]));
+
+        Assert.Equal("rejected", (await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct)).Result);
+        var again = await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);   // decided already: Runs answers before any input
+
+        Assert.Equal(1, worker.Metrics.Count("rpg.step_jobs", "kind=genesis", "result=verified"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.step_jobs", "kind=battle", "result=rejected"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.step_jobs", "kind=unknown", $"result={again.Result}"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.step_mismatches", "error_code=2002", "reason=ActionRefused"));
+        Assert.Equal(1, worker.Metrics.Count("rpg.battle_rejections", "error_code=2002", "reason=FinalHashMismatch"));
+    }
+
     [Fact]
     public async Task TheSameJobTwice_OneVerdict_AndTheSecondIsADuplicate()
     {

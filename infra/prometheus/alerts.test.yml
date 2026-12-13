@@ -355,3 +355,173 @@ tests:
   - eval_time: 6m
     alertname: ChallengesParked
     exp_alerts: []
+# Spec observability O13.
+- interval: 1m
+  input_series:
+  - series: up{job="rpg-game-server-api",instance="host.docker.internal:5000"}
+    values: 1 1 0 0 0 1x5
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: RunsApiDown
+    exp_alerts: []
+  - eval_time: 4m
+    alertname: RunsApiDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        job: rpg-game-server-api
+        instance: host.docker.internal:5000
+      exp_annotations:
+        summary: The Runs API is down
+        description: "Prometheus cannot scrape Rpg.GameServerApi (:5000). Server-mode players cannot start runs, upload, reach the stairs or end a run; the proxied economy, inbox and challenge paths are down with it. Check the service, its Postgres and Redis."
+  - eval_time: 7m
+    alertname: RunsApiDown
+    exp_alerts: []
+# VerifierDown: a warning while nothing waits, critical once a step waits; never both.
+- interval: 1m
+  input_series:
+  - series: up{job="rpg-verifier-worker",instance="host.docker.internal:5100"}
+    values: 1 0 0 0 0 0 0 0 0 0 1x5
+  - series: rpg_steps_pending{job="rpg-game-server-api"}
+    values: 0 0 0 0 0 3 3 3 3 3 0x5
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: VerifierDown
+    exp_alerts: []
+  - eval_time: 4m
+    alertname: VerifierDown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-verifier-worker
+        instance: host.docker.internal:5100
+      exp_annotations:
+        summary: The verifier is down (no step waiting)
+        description: "Prometheus cannot scrape the verifier worker (:5100). No step waits for a verdict yet; the next upload will. Check the worker (its logs, Godot) and its token for Runs."
+  # The hand-over: steps wait from 5m, critical fires at once (no new pending period, no gap).
+  - eval_time: 5m
+    alertname: VerifierDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        job: rpg-verifier-worker
+        instance: host.docker.internal:5100
+      exp_annotations:
+        summary: The verifier is down and steps are waiting
+        description: "Prometheus cannot scrape the verifier worker (:5100) while steps wait for a verdict: nothing is verified, players are held at the stairs within one floor of the last verified one. Jobs wait on verify.steps and are verified once a worker is back. Check the worker (its logs, Godot) and its token for Runs."
+  - eval_time: 8m
+    alertname: VerifierDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        job: rpg-verifier-worker
+        instance: host.docker.internal:5100
+      exp_annotations:
+        summary: The verifier is down and steps are waiting
+        description: "Prometheus cannot scrape the verifier worker (:5100) while steps wait for a verdict: nothing is verified, players are held at the stairs within one floor of the last verified one. Jobs wait on verify.steps and are verified once a worker is back. Check the worker (its logs, Godot) and its token for Runs."
+  - eval_time: 11m
+    alertname: VerifierDown
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: rpg_outbox_oldest_unpublished_age_seconds{job="rpg-game-server-api",destination="kafka"}
+    values: 0 30 90+60x8 0x5
+  - series: rpg_outbox_oldest_unpublished_age_seconds{job="rpg-economy",destination="kafka"}
+    values: 600x15
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: RunsOutboxLagging
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: RunsOutboxLagging
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-game-server-api
+        destination: kafka
+      exp_annotations:
+        summary: Runs' outbox is more than a minute behind
+        description: "The oldest unpublished row of Runs' outbox is older than 60 s for 5 minutes: step jobs and run facts are not reaching Kafka (the broker is down or slow, or the relay is stuck). Uploads are still stored; verification, payouts, challenges, the inbox and analytics wait. Check Redpanda and the API's relay logs (outbox.publish spans)."
+  - eval_time: 12m
+    alertname: RunsOutboxLagging
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: rpg_outbox_dead_lettered{job="rpg-game-server-api",destination="kafka"}
+    values: 0 0 2 2 0x5
+  - series: rpg_outbox_dead_lettered{job="rpg-economy",destination="kafka"}
+    values: 1x8
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: RunsOutboxDeadLettered
+    exp_alerts: []
+  - eval_time: 3m
+    alertname: RunsOutboxDeadLettered
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-game-server-api
+        destination: kafka
+      exp_annotations:
+        summary: Rows are dead-lettered in Runs' outbox
+        description: "Runs' relay gave up on outbox rows (a missing topic, an unreadable row): their step jobs or run facts never went out. Fix the cause (recreate the topic, see VerifyTopicMissing), then POST /api/v1/admin/outbox/redrive."
+  - eval_time: 6m
+    alertname: RunsOutboxDeadLettered
+    exp_alerts: []
+# ApiErrorRate: the Inbox fails 10% of its requests from minute 2; the API fails 1% (healthy) throughout.
+- interval: 1m
+  input_series:
+  - series: http_server_request_duration_seconds_count{job="rpg-inbox",http_response_status_code="200"}
+    values: 0+90x20
+  - series: http_server_request_duration_seconds_count{job="rpg-inbox",http_response_status_code="500"}
+    values: 0 0 0+10x18
+  - series: http_server_request_duration_seconds_count{job="rpg-game-server-api",http_response_status_code="200"}
+    values: 0+99x20
+  - series: http_server_request_duration_seconds_count{job="rpg-game-server-api",http_response_status_code="503"}
+    values: 0+1x20
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: ApiErrorRate
+    exp_alerts: []
+  - eval_time: 15m
+    alertname: ApiErrorRate
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-inbox
+      exp_annotations:
+        summary: rpg-inbox answers more than 5% of its requests with a 5xx
+        description: "Over 5% of rpg-inbox's requests failed with a server error for 5 minutes (503 is a service it needs being down: see the Down alerts). The Overview's 5xx tile shows the trend; its traces (Tempo, status error) show which call failed."
+# ApiErrorRate needs at least 5 server errors in the window: a quiet service failing one request in three (a third of its
+# traffic, but 2.5 errors per 5 minutes) does not fire.
+- interval: 1m
+  input_series:
+  - series: http_server_request_duration_seconds_count{job="rpg-challenges",http_response_status_code="200"}
+    values: 0+1x20
+  - series: http_server_request_duration_seconds_count{job="rpg-challenges",http_response_status_code="500"}
+    values: 0+0.5x20
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: ApiErrorRate
+    exp_alerts: []
+# VerifierDown on a fresh Prometheus: the worker is down from the first scrape; nothing fires before 2 minutes of failed scrapes.
+- interval: 1m
+  input_series:
+  - series: up{job="rpg-verifier-worker",instance="host.docker.internal:5100"}
+    values: 0x6
+  - series: rpg_steps_pending{job="rpg-game-server-api"}
+    values: 0x6
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: VerifierDown
+    exp_alerts: []
+  - eval_time: 4m
+    alertname: VerifierDown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-verifier-worker
+        instance: host.docker.internal:5100
+      exp_annotations:
+        summary: The verifier is down (no step waiting)
+        description: "Prometheus cannot scrape the verifier worker (:5100). No step waits for a verdict yet; the next upload will. Check the worker (its logs, Godot) and its token for Runs."

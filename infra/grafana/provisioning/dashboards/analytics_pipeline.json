@@ -1,18 +1,32 @@
 {
   "uid": "rpg-analytics-pipeline",
   "title": "Analytics pipeline",
+  "description": "Spec game-analytics 5.2: the Analytics team's page.",
   "tags": [
     "rpg",
     "analytics"
   ],
-  "timezone": "utc",
+  "timezone": "browser",
   "schemaVersion": 39,
   "version": 1,
   "refresh": "10s",
   "time": {
-    "from": "now-1h",
+    "from": "now-30m",
     "to": "now"
   },
+  "graphTooltip": 1,
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "rpg"
+      ],
+      "asDropdown": true,
+      "title": "RPG dashboards",
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
   "panels": [
     {
       "id": 1,
@@ -196,6 +210,91 @@
           "legendFormat": "run fact messages /s"
         }
       ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Leaderboard Redis errors (per minute, by op)",
+      "description": "Spec game-analytics 9 (owed): leaderboard calls to Redis that failed or were skipped while it was down (write, rebuild, read). The projections never depend on them.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (op) (rate(rpg_analytics_redis_errors_total[5m])) * 60",
+          "legendFormat": "{{op}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Consumer failures (per hour)",
+      "description": "Commits that failed (the next owner projects those messages again) and parked events whose dead-letter copy was lost.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(rpg_kafka_commit_failures_total{job=\"rpg-analytics\"}[1h]))",
+          "legendFormat": "offset commit failures"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(increase(rpg_analytics_dlq_failures_total[1h]))",
+          "legendFormat": "analytics.dlq copies not produced"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Fact rows written, skipped and final facts (per minute, every writer)",
+      "description": "Outbox rows the facts took (the relay's share) and the rows ON CONFLICT skipped (retries, repeated aggregator passes).",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 40
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (job, type) (rate(rpg_fact_rows_written_total[5m])) * 60",
+          "legendFormat": "rows {{job}} {{type}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (job, type) (rate(rpg_facts_skipped_total[5m])) * 60",
+          "legendFormat": "skipped {{job}} {{type}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
     }
   ]
 }

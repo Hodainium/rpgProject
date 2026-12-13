@@ -1,0 +1,961 @@
+{
+  "uid": "rpg-overview",
+  "title": "Overview",
+  "description": "Spec observability O7: is the system healthy and keeping up. Each tile links to its team's drill-down.",
+  "tags": [
+    "rpg",
+    "overview"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "graphTooltip": 1,
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "rpg"
+      ],
+      "asDropdown": true,
+      "title": "RPG dashboards",
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Is it keeping up (spec observability O8)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Battles per minute against server load",
+      "description": "Left axis: battles uploaded (steps created of kind battle) and battles verified per minute. Right axis: CPU cores of the API and of every verifier worker, the worker's own process plus its Godot replays (Godot's CPU is counted when a replay ends). Throughput that stops following load, or load that grows while verified battles flatten, is the story slice 8's spike tells. The strip below shares the crosshair.",
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(rpg_steps_created_total{kind=\"battle\"}[1m])) * 60",
+          "legendFormat": "battles started / min"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(rpg_step_jobs_total{kind=\"battle\",result=\"verified\"}[1m])) * 60",
+          "legendFormat": "battles verified / min"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(dotnet_process_cpu_time_seconds_total{job=\"rpg-game-server-api\"}[1m]))",
+          "legendFormat": "API cores"
+        },
+        {
+          "refId": "D",
+          "expr": "sum(rate(dotnet_process_cpu_time_seconds_total{job=\"rpg-verifier-worker\"}[1m])) + (sum(rate(rpg_verify_godot_cpu_time_seconds_sum[1m])) or vector(0))",
+          "legendFormat": "verifier cores (workers + Godot)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*cores.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Memory (working set, by service)",
+      "description": "Each .NET service's working set (System.Runtime); Godot's peak per replay is on Runs and verification.",
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 0,
+        "y": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (job) (dotnet_process_memory_working_set_bytes)",
+          "legendFormat": "{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "API p95",
+      "description": "p95 of every API request but the health probes (ASP.NET Core's request duration). A dot is an exemplar: it opens the trace of that request in Tempo.",
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 8,
+        "y": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{job=\"rpg-game-server-api\",http_route!~\"/health.*\"}[5m])))",
+          "legendFormat": "API p95",
+          "exemplar": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Step queue age",
+      "description": "Age of the oldest undecided step (Postgres; VerifyLagGrowing fires above 120 s) and the jobs the verifier group has not committed. Backpressure: the age climbs while the lag grows; recovery: both fall back to near zero.",
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 16,
+        "y": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(rpg_step_oldest_pending_age_seconds)",
+          "legendFormat": "oldest pending step"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rpg_verify_consumer_lag{topic=\"steps\"})",
+          "legendFormat": "verify.steps lag (jobs)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*lag.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "Services: up, traffic, errors, latency",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 15
+      },
+      "panels": []
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Up",
+      "description": "1 when Prometheus can scrape the service. The Down alerts (RunsApiDown, VerifierDown, EconomyDown, InboxDown, ChallengesDown, KeycloakDown) fire on these.",
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=~\"rpg-.*|keycloak\"}",
+          "legendFormat": "{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "down",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "up",
+                  "color": "green"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Requests per second, by service",
+      "description": "Every HTTP request a service served, the health probes left out (the API's include the proxied economy, inbox and challenge paths, which the target service counts again).",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 20
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (job) (rate(http_server_request_duration_seconds_count{http_route!~\"/health.*\"}[1m]))",
+          "legendFormat": "{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        },
+        {
+          "title": "Economy",
+          "url": "/d/rpg-economy"
+        },
+        {
+          "title": "Inbox",
+          "url": "/d/rpg-inbox"
+        },
+        {
+          "title": "Challenges",
+          "url": "/d/rpg-challenges"
+        },
+        {
+          "title": "Analytics pipeline",
+          "url": "/d/rpg-analytics-pipeline"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "5xx share, by service",
+      "description": "Share of requests answered 5xx over 5 minutes. ApiErrorRate fires above 5% for 5 minutes (it counts the probes too).",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 20
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (job) (rate(http_server_request_duration_seconds_count{http_route!~\"/health.*\",http_response_status_code=~\"5..\"}[5m])) / sum by (job) (rate(http_server_request_duration_seconds_count{http_route!~\"/health.*\"}[5m]))",
+          "legendFormat": "{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        },
+        {
+          "title": "Economy",
+          "url": "/d/rpg-economy"
+        },
+        {
+          "title": "Inbox",
+          "url": "/d/rpg-inbox"
+        },
+        {
+          "title": "Challenges",
+          "url": "/d/rpg-challenges"
+        },
+        {
+          "title": "Analytics pipeline",
+          "url": "/d/rpg-analytics-pipeline"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "p95 latency, by service",
+      "description": "p95 request duration per service, probes left out. Exemplar dots open the trace behind the point.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 20
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, job) (rate(http_server_request_duration_seconds_bucket{http_route!~\"/health.*\"}[5m])))",
+          "legendFormat": "{{job}}",
+          "exemplar": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        },
+        {
+          "title": "Economy",
+          "url": "/d/rpg-economy"
+        },
+        {
+          "title": "Inbox",
+          "url": "/d/rpg-inbox"
+        },
+        {
+          "title": "Challenges",
+          "url": "/d/rpg-challenges"
+        },
+        {
+          "title": "Analytics pipeline",
+          "url": "/d/rpg-analytics-pipeline"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "Verification and the fact pipeline",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 28
+      },
+      "panels": []
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Verification end to end (p50 / p95)",
+      "description": "A step from its creation (the upload) to its verdict applied in Runs, every kind. Click an exemplar to open that step's trace: the queue wait, Godot (godot.replay) and the verdict apply are its spans.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 29
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_verify_end_to_end_seconds_bucket[5m])))",
+          "legendFormat": "p50",
+          "exemplar": true
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_verify_end_to_end_seconds_bucket[5m])))",
+          "legendFormat": "p95",
+          "exemplar": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Consumer lag, every group",
+      "description": "Messages each consumer group has not committed: the verifier (steps, retry) and Runs' verdicts, Economy's payouts, locks and grants, the Inbox's two groups, Challenges, Analytics per topic.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 29
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (topic) (rpg_verify_consumer_lag)",
+          "legendFormat": "runs: {{topic}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (group) (rpg_economy_consumer_lag)",
+          "legendFormat": "economy: {{group}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (group) (rpg_inbox_consumer_lag)",
+          "legendFormat": "inbox: {{group}}"
+        },
+        {
+          "refId": "D",
+          "expr": "sum by (group) (rpg_challenge_consumer_lag)",
+          "legendFormat": "challenges: {{group}}"
+        },
+        {
+          "refId": "E",
+          "expr": "sum by (topic) (rpg_analytics_consumer_lag)",
+          "legendFormat": "analytics: {{topic}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        },
+        {
+          "title": "Economy",
+          "url": "/d/rpg-economy"
+        },
+        {
+          "title": "Inbox",
+          "url": "/d/rpg-inbox"
+        },
+        {
+          "title": "Challenges",
+          "url": "/d/rpg-challenges"
+        },
+        {
+          "title": "Analytics pipeline",
+          "url": "/d/rpg-analytics-pipeline"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Outbox lag (Runs, Economy, Challenges)",
+      "description": "Age of each service's oldest unpublished outbox row (0 when none): how long a job or fact waits before Kafka has it. RunsOutboxLagging fires above 60 s for 5 minutes.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 29
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (job) (rpg_outbox_oldest_unpublished_age_seconds)",
+          "legendFormat": "{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        },
+        {
+          "title": "Economy",
+          "url": "/d/rpg-economy"
+        },
+        {
+          "title": "Challenges",
+          "url": "/d/rpg-challenges"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "2002 rejections per minute",
+      "description": "Every rejection is code 2002 (ReplayMismatch): a tampered or diverging log. The reasons are on Runs and verification.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 37
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(rpg_step_mismatches_total{error_code=\"2002\"}[5m])) * 60",
+          "legendFormat": "steps rejected (2002)"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(rpg_battle_rejections_total{error_code=\"2002\"}[5m])) * 60",
+          "legendFormat": "battles rejected (2002)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Players online, in battle, runs in progress",
+      "description": "Presence (seen in the last 5 minutes, a Battle heartbeat in the last 2) and the Active runs in Postgres.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 37
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(rpg_players_online)",
+          "legendFormat": "online"
+        },
+        {
+          "refId": "B",
+          "expr": "max(rpg_players_in_battle)",
+          "legendFormat": "in battle"
+        },
+        {
+          "refId": "C",
+          "expr": "max(rpg_runs_in_progress)",
+          "legendFormat": "runs in progress"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Run final delay (p50 / p95) and stairs blocked",
+      "description": "How long players wait at a run's end for its final fact (spec run-completion), and the stairs requests the verification gate held back (409 1107) per minute: the backpressure a player feels.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 37
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_run_final_delay_seconds_bucket[5m])))",
+          "legendFormat": "final delay p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_run_final_delay_seconds_bucket[5m])))",
+          "legendFormat": "final delay p95"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(rpg_stairs_gate_total{result=\"blocked\"}[1m])) * 60",
+          "legendFormat": "stairs blocked / min"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*blocked.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "row",
+      "title": "Stores and broker (spec observability O11)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 45
+      },
+      "panels": []
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Postgres (Runs): connections by state",
+      "description": "Connections to the Runs Postgres server by state (postgres-exporter). The pools' ceiling is what saturates first under load (the 4i baseline).",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 46
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (state) (pg_stat_activity_count{job=\"postgres\"})",
+          "legendFormat": "{{state}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Postgres (Runs): transactions per second and slowest transaction",
+      "description": "Commits and rollbacks per second on the Runs server, and the age of its longest open transaction (right axis).",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 46
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(pg_stat_database_xact_commit{job=\"postgres\"}[1m]))",
+          "legendFormat": "commits / s"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(pg_stat_database_xact_rollback{job=\"postgres\"}[1m]))",
+          "legendFormat": "rollbacks / s"
+        },
+        {
+          "refId": "C",
+          "expr": "max(pg_stat_activity_max_tx_duration{job=\"postgres\"})",
+          "legendFormat": "slowest open transaction (s)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*slowest.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Redis: hit ratio and memory",
+      "description": "Keyspace hits over hits and misses (the read models and caches), and memory used (right axis). Redis is never the source of correctness: a low ratio is a slower Postgres read, not an error.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 46
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(redis_keyspace_hits_total[5m])) / (sum(rate(redis_keyspace_hits_total[5m])) + sum(rate(redis_keyspace_misses_total[5m])))",
+          "legendFormat": "hit ratio"
+        },
+        {
+          "refId": "B",
+          "expr": "max(redis_memory_used_bytes)",
+          "legendFormat": "memory used"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*memory.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "bytes"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Redpanda: produce and fetch bytes per second",
+      "description": "Bytes produced to and fetched from the broker, every topic (Redpanda's /public_metrics).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 54
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (redpanda_request) (rate(redpanda_kafka_request_bytes_total[1m]))",
+          "legendFormat": "{{redpanda_request}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Redpanda: under-replicated partitions",
+      "description": "Always 0 on the one-broker dev stack; a production cluster of three shows a lost broker here.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 54
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(redpanda_kafka_under_replicated_replicas)",
+          "legendFormat": "under-replicated"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 24,
+      "type": "row",
+      "title": "Service graph, from the traces (spec observability O12)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 62
+      },
+      "panels": []
+    },
+    {
+      "id": 25,
+      "type": "nodeGraph",
+      "title": "Service graph",
+      "description": "Drawn by Tempo's metrics generator from real traces (traces_service_graph_*): who calls whom, edges with request and error rates, Kafka hops as producer to consumer edges, Postgres and Redis as client edges. Click an edge to search its spans in Tempo.",
+      "gridPos": {
+        "h": 14,
+        "w": 24,
+        "x": 0,
+        "y": 63
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "serviceMap"
+        }
+      ]
+    }
+  ]
+}

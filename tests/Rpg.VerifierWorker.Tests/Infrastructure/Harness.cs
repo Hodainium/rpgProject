@@ -665,7 +665,7 @@ public sealed class MetricsProbe : IDisposable
         }
     }
 
-    /// <summary>The sum of <paramref name="name"/> for the label set, e.g. <c>Count("rpg.verify_jobs", "result=verified")</c>.</summary>
+    /// <summary>The sum of <paramref name="name"/> for the label set, e.g. <c>Count("rpg.step_jobs", "result=verified")</c>.</summary>
     public long Count(string name, params string[] labels)
     {
         lock (_counts)

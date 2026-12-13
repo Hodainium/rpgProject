@@ -20,6 +20,17 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Spec observability 6.1 (DashboardTests): every service's metrics class, to list the instruments the dashboards and alerts
+         may read. Only their metrics classes are used here; nothing of the services runs. -->
+    <ProjectReference Include="..\..\src\Rpg.GameServerApi\Rpg.GameServerApi.csproj" />
+    <ProjectReference Include="..\..\src\Rpg.VerifierWorker\Rpg.VerifierWorker.csproj" />
+    <ProjectReference Include="..\..\src\Rpg.EconomyApi\Rpg.EconomyApi.csproj" />
+    <ProjectReference Include="..\..\src\Rpg.Inbox\Rpg.Inbox.csproj" />
+    <ProjectReference Include="..\..\src\Rpg.Challenges\Rpg.Challenges.csproj" />
+    <ProjectReference Include="..\..\src\Rpg.Analytics\Rpg.Analytics.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- The same containers as the API and analytics tests (one definition). -->
     <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\StackFixture.cs" Link="Infrastructure\StackFixture.cs" />
   </ItemGroup>

@@ -24,11 +24,13 @@ var app = builder.Build();
 app.Services.GetRequiredService<WorkerMetrics>();
 
 app.MapPrometheusScrapingEndpoint().DisableHttpMetrics();
-app.MapGet("/health/live", () => Results.Ok(new { status = "Healthy" }));
+// The probes stay out of the request metrics, as in every other service (spec observability: ApiErrorRate would read a worker that is
+// not ready yet, answering 503 to its probes, as a failing service).
+app.MapGet("/health/live", () => Results.Ok(new { status = "Healthy" })).DisableHttpMetrics();
 // Ready = the ruleset version is known and the consumers are attached (spec battle-verify 5). Runs being down does not make the
 // worker unready: its jobs wait on the retry tiers (spec economy-split F17).
 app.MapGet("/health/ready", (WorkerState state) => state.Ready
     ? Results.Ok(new { status = "Healthy", ruleset = state.RulesetVersion })
-    : Results.Json(new { status = "Unhealthy" }, statusCode: StatusCodes.Status503ServiceUnavailable));
+    : Results.Json(new { status = "Unhealthy" }, statusCode: StatusCodes.Status503ServiceUnavailable)).DisableHttpMetrics();
 
 app.Run();

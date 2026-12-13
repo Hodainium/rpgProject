@@ -54,6 +54,10 @@ set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 godot=${GODOT:-/h/Godot/Godot_v4.7.2-stable_mono_win64_console.exe}
 scenarios_dir="$root/client-godot/tests/e2e"
+# Spec observability: the Docker CLI (compose included) exports its own spans when OTEL_EXPORTER_OTLP_ENDPOINT is set, which
+# is exported here for our services; its span names carry container ids. An empty value turns it off, so Tempo holds only
+# the services' traces.
+docker() { OTEL_EXPORTER_OTLP_ENDPOINT= command docker "$@"; }
 compose=(docker compose -f "$root/infra/docker-compose.yml")
 seed_secret="e2e-floor-seed-secret-0123456789abcdef"
 authority="http://127.0.0.1:8080/realms/rpg-test"

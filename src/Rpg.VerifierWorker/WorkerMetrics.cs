@@ -5,16 +5,15 @@ namespace Rpg.VerifierWorker;
 
 /// <summary>
 /// The worker's instruments (spec battle-verify 5). Labels are small fixed sets: never battle, run, player, character or
-/// ability ids.
+/// ability ids. Spec observability O9, O10, O14: step jobs carry their kind, rejections the code 2002, and the battle-job
+/// instruments that nothing recorded since run-verify (<c>rpg.verify_jobs</c>, <c>rpg.verify_latency</c>,
+/// <c>rpg.verify_replay_duration</c>) are gone.
 /// </summary>
 public sealed class WorkerMetrics
 {
     public const string MeterName = "Rpg.VerifierWorker";
 
-    private readonly Counter<long> _jobs;
     private readonly Counter<long> _rejections;
-    private readonly Histogram<double> _replayDuration;
-    private readonly Histogram<double> _latency;
     private readonly Histogram<double> _godotCpu;
     private readonly Histogram<double> _godotMemory;
     // Spec run-verify 5.
@@ -40,8 +39,10 @@ public sealed class WorkerMetrics
     public WorkerMetrics(IMeterFactory meterFactory)
     {
         var meter = meterFactory.Create(MeterName);
-        _stepJobs = meter.CreateCounter<long>("rpg.step_jobs", description: "Step jobs handled, by result (spec run-verify 5).");
-        _stepMismatches = meter.CreateCounter<long>("rpg.step_mismatches", description: "Rejected steps by mismatch reason.");
+        _stepJobs = meter.CreateCounter<long>("rpg.step_jobs",
+            description: "Step jobs handled, by result (spec run-verify 5) and kind (genesis | segment | battle | end | unknown: decided before Runs served the input; spec observability O9).");
+        _stepMismatches = meter.CreateCounter<long>("rpg.step_mismatches",
+            description: "Rejected steps by mismatch reason, with error_code 2002 (spec observability O10).");
         _stepDuration = meter.CreateHistogram<double>("rpg.step_duration", unit: "s",
             description: "Time of the Godot process of one step, by kind.",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.5, 1, 1.5, 2, 2.25, 2.5, 2.75, 3, 3.5, 4, 5, 7.5, 10, 20, 40, 90] });
@@ -72,17 +73,8 @@ public sealed class WorkerMetrics
         _transactionTime = meter.CreateHistogram<double>("rpg.worker_transaction", unit: "s",
             description: "One worker transaction, begin to commit (or abort).",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 5, 15] });
-        _jobs = meter.CreateCounter<long>("rpg.verify_jobs", description: "Verify jobs handled, by result.");
-        _rejections = meter.CreateCounter<long>("rpg.battle_rejections", description: "Rejected battles by mismatch reason.");
-        _replayDuration = meter.CreateHistogram<double>("rpg.verify_replay_duration", unit: "s",
-            description: "Time of the Godot process, by result.",
-            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.5, 1, 2, 5, 10, 20, 40, 60] });
-        _latency = meter.CreateHistogram<double>("rpg.verify_latency", unit: "s",
-            description: "Submitted to verdict committed.",
-            advice: new InstrumentAdvice<double>
-            {
-                HistogramBucketBoundaries = [1, 2, 5, 10, 30, 60, 120, 300, 900],
-            });
+        _rejections = meter.CreateCounter<long>("rpg.battle_rejections",
+            description: "Rejected battles inside a step's verdict, by mismatch reason, with error_code 2002 (spec observability O10).");
         _godotCpu = meter.CreateHistogram<double>("rpg.verify_godot_cpu_time", unit: "s",
             description: "CPU time (user + system) of one Godot replay process.",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.5, 1, 2, 5, 10, 20, 40, 60] });
@@ -107,20 +99,20 @@ public sealed class WorkerMetrics
         _godotMemory.Record(usage.PeakMemoryBytes, tag);
     }
 
-    /// <summary>result: verified | rejected | duplicate | retry | dead_lettered | wrong_ruleset.</summary>
-    public void Job(string result) => _jobs.Add(1, new KeyValuePair<string, object?>("result", result));
+    /// <summary>Every rejection is 2002 (root CLAUDE.md, error contract): the label lets a later second code fit.</summary>
+    private static readonly KeyValuePair<string, object?> ErrorCode =
+        new("error_code", ReplayErrors.ReplayMismatchCode.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    /// <summary>A step job decided before Runs served its input has no kind yet.</summary>
+    public const string UnknownKind = "unknown";
 
     public void Rejection(MismatchReason reason) =>
-        _rejections.Add(1, new KeyValuePair<string, object?>("reason", reason.ToString()));
-
-    /// <summary>result: verified | rejected | error.</summary>
-    public void ReplayDuration(string result, TimeSpan duration) =>
-        _replayDuration.Record(duration.TotalSeconds, new KeyValuePair<string, object?>("result", result));
-
-    public void Latency(TimeSpan latency) => _latency.Record(Math.Max(0, latency.TotalSeconds));
+        _rejections.Add(1, new KeyValuePair<string, object?>("reason", reason.ToString()), ErrorCode);
 
     /// <summary>result: verified | rejected | malformed | duplicate | superseded | runner_error | retry | dead_letter | ruleset | postponed | run_gone.</summary>
-    public void StepJob(string result) => _stepJobs.Add(1, new KeyValuePair<string, object?>("result", result));
+    /// <param name="kind">genesis | segment | battle | end, or <see cref="UnknownKind"/>.</param>
+    public void StepJob(string result, string kind) => _stepJobs.Add(1, new KeyValuePair<string, object?>("result", result),
+        new KeyValuePair<string, object?>("kind", kind));
 
     public void StepDuration(string kind, TimeSpan duration) =>
         _stepDuration.Record(duration.TotalSeconds, new KeyValuePair<string, object?>("kind", kind));
@@ -153,7 +145,7 @@ public sealed class WorkerMetrics
         _retryHold.Record(Math.Max(0, held.TotalSeconds), new KeyValuePair<string, object?>("tier", tier));
 
     public void StepMismatch(Rpg.Contracts.Runs.StepMismatchReason reason) =>
-        _stepMismatches.Add(1, new KeyValuePair<string, object?>("reason", reason.ToString()));
+        _stepMismatches.Add(1, new KeyValuePair<string, object?>("reason", reason.ToString()), ErrorCode);
 
 
     /// <summary>outcome: ok | not_ready | gone | not_found | unreadable | unavailable.</summary>

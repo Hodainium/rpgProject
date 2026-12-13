@@ -163,6 +163,52 @@ groups:
         annotations:
           summary: "A verification job topic or a fact topic is missing"
           description: "A job topic that existed at startup is gone (deleted by hand). The API never recreates it (spec kafka-jobs F15): its jobs wait in the outbox and verification stops. Recreate it with the configured partitions and retention (rpk topic create, or restart the API, which creates missing topics at startup); the waiting jobs then go out, and the stale-step sweeper rewrites jobs that were in the deleted topic. A fact topic (run.actions, run.facts, run.verified; spec game-analytics F14): after 10 s missing its rows park in the outbox; recreate it with retention.ms=-1, then redrive the outbox (POST /api/v1/admin/outbox/redrive); the history it held is gone, so analytics rebuilds need the backfill (G12). analytics.dlq is only written by the Analytics service: recreate it (30 days retention) and that service parks again."
+      # Spec observability O13: the two services every battle passes through, and Runs' own outbox.
+      - alert: RunsApiDown
+        expr: up{job="rpg-game-server-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The Runs API is down"
+          description: "Prometheus cannot scrape Rpg.GameServerApi (:5000). Server-mode players cannot start runs, upload, reach the stairs or end a run; the proxied economy, inbox and challenge paths are down with it. Check the service, its Postgres and Redis."
+      # One rule name, two severities: critical while steps wait for a verdict (players are held at the stairs), a warning
+      # when nothing waits. "Down for 2 minutes" is in the expression (max_over_time), not in `for`, so when steps start
+      # waiting the warning hands over to critical at once: exactly one of the two fires, with no pending gap between them.
+      # present_over_time(... offset 2m): the target was scraped before the window, so a fresh Prometheus (or a worker started
+      # after it) does not fire on its first failed scrapes (review).
+      - alert: VerifierDown
+        expr: (max_over_time(up{job="rpg-verifier-worker"}[2m]) == 0 and on(job, instance) present_over_time(up{job="rpg-verifier-worker"}[2m] offset 2m)) and on() (max(rpg_steps_pending) > 0)
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The verifier is down and steps are waiting"
+          description: "Prometheus cannot scrape the verifier worker (:5100) while steps wait for a verdict: nothing is verified, players are held at the stairs within one floor of the last verified one. Jobs wait on verify.steps and are verified once a worker is back. Check the worker (its logs, Godot) and its token for Runs."
+      - alert: VerifierDown
+        expr: (max_over_time(up{job="rpg-verifier-worker"}[2m]) == 0 and on(job, instance) present_over_time(up{job="rpg-verifier-worker"}[2m] offset 2m)) unless on() (max(rpg_steps_pending) > 0)
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The verifier is down (no step waiting)"
+          description: "Prometheus cannot scrape the verifier worker (:5100). No step waits for a verdict yet; the next upload will. Check the worker (its logs, Godot) and its token for Runs."
+      - alert: RunsOutboxLagging
+        expr: rpg_outbox_oldest_unpublished_age_seconds{job="rpg-game-server-api"} > 60
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Runs' outbox is more than a minute behind"
+          description: "The oldest unpublished row of Runs' outbox is older than 60 s for 5 minutes: step jobs and run facts are not reaching Kafka (the broker is down or slow, or the relay is stuck). Uploads are still stored; verification, payouts, challenges, the inbox and analytics wait. Check Redpanda and the API's relay logs (outbox.publish spans)."
+      - alert: RunsOutboxDeadLettered
+        expr: rpg_outbox_dead_lettered{job="rpg-game-server-api"} > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Rows are dead-lettered in Runs' outbox"
+          description: "Runs' relay gave up on outbox rows (a missing topic, an unreadable row): their step jobs or run facts never went out. Fix the cause (recreate the topic, see VerifyTopicMissing), then POST /api/v1/admin/outbox/redrive."
 
       - alert: EconomyDown
         expr: up{job="rpg-economy"} == 0
@@ -296,3 +342,16 @@ groups:
         annotations:
           summary: "Failed sign-ins are ten times their usual rate"
           description: "A credential-stuffing signal. Keycloak's brute-force protection locks attacked accounts; look at the realm's login events."
+
+  # Spec observability O13: every service's 5xx share, from the ASP.NET Core request metric (one series set per scrape job).
+  - name: services
+    rules:
+      - alert: ApiErrorRate
+        # At least 5 server errors in the window too: a quiet service's share would otherwise swing on one or two (review).
+        expr: (sum by (job) (rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m])) / sum by (job) (rate(http_server_request_duration_seconds_count[5m])) > 0.05) and sum by (job) (increase(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m])) >= 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} answers more than 5% of its requests with a 5xx"
+          description: "Over 5% of {{ $labels.job }}'s requests failed with a server error for 5 minutes (503 is a service it needs being down: see the Down alerts). The Overview's 5xx tile shows the trend; its traces (Tempo, status error) show which call failed."
