@@ -1,0 +1,355 @@
+{
+  "uid": "rpg-challenges",
+  "title": "Challenges",
+  "description": "Spec observability O7: the Challenges team's page (the row owed by spec challenges 5).",
+  "tags": [
+    "rpg",
+    "challenges"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "graphTooltip": 1,
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "rpg"
+      ],
+      "asDropdown": true,
+      "title": "RPG dashboards",
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Challenges (spec challenges 5, owed)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Both lags: counting and paying",
+      "description": "Challenges' consumer on run.verified, and Economy's grant group on challenge.facts.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (group) (rpg_challenge_consumer_lag)",
+          "legendFormat": "counting: {{group}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rpg_economy_consumer_lag{group=\"rpg-economy-grants\"})",
+          "legendFormat": "paying: rpg-economy-grants"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Economy",
+          "url": "/d/rpg-economy"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Counted to paid delay (p95)",
+      "description": "A verified run fact to its counting committed in Challenges, and a ChallengeCompleted to its grant committed in Economy: together, a completion's way to the player's gems.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_challenge_fact_delay_seconds_bucket[5m])))",
+          "legendFormat": "verified fact to counted p95"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_economy_grant_delay_seconds_bucket[5m])))",
+          "legendFormat": "completion to grant paid p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Completions per tab (per hour, by cycle and paid)",
+      "description": "Tiers completed (a retired rule completes unpaid).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (tab, cycle, paid) (increase(rpg_challenge_completions_total[1h]))",
+          "legendFormat": "{{tab}} {{cycle}} paid={{paid}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Parked on both sides",
+      "description": "ChallengesParked and EconomyGrantsParked.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(rpg_challenge_parked)",
+          "legendFormat": "Challenges: parked run facts"
+        },
+        {
+          "refId": "B",
+          "expr": "max(rpg_economy_grants_parked)",
+          "legendFormat": "Economy: parked grants"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Facts read (per minute, by result) and counter changes (by criterion)",
+      "description": "Verified run facts by result (counted, duplicate, before_cutover, no_match, parked) and the counters they moved.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 17
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(rpg_challenge_facts_total[5m])) * 60",
+          "legendFormat": "fact {{result}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (criterion) (rate(rpg_challenge_increments_total[5m])) * 60",
+          "legendFormat": "increment {{criterion}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Consumer: batch (p95), batch size (p50), change to handling (p95)",
+      "description": "One handled batch, facts per batch, and a fact's change to its handling whatever it did.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 17
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, mode) (rate(rpg_challenge_consume_batch_seconds_bucket[5m])))",
+          "legendFormat": "batch p95 {{mode}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_challenge_consumer_batch_size_bucket[5m])))",
+          "legendFormat": "batch size p50"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_challenge_consumer_delay_seconds_bucket[5m])))",
+          "legendFormat": "change to handling p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*size.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Challenges' outbox: lag, pending, dead-lettered and publishes",
+      "description": "challenge_outbox (ChallengeCompleted on challenge.facts). ChallengesFactsDeadLettered reads the dead-lettered rows.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 25
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(rpg_outbox_oldest_unpublished_age_seconds{job=\"rpg-challenges\"})",
+          "legendFormat": "oldest unpublished (s)"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rpg_outbox_pending{job=\"rpg-challenges\"})",
+          "legendFormat": "pending rows"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rpg_outbox_dead_lettered{job=\"rpg-challenges\"})",
+          "legendFormat": "dead-lettered rows"
+        },
+        {
+          "refId": "D",
+          "expr": "sum by (result) (rate(rpg_outbox_published_total{job=\"rpg-challenges\"}[5m])) * 60",
+          "legendFormat": "published {{result}} / min"
+        },
+        {
+          "refId": "E",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_outbox_publish_duration_seconds_bucket{job=\"rpg-challenges\"}[5m])))",
+          "legendFormat": "publish p95 (s)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(rows|/ min).*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Reads, admin writes, failures and redrives",
+      "description": "GET /api/v1/challenges by result, operator writes (catalog, reward, week), and the consumer's failures.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 25
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(rpg_challenge_reads_total[5m])) * 60",
+          "legendFormat": "read {{result}} / min"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (kind, result) (increase(rpg_challenge_admin_total[1h]))",
+          "legendFormat": "admin {{kind}} {{result}} / h"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(increase(rpg_challenge_consumer_commit_failures_total[1h]))",
+          "legendFormat": "commit failures / h"
+        },
+        {
+          "refId": "D",
+          "expr": "sum(increase(rpg_challenge_consumer_dlq_failures_total[1h]))",
+          "legendFormat": "dead-letter copies not produced / h"
+        },
+        {
+          "refId": "E",
+          "expr": "sum(increase(rpg_redrives_total{job=\"rpg-challenges\"}[1h]))",
+          "legendFormat": "redriven rows / h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

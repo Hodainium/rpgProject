@@ -287,7 +287,7 @@ public sealed class StepConsumer(StepProcessor processor, IGodotProcess runner, 
             {
                 logger.LogWarning("Poison step message at {Partition}@{Offset} parked in the dead-letter topic", result.Partition.Value,
                     result.Offset.Value);
-                metrics.StepJob("dead_letter");
+                metrics.StepJob("dead_letter", WorkerMetrics.UnknownKind);
                 messages = [new OutgoingMessage(VerifyTopics.DeadLetter, WorkerKafka.Message(result.Message.Key ?? "",
                     result.Message.Value ?? [], VerifyKafka.With(headers, VerifyTopics.ReasonHeader, "poison: unreadable step job")))];
                 return;
@@ -307,7 +307,7 @@ public sealed class StepConsumer(StepProcessor processor, IGodotProcess runner, 
             {
                 // Unexpected: never loop on it. The job is parked and Runs told to mark the step.
                 logger.LogError(ex, "Step {Run}/{Step} failed unexpectedly", job.RunId, job.StepNo);
-                metrics.StepJob("dead_letter");
+                metrics.StepJob("dead_letter", WorkerMetrics.UnknownKind);
                 decision = processor.DeadLetter(job, "dead_letter", "error", attempt);
             }
 
@@ -431,7 +431,7 @@ public sealed class StepConsumer(StepProcessor processor, IGodotProcess runner, 
             {
                 logger.LogError("Kafka refused the verdict of {Partition}@{Offset} for good; the job is dead-lettered instead",
                     done.Partition.Partition.Value, done.Offset);
-                metrics.StepJob("dead_letter");
+                metrics.StepJob("dead_letter", WorkerMetrics.UnknownKind);
                 outcome = kafka.Commit(fallback, [next], consumer.ConsumerGroupMetadata);
             }
         }

@@ -7,7 +7,8 @@
 #   +  Rpg.Challenges on :5300 with its own Postgres (challenges-postgres on :5435; spec challenges: without it its paths answer 503)
 #
 #   tools/dev_stack.sh start [--no-worker] [--no-analytics] [--no-inbox] [--no-challenges] [--observability] [--no-build]
-#     --observability: also Prometheus, Grafana and Tempo, and every service sends its traces to Tempo (spec observability)
+#     --observability: also Prometheus, Grafana, Tempo and the store exporters, and every service sends its traces to Tempo
+#       (spec observability)
 #   tools/dev_stack.sh stop  [--keep-infra]
 #   tools/dev_stack.sh restart [same options as start]
 #   tools/dev_stack.sh status
@@ -30,6 +31,10 @@ set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 state="$root/build/dev-stack"
 godot=${GODOT:-/h/Godot/Godot_v4.7.2-stable_mono_win64_console.exe}
+# Spec observability: the Docker CLI (compose included) exports its own spans when OTEL_EXPORTER_OTLP_ENDPOINT is set, which
+# is exported here for our services; its span names carry container ids. An empty value turns it off, so Tempo holds only
+# the services' traces.
+docker() { OTEL_EXPORTER_OTLP_ENDPOINT= command docker "$@"; }
 compose=(docker compose -f "$root/infra/docker-compose.yml")
 api_url="http://localhost:5000"
 # A second worker for the load baseline's profile C2 (spec kafka-jobs 5.3): WORKER_NAME=worker2 WORKER_PORT=5101
@@ -178,7 +183,9 @@ infra_up() {
 		fi
 	fi
 	if (( observability )); then
-		"${compose[@]}" --profile observability up -d prometheus grafana tempo >> "$state/docker.log" 2>&1 || say "prometheus/grafana/tempo did not start, see $state/docker.log"
+		# Spec observability O11: the store exporters too (the Overview's "Stores and broker" row).
+		"${compose[@]}" --profile observability up -d prometheus grafana tempo postgres-exporter redis-exporter >> "$state/docker.log" 2>&1 \
+			|| say "prometheus/grafana/tempo/the exporters did not start, see $state/docker.log"
 		# Spec observability O2: every service started below exports its spans to Tempo (unset = no export).
 		export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317
 	fi

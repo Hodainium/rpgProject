@@ -49,13 +49,13 @@ public sealed class StepProcessor(IStepInputSource inputs, IStepRunner runner, W
 
         // The ruleset is checked once Runs says the step still needs a verdict: a late duplicate of a decided step is acked
         // above, not parked.
-        if (!state.Accepts(job.RulesetVersion))
-        {
-            return Decide(DeadLetter(job, "ruleset", "ruleset", attempt));
-        }
-
         var input = (StepInputAnswer.Ready)answer;
         var kind = input.Kind.ToString().ToLowerInvariant();
+        if (!state.Accepts(job.RulesetVersion))
+        {
+            return Decide(DeadLetter(job, "ruleset", "ruleset", attempt), kind);
+        }
+
         var started = Stopwatch.GetTimestamp();
         Activity.Current?.SetTag("rpg.step_kind", kind);
         StepRun run;
@@ -100,7 +100,7 @@ public sealed class StepProcessor(IStepInputSource inputs, IStepRunner runner, W
             // Spec kafka-jobs 5.1: the processor's time outside Godot (the input request before; the publish is the consumer's).
             metrics.StepOutsideGodot(Stopwatch.GetElapsedTime(jobStarted) - took);
             return Decide(new JobDecision(JobAction.Ack, result,
-                Publish: Result(job, StepResultKind.Verdict, attempt + 1, verdict, null)));
+                Publish: Result(job, StepResultKind.Verdict, attempt + 1, verdict, null)), kind);
         }
 
         metrics.GodotUsage("error", run.Usage);
@@ -108,10 +108,10 @@ public sealed class StepProcessor(IStepInputSource inputs, IStepRunner runner, W
         var attempts = attempt + 1;
         if (attempts >= options.Value.MaxAttempts)
         {
-            return Decide(DeadLetter(job, "dead_letter", "attempts", attempts));
+            return Decide(DeadLetter(job, "dead_letter", "attempts", attempts), kind);
         }
 
-        return Decide(new JobDecision(JobAction.Retry, "retry", VerifyKafka.TierForAttempt(attempts), Attempt: attempts));
+        return Decide(new JobDecision(JobAction.Retry, "retry", VerifyKafka.TierForAttempt(attempts), Attempt: attempts), kind);
     }
 
     /// <summary>
@@ -126,11 +126,12 @@ public sealed class StepProcessor(IStepInputSource inputs, IStepRunner runner, W
         new(job.RunId, job.Epoch, job.StepNo, Math.Max(1, attempt), kind, verdict, reason, state.WorkerId, clock.GetUtcNow(),
             job.RequeueGen);
 
-    private JobDecision Decide(JobDecision decision)
+    /// <param name="kind">The step's kind once Runs served its input (spec observability O9), else unknown.</param>
+    private JobDecision Decide(JobDecision decision, string kind = WorkerMetrics.UnknownKind)
     {
         // Spec observability 3: the decision on the verify.step span (a rejected step reads rpg.result=rejected).
         Activity.Current?.SetTag("rpg.result", decision.Result);
-        metrics.StepJob(decision.Result);
+        metrics.StepJob(decision.Result, kind);
         return decision;
     }
 }

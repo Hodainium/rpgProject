@@ -1,0 +1,262 @@
+{
+  "uid": "rpg-inbox",
+  "title": "Inbox",
+  "description": "Spec observability O7: the Inbox team's page. The claim is Economy's (its gift panels).",
+  "tags": [
+    "rpg",
+    "inbox"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "graphTooltip": 1,
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "rpg"
+      ],
+      "asDropdown": true,
+      "title": "RPG dashboards",
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Inbox (spec player-inbox 5)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Consumer lag (both groups) and parked facts",
+      "description": "rpg-inbox-economy (economy.facts) and rpg-inbox-challenges (challenge.facts); parked facts (InboxParked). The challenges group was not graphed before this slice.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (group) (rpg_inbox_consumer_lag)",
+          "legendFormat": "lag {{group}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max(rpg_inbox_parked)",
+          "legendFormat": "parked"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Fact to prompt or mail delay (p50 / p95)",
+      "description": "From a fact's change to its prompt or mail committed.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_inbox_fact_delay_seconds_bucket[5m])))",
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_inbox_fact_delay_seconds_bucket[5m])))",
+          "legendFormat": "p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Prompts and mail made, per minute (by result)",
+      "description": "What the consumer made, and what players did with it.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(rpg_inbox_facts_total{result=~\"prompt|added|mail|claimed\"}[5m])) * 60",
+          "legendFormat": "{{result}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(rpg_inbox_prompts_acked_total[5m])) * 60",
+          "legendFormat": "prompts acknowledged"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(rpg_inbox_mail_read_total[5m])) * 60",
+          "legendFormat": "mail read"
+        },
+        {
+          "refId": "D",
+          "expr": "sum(rate(rpg_inbox_mail_deleted_total[5m])) * 60",
+          "legendFormat": "mail deleted"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Facts consumed, by type and result (per minute)",
+      "description": "Every fact the Inbox read, duplicates, ignored and parked ones included.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (type, result) (rate(rpg_inbox_facts_total[5m])) * 60",
+          "legendFormat": "{{type}} {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Consumer: batch (p95) and batch size (p50)",
+      "description": "One handled batch of facts and facts per batch.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 17
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, mode) (rate(rpg_inbox_consumer_process_seconds_bucket[5m])))",
+          "legendFormat": "process p95 {{mode}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_inbox_consumer_batch_size_bucket[5m])))",
+          "legendFormat": "batch size p50"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*size.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Reads, operator mail, failures and redrives",
+      "description": "The player reads (summary, mail), text mail from the admin endpoint, and the consumer's failures.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 17
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (endpoint, result) (rate(rpg_inbox_reads_total[5m])) * 60",
+          "legendFormat": "read {{endpoint}} {{result}} / min"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (result) (increase(rpg_inbox_admin_sends_total[1h]))",
+          "legendFormat": "operator mail {{result}} / h"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(increase(rpg_inbox_consumer_commit_failures_total[1h]))",
+          "legendFormat": "commit failures / h"
+        },
+        {
+          "refId": "D",
+          "expr": "sum(increase(rpg_inbox_consumer_dlq_failures_total[1h]))",
+          "legendFormat": "dead-letter copies not produced / h"
+        },
+        {
+          "refId": "E",
+          "expr": "sum(increase(rpg_redrives_total{job=\"rpg-inbox\"}[1h]))",
+          "legendFormat": "redriven rows / h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

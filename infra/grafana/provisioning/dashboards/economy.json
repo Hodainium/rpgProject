@@ -1,0 +1,1059 @@
+{
+  "uid": "rpg-economy",
+  "title": "Economy",
+  "description": "Spec observability O7: the Economy team's page: payouts, grants, gifts, run start and locks, the card economy, its outbox.",
+  "tags": [
+    "rpg",
+    "economy"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "graphTooltip": 1,
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "rpg"
+      ],
+      "asDropdown": true,
+      "title": "RPG dashboards",
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Payouts from run.verified",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Payouts (per second, by result) and gems paid",
+      "description": "Verified battles the payout consumer looked at (granted, already_marked, no_rule, retired, expired, bad_id, no_facts, no_reward) and the gems paid (battles, claimed gifts and challenge grants).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(rpg_economy_payouts_total[1m]))",
+          "legendFormat": "{{result}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(rpg_economy_gems_paid_total[1m]))",
+          "legendFormat": "gems / s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Payout delay (p50 / p99), consumer lag and parked",
+      "description": "ActionVerified to payout committed; the lag of Economy's three groups (rpg-economy-runs, rpg-economy-locks, rpg-economy-grants); parked run facts (EconomyPayoutsParked); 1 while settlement pauses the payouts (the lag grows by design then).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_economy_payout_delay_seconds_bucket[5m])))",
+          "legendFormat": "delay p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(rpg_economy_payout_delay_seconds_bucket[5m])))",
+          "legendFormat": "delay p99"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (group) (rpg_economy_consumer_lag)",
+          "legendFormat": "lag {{group}}"
+        },
+        {
+          "refId": "D",
+          "expr": "max(rpg_economy_runs_parked)",
+          "legendFormat": "parked run facts"
+        },
+        {
+          "refId": "E",
+          "expr": "max(rpg_economy_payouts_paused)",
+          "legendFormat": "payouts paused"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(lag|parked|paused).*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Reward-rule lookups and completion marks (per second, by result)",
+      "description": "A rising missing means a boss has no rule (BossWithoutRewardRule).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(rpg_reward_rule_lookups_total[5m]))",
+          "legendFormat": "lookup {{result}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (result) (rate(rpg_completion_marks_total[5m]))",
+          "legendFormat": "mark {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Run-fact consumer: facts (by topic and result) and delay (p95)",
+      "description": "Facts the shared consumer handled for the payouts, the run locks and the grants.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (topic, result) (rate(rpg_economy_consumer_events_total[1m]))",
+          "legendFormat": "{{topic}} {{result}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_economy_consumer_delay_seconds_bucket[5m])))",
+          "legendFormat": "change to handling p95 (s)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*p95.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Run-fact consumer: batch (p95) and batch size (p50)",
+      "description": "One handled batch of facts and facts per batch.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 17
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, mode) (rate(rpg_economy_consumer_process_seconds_bucket[5m])))",
+          "legendFormat": "process p95 {{mode}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_economy_consumer_batch_size_bucket[5m])))",
+          "legendFormat": "batch size p50"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*size.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Run-fact consumer failures (per 5 minutes)",
+      "description": "Offset commits that failed, and parked facts whose copy on the dead-letter topic was lost (the parked table has them).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 17
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(rpg_economy_consumer_commit_failures_total[5m]))",
+          "legendFormat": "commit failures"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(increase(rpg_economy_consumer_dlq_failures_total[5m]))",
+          "legendFormat": "dead-letter copies not produced"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "Challenge grants",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 25
+      },
+      "panels": []
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Grants (per minute, by result), parked and paused",
+      "description": "ChallengeCompleted grants (paid, duplicate, parked).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 26
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(rpg_economy_grants_total[5m])) * 60",
+          "legendFormat": "{{result}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max(rpg_economy_grants_parked)",
+          "legendFormat": "parked (money waiting for an operator)"
+        },
+        {
+          "refId": "C",
+          "expr": "max(rpg_economy_grants_paused)",
+          "legendFormat": "grants paused"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Grant delay (p50 / p95)",
+      "description": "From a ChallengeCompleted's change to its grant committed.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 26
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_economy_grant_delay_seconds_bucket[5m])))",
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_economy_grant_delay_seconds_bucket[5m])))",
+          "legendFormat": "p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Challenges",
+          "url": "/d/rpg-challenges"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "Gifts (spec player-inbox 5)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 34
+      },
+      "panels": []
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Gifts: held gems, sent and claimed per minute",
+      "description": "Gems held in unclaimed gifts; operator sends and player claims by result (moved from Verification workers and settlement).",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 35
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(rpg_economy_gifts_held_gems)",
+          "legendFormat": "held gems"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (result) (rate(rpg_economy_gifts_sent_total[5m])) * 60",
+          "legendFormat": "sent: {{result}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (result) (rate(rpg_economy_gift_claims_total[5m])) * 60",
+          "legendFormat": "claims: {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 13,
+      "type": "row",
+      "title": "Run start, fences and run locks",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 43
+      },
+      "panels": []
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Runs' calls to Economy (per minute, by call and outcome) and the breaker",
+      "description": "Measured by Runs: the run-start and fence calls (ok, refused, unavailable, breaker_open), and 1 while the breaker in front of Economy is open (server run starts refused, EconomyUnreachable).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 44
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (call, outcome) (rate(rpg_economy_call_seconds_count[5m])) * 60",
+          "legendFormat": "{{call}} {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max(rpg_economy_breaker_open)",
+          "legendFormat": "breaker open"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Run-start call time: seen by Runs (p95) and Economy's transaction (p95)",
+      "description": "The synchronous hop a run start waits on.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 44
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, call) (rate(rpg_economy_call_seconds_bucket[5m])))",
+          "legendFormat": "Runs' call p95 {{call}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_economy_run_start_duration_seconds_bucket[5m])))",
+          "legendFormat": "Economy's run-start transaction p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Run starts, fences and orphan checks in Economy (per minute)",
+      "description": "Run-start calls (locked, replayed, session_replaced, character_locked), session fences, and run locks checked with Runs before a dust they would refuse.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 52
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(rpg_economy_run_starts_total[5m])) * 60",
+          "legendFormat": "run start {{result}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (result) (rate(rpg_economy_fences_total[5m])) * 60",
+          "legendFormat": "fence {{result}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (outcome) (rate(rpg_economy_orphan_checks_total[5m])) * 60",
+          "legendFormat": "orphan check {{outcome}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Open run locks and the run facts applied to them",
+      "description": "Runs holding their player's cards, and RunStarted / RunEnded facts applied to the locks (seen, released, no_lock).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 52
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(rpg_economy_run_locks)",
+          "legendFormat": "open run locks"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (type, result) (rate(rpg_economy_run_lock_facts_total[5m])) * 60",
+          "legendFormat": "{{type}} {{result}} / min"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 18,
+      "type": "row",
+      "title": "Card economy (spec card-collection 5, owed)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 60
+      },
+      "panels": []
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Packs bought and opened (per minute, by pack type)",
+      "description": "Pack purchases and openings; the unopened packs across all players on the right.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 61
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (pack) (rate(rpg_packs_bought_total[5m])) * 60",
+          "legendFormat": "bought {{pack}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (pack) (rate(rpg_packs_opened_total[5m])) * 60",
+          "legendFormat": "opened {{pack}}"
+        },
+        {
+          "refId": "C",
+          "expr": "max(rpg_packs_owned)",
+          "legendFormat": "unopened packs (all players)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*unopened.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Cards drawn (per minute, by rarity) and pity triggers",
+      "description": "Cards drawn from packs and the ones a pity timer forced.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 61
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (rarity, duplicate) (rate(rpg_pack_cards_total[5m])) * 60",
+          "legendFormat": "{{rarity}} duplicate={{duplicate}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (rarity) (rate(rpg_pack_pity_triggers_total[5m])) * 60",
+          "legendFormat": "pity {{rarity}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Dust in / out ratio, dust flows, crafts and dusts",
+      "description": "The faucet (duplicates, dusting) against the sink (crafting): above 1 dust accumulates. Right axis: the flows.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 69
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(rpg_dust_total{direction=\"in\"}[15m])) / sum(rate(rpg_dust_total{direction=\"out\"}[15m]))",
+          "legendFormat": "in / out ratio"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (direction, reason) (rate(rpg_dust_total[5m])) * 60",
+          "legendFormat": "dust {{direction}} {{reason}} / min"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(rpg_cards_crafted_total[5m])) * 60",
+          "legendFormat": "crafted / min"
+        },
+        {
+          "refId": "D",
+          "expr": "sum(rate(rpg_cards_dusted_total[5m])) * 60",
+          "legendFormat": "dusted / min"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*/ min.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Gems spent and refunds",
+      "description": "Gems spent (packs) and the refunds of retired pack types: paid, and held or failed.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 69
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (reason) (rate(rpg_gems_spent_total[5m])) * 60",
+          "legendFormat": "spent {{reason}} / min"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (pack) (increase(rpg_packs_refunded_total[1h]))",
+          "legendFormat": "packs refunded {{pack}} / h"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(increase(rpg_pack_refund_gems_total[1h]))",
+          "legendFormat": "refund gems / h"
+        },
+        {
+          "refId": "D",
+          "expr": "sum by (pack, reason) (increase(rpg_pack_refund_failures_total[1h]))",
+          "legendFormat": "refund not paid {{pack}} {{reason}} / h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Account actions refused (per minute, by action and reason)",
+      "description": "Refusals of Economy's account actions and of Runs' run start or abandon (spec account-session).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 77
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (job, action, reason) (rate(rpg_card_actions_refused_total[5m])) * 60",
+          "legendFormat": "{{job}} {{action}} {{reason}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Account actions: time (p95), replays and sessions",
+      "description": "One account action's transaction, requests answered from the request log, and logins (each fences the older sessions).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 77
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, action) (rate(rpg_account_action_duration_seconds_bucket[5m])))",
+          "legendFormat": "{{action}} p95 (s)"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (action) (rate(rpg_account_request_replays_total[5m])) * 60",
+          "legendFormat": "replayed {{action}} / min"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(rpg_account_sessions_started_total[5m])) * 60",
+          "legendFormat": "sessions started / min"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*/ min.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 25,
+      "type": "timeseries",
+      "title": "Reads by source: wallets and the card catalog (per second)",
+      "description": "Where the wallet and catalog answers came from (Redis or Postgres), and the card holdings across all players.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 85
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (source) (rate(rpg_wallet_reads_total[1m]))",
+          "legendFormat": "wallet from {{source}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (source) (rate(rpg_card_catalog_reads_total[1m]))",
+          "legendFormat": "catalog from {{source}}"
+        },
+        {
+          "refId": "C",
+          "expr": "max(rpg_cards_owned)",
+          "legendFormat": "card holdings (all players)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*holdings.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "Admin writes: reward rules, cycle resets, pack and card rules (per hour)",
+      "description": "Operator changes to the economy's rules.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 85
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (increase(rpg_reward_rule_changes_total[1h]))",
+          "legendFormat": "reward rule {{result}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (result) (increase(rpg_reward_cycle_resets_total[1h]))",
+          "legendFormat": "cycle reset {{result}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (kind) (increase(rpg_card_rule_changes_total[1h]))",
+          "legendFormat": "card rule {{kind}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 27,
+      "type": "row",
+      "title": "Economy's outbox and health",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 93
+      },
+      "panels": []
+    },
+    {
+      "id": 28,
+      "type": "timeseries",
+      "title": "Economy's outbox: lag, pending and dead-lettered",
+      "description": "economy_outbox (the economy facts on economy.facts). EconomyFactsDeadLettered reads the dead-lettered rows.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 94
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(rpg_outbox_oldest_unpublished_age_seconds{job=\"rpg-economy\"})",
+          "legendFormat": "oldest unpublished (s)"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rpg_outbox_pending{job=\"rpg-economy\"})",
+          "legendFormat": "pending rows"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rpg_outbox_dead_lettered{job=\"rpg-economy\"})",
+          "legendFormat": "dead-lettered rows"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*rows.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 29,
+      "type": "timeseries",
+      "title": "Economy's outbox: publishes (per second) and publish time (p95)",
+      "description": "Economy facts the relay published.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 94
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (type, result) (rate(rpg_outbox_published_total{job=\"rpg-economy\"}[1m]))",
+          "legendFormat": "{{type}} {{result}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_outbox_publish_duration_seconds_bucket{job=\"rpg-economy\"}[5m])))",
+          "legendFormat": "publish p95 (s)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*p95.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 30,
+      "type": "timeseries",
+      "title": "Health and Redis errors",
+      "description": "Economy's health checks (1 healthy, 0.5 degraded, 0 unhealthy) and its Redis operations treated as a miss.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 102
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rpg_dependency_health{job=\"rpg-economy\"}",
+          "legendFormat": "health: {{dependency}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (operation) (rate(rpg_cache_errors_total{job=\"rpg-economy\"}[5m])) * 60",
+          "legendFormat": "Redis error {{operation}} / min"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

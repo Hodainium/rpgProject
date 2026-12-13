@@ -1,0 +1,1320 @@
+{
+  "uid": "rpg-run-verification",
+  "title": "Runs and verification",
+  "description": "Spec observability O7: the Runs team's page. Runs, the verification steps, the verdicts and the verifier workers.",
+  "tags": [
+    "rpg",
+    "verification",
+    "runs"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "graphTooltip": 1,
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "rpg"
+      ],
+      "asDropdown": true,
+      "title": "RPG dashboards",
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Step jobs by result and kind (per second)",
+      "description": "Worker, one series per result: verified / rejected / malformed / retry / dead_letter / ruleset / postponed, and the jobs Runs answered without a run: duplicate / superseded / run_gone / requeued / not_found. A verdict Kafka refuses (too large) counts under its verdict and again as dead_letter (its dead letter is what the worker commits), so never add these series into one total. Spec observability O9 (D10): each series also carries the step kind (genesis / segment / battle / end); unknown is a job decided before Runs served its input, so a rising unknown shows next to the result that caused it (postponed, not_found, duplicate, ...).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "expr": "sum by (result, kind) (rate(rpg_step_jobs_total[1m]))",
+          "legendFormat": "{{result}} {{kind}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Step queue wait: created to verdict (p50 / p95)",
+      "description": "How far behind verification is. The stairs gate waits for this.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_step_queue_wait_seconds_bucket[2m])))",
+          "legendFormat": "p50"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_step_queue_wait_seconds_bucket[2m])))",
+          "legendFormat": "p95"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Step duration by kind (p95, Godot wall time incl. startup)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(rpg_step_duration_seconds_bucket[2m])))",
+          "legendFormat": "{{kind}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Undecided steps and the oldest one's age",
+      "description": "Not dead-lettered. A rising age with a flat job rate means the worker pool is down or stuck.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "targets": [
+        {
+          "expr": "rpg_steps_pending",
+          "legendFormat": "pending steps"
+        },
+        {
+          "expr": "rpg_step_oldest_pending_age_seconds",
+          "legendFormat": "oldest age (s)"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Step jobs: consumer lag",
+      "description": "Spec kafka-jobs 5.1: end offset minus the group's committed offset, summed over partitions. steps = verify.steps (rpg-verifier), retry = the three tiers (rpg-verifier-retry).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "targets": [
+        {
+          "expr": "rpg_verify_consumer_lag",
+          "legendFormat": "{{topic}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Dead-lettered steps waiting for a redrive",
+      "description": "rpg_verify_dlq_messages: undecided steps with run_steps.dead_lettered_at set (Postgres; since the economy-split review, user 2026-12-06), whoever dead-lettered them (a worker, or Runs: input_error, genesis_missing). POST /api/v1/admin/steps/redrive sends them back. verify.steps.dlq keeps the messages for inspection only.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 16
+      },
+      "targets": [
+        {
+          "expr": "rpg_verify_dlq_messages"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Steps created (per second, by kind)",
+      "description": "API: one per snapshot-bearing upload, plus the genesis step at run start.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 16
+      },
+      "targets": [
+        {
+          "expr": "sum by (kind) (rate(rpg_steps_created_total[1m]))",
+          "legendFormat": "{{kind}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Rejected steps by mismatch reason (per 5 minutes)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "targets": [
+        {
+          "expr": "sum by (reason) (increase(rpg_step_mismatches_total[5m]))",
+          "legendFormat": "{{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Rollbacks (per 5 minutes, by reason and terminal)",
+      "description": "terminal=true: the run was ended Rejected (past MaxRollbacks, or a forged start).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "targets": [
+        {
+          "expr": "sum by (reason, terminal) (increase(rpg_run_rollbacks_total[5m]))",
+          "legendFormat": "{{reason}} terminal={{terminal}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Fan-in aggregator results (per second)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "targets": [
+        {
+          "expr": "sum by (result) (rate(rpg_fanin_total[1m]))",
+          "legendFormat": "{{result}}"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Floors verified (per minute) and run verdicts (per 5 minutes)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(rpg_floor_verified_total[5m])) * 60",
+          "legendFormat": "floors verified / min"
+        },
+        {
+          "expr": "sum by (result) (increase(rpg_run_verdicts_total[5m]))",
+          "legendFormat": "runs {{result}} / 5 min"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Stairs gate (per second): open vs blocked (409 1107)",
+      "description": "Blocked means a player reached the stairs before the floor they just played was verified.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "targets": [
+        {
+          "expr": "sum by (result) (rate(rpg_stairs_gate_total[1m]))",
+          "legendFormat": "{{result}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Genesis claims (per 5 minutes): the client's seq 1 against the server's anchor",
+      "description": "mismatch = a forged starting state; claim_first / anchor_first show which side arrived first.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "targets": [
+        {
+          "expr": "sum by (result) (increase(rpg_genesis_claims_total[5m]))",
+          "legendFormat": "{{result}}"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Gems paid from verified battles (per 5 minutes) and final facts",
+      "description": "Spec economy-split E3, E19: nothing is pending any more; a battle is paid when its ActionVerified is consumed. Every ended run gets one final fact (verified or rejected).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 48
+      },
+      "targets": [
+        {
+          "expr": "sum(increase(rpg_economy_gems_paid_total[5m]))",
+          "legendFormat": "gems paid / 5 min"
+        },
+        {
+          "expr": "sum by (fact, reason) (increase(rpg_final_facts_total[5m]))",
+          "legendFormat": "final {{fact}} {{reason}} / 5 min"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Anti-cheat alerts (per 5 minutes, by kind)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 48
+      },
+      "targets": [
+        {
+          "expr": "sum by (kind) (increase(rpg_anticheat_events_total[5m]))",
+          "legendFormat": "{{kind}}"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Upload size by encoding (bytes per second; compression ratio on the right)",
+      "description": "Spec upload-compression 5: request bodies on the wire vs what the endpoints read after decompression, by route and encoding; the ratio is body / wire per route for Brotli bodies.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 56
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "^ratio .*"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "expr": "sum by (route, encoding) (rate(rpg_upload_wire_bytes_sum[5m]))",
+          "legendFormat": "wire {{route}} {{encoding}}"
+        },
+        {
+          "expr": "sum by (route, encoding) (rate(rpg_upload_body_bytes_sum[5m]))",
+          "legendFormat": "body {{route}} {{encoding}}"
+        },
+        {
+          "expr": "sum by (route) (rate(rpg_upload_body_bytes_sum{encoding=\"br\"}[5m])) / sum by (route) (rate(rpg_upload_wire_bytes_sum{encoding=\"br\"}[5m]))",
+          "legendFormat": "ratio {{route}} (br)"
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "type": "timeseries",
+      "title": "Kafka: rebalances (per 5 minutes) and paused partitions",
+      "description": "Spec kafka-jobs 5.1: partition assignment changes by event, and partitions paused right now (a running job each, or every slot busy).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 64
+      },
+      "targets": [
+        {
+          "expr": "sum by (event) (increase(rpg_kafka_rebalances_total[5m]))",
+          "legendFormat": "{{event}}"
+        },
+        {
+          "expr": "sum(rpg_kafka_paused_partitions)",
+          "legendFormat": "paused"
+        }
+      ]
+    },
+    {
+      "id": 41,
+      "type": "timeseries",
+      "title": "Step pickup delay (p50 / p95 / p99)",
+      "description": "Spec kafka-jobs 5.1: a step's creation to a slot starting its job (outbox, broker, backlog), without Godot time. The transport baseline's headline number.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 64
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_step_pickup_delay_seconds_bucket{attempt=\"first\"}[5m])))",
+          "legendFormat": "p50"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_step_pickup_delay_seconds_bucket{attempt=\"first\"}[5m])))",
+          "legendFormat": "p95"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(rpg_step_pickup_delay_seconds_bucket{attempt=\"first\"}[5m])))",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 42,
+      "type": "timeseries",
+      "title": "Verification end to end (p50 / p95) and verdict apply (p95)",
+      "description": "Spec economy-split 5: a step's creation to its verdict applied by Runs (outbox, broker, input call, Godot, verify.verdicts, apply), by step kind; and Runs' apply transaction alone by result.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 72
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.5, sum by (le, kind) (rate(rpg_verify_end_to_end_seconds_bucket[5m])))",
+          "legendFormat": "end to end p50 {{kind}}"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(rpg_verify_end_to_end_seconds_bucket[5m])))",
+          "legendFormat": "end to end p95 {{kind}}"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, result) (rate(rpg_verdict_apply_seconds_bucket[5m])))",
+          "legendFormat": "apply p95 {{result}}"
+        }
+      ]
+    },
+    {
+      "id": 43,
+      "type": "timeseries",
+      "title": "Worker transactions, step inputs and duplicate verdicts (per minute)",
+      "description": "Spec economy-split E4-E6: the workers' Kafka transactions by outcome (aborted or fenced: the job is read again), Runs' answers to the input call, and verdicts the step guard dropped (near 0 with transactions; a batch retried message by message after a failure also counts what it had applied).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 72
+      },
+      "targets": [
+        {
+          "expr": "sum by (outcome) (increase(rpg_worker_transactions_total[1m]))",
+          "legendFormat": "tx {{outcome}}"
+        },
+        {
+          "expr": "sum by (outcome) (increase(rpg_step_input_requests_total[1m]))",
+          "legendFormat": "input {{outcome}}"
+        },
+        {
+          "expr": "sum(increase(rpg_verdict_duplicates_total[1m]))",
+          "legendFormat": "duplicates"
+        }
+      ]
+    },
+    {
+      "id": 50,
+      "type": "row",
+      "title": "Runs: starts, uploads and the read model",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 80
+      },
+      "panels": []
+    },
+    {
+      "id": 51,
+      "type": "timeseries",
+      "title": "Run starts, floor seeds and run ends (per minute, by result)",
+      "description": "Run starts (created, abandoned_previous, rejected), floor seeds at the stairs (issued, repeated, not_reachable, upload_incomplete) and run ends (won, lost).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 81
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(rpg_run_starts_total[5m])) * 60",
+          "legendFormat": "start {{result}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (result) (rate(rpg_floor_seeds_total[5m])) * 60",
+          "legendFormat": "floor seed {{result}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (status) (rate(rpg_run_ends_total[5m])) * 60",
+          "legendFormat": "end {{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 52,
+      "type": "timeseries",
+      "title": "Uploaded actions (per second, by result) and battles stored",
+      "description": "Actions in uploads by result (accepted, duplicate, gap, conflict, inactive) and the battle sessions stored with them.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 81
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(rpg_run_actions_total[1m]))",
+          "legendFormat": "{{result}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(rpg_battles_submitted_total[1m]))",
+          "legendFormat": "battle sessions stored"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 53,
+      "type": "timeseries",
+      "title": "Uploads: actions per request (p50), store time (p95), offline lag (p95)",
+      "description": "Upload size, the time to store one upload, and how long players played offline before it synced (received minus played).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 89
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_run_action_batch_size_bucket[5m])))",
+          "legendFormat": "actions per upload p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_run_action_duration_seconds_bucket[5m])))",
+          "legendFormat": "store time p95 (s)"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_run_action_upload_lag_seconds_bucket[5m])))",
+          "legendFormat": "offline lag p95 (s)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*per upload.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 54,
+      "type": "timeseries",
+      "title": "Refused requests: rate limited (429) and bodies refused",
+      "description": "Per minute: requests refused 429 by bucket (actions, runs, floors), and request bodies refused before the endpoint (unsupported_encoding, bad_body, too_large).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 89
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (bucket) (rate(rpg_rate_limited_total[5m])) * 60",
+          "legendFormat": "429 {{bucket}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (reason) (rate(rpg_upload_refused_total[5m])) * 60",
+          "legendFormat": "body refused: {{reason}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 55,
+      "type": "timeseries",
+      "title": "Read model: reads by source and Redis errors (per second)",
+      "description": "Run and battle reads answered from Redis, from Postgres (a miss) or missing; Redis operations of the API that failed and fell back (acceptance scenario 4: a flush shows as postgres reads, never as errors to players).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 97
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (entity, source) (rate(rpg_cache_reads_total[1m]))",
+          "legendFormat": "{{entity}} from {{source}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (operation) (rate(rpg_cache_errors_total{job=\"rpg-game-server-api\"}[1m]))",
+          "legendFormat": "Redis error: {{operation}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 56,
+      "type": "timeseries",
+      "title": "Dependency health and proxied requests",
+      "description": "The API's health checks (1 healthy, 0.5 degraded, 0 unhealthy) and the requests it forwarded to Economy, the Inbox and Challenges per minute by status class.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 97
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rpg_dependency_health{job=\"rpg-game-server-api\"}",
+          "legendFormat": "health: {{dependency}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (route, status_class) (rate(rpg_proxy_requests_total[5m])) * 60",
+          "legendFormat": "proxy {{route}} {{status_class}} / min"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 57,
+      "type": "row",
+      "title": "Battles, final facts and the verdict consumer",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 105
+      },
+      "panels": []
+    },
+    {
+      "id": 58,
+      "type": "timeseries",
+      "title": "Run final delay (p50 / p95) beside the stairs gate, and runs awaiting their final fact",
+      "description": "Spec run-completion 5 (owed): from a run's end to its final fact, once per run, by final (verified, rejected). Beside it the stairs held back and the ended runs only the operator reject closes (RunsAwaitingFinalFact).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 106
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le, final) (rate(rpg_run_final_delay_seconds_bucket[5m])))",
+          "legendFormat": "final delay p50 {{final}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, final) (rate(rpg_run_final_delay_seconds_bucket[5m])))",
+          "legendFormat": "final delay p95 {{final}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(rpg_stairs_gate_total{result=\"blocked\"}[1m])) * 60",
+          "legendFormat": "stairs blocked / min"
+        },
+        {
+          "refId": "D",
+          "expr": "max(rpg_runs_awaiting_final_fact)",
+          "legendFormat": "runs awaiting the operator reject"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(blocked|awaiting).*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 59,
+      "type": "timeseries",
+      "title": "Oldest unverified battle session (queue age)",
+      "description": "Battle sessions still Submitted (stored at upload; decided by their step's verdict since run-verify).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 106
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(rpg_battle_oldest_unverified_age_seconds)",
+          "legendFormat": "oldest"
+        },
+        {
+          "refId": "B",
+          "expr": "max(rpg_battles_unverified)",
+          "legendFormat": "unverified count"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*count.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 60,
+      "type": "timeseries",
+      "title": "Rejected battles by mismatch reason (per 5 minutes, code 2002)",
+      "description": "Battles rejected inside a step's verdict (moved from Verification workers and settlement). Every one is 2002.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 114
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (reason) (increase(rpg_battle_rejections_total{error_code=\"2002\"}[5m]))",
+          "legendFormat": "{{reason}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 61,
+      "type": "timeseries",
+      "title": "Verdict consumer: results by kind and result, and parked",
+      "description": "Worker results Runs consumed from verify.verdicts, and the ones it parked (parked_verdicts).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 114
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (kind, result) (rate(rpg_verdict_consumer_events_total[1m]))",
+          "legendFormat": "{{kind}} {{result}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max(rpg_verdicts_parked)",
+          "legendFormat": "parked (VerdictsParked)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 62,
+      "type": "timeseries",
+      "title": "Verdict consumer: batch (p95), batch size (p50), publish to apply delay (p95)",
+      "description": "One handled batch of results, results per batch, and a result's publication to its application.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 122
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, mode) (rate(rpg_verdict_consumer_process_seconds_bucket[5m])))",
+          "legendFormat": "process p95 {{mode}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(rpg_verdict_consumer_batch_size_bucket[5m])))",
+          "legendFormat": "batch size p50"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_verdict_consumer_delay_seconds_bucket[5m])))",
+          "legendFormat": "delay p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*size.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 63,
+      "type": "timeseries",
+      "title": "Consumer and commit failures (per 5 minutes)",
+      "description": "Offset commits that failed (the next owner handles those messages again, idempotently) and parked results whose copy on verify.verdicts.dlq was lost (parked_verdicts still has them).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 122
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(rpg_verdict_consumer_commit_failures_total[5m]))",
+          "legendFormat": "verdict consumer commit failures"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(increase(rpg_verdict_consumer_dlq_failures_total[5m]))",
+          "legendFormat": "verdict dead-letter copies not produced"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(increase(rpg_kafka_commit_failures_total{job=\"rpg-verifier-worker\"}[5m]))",
+          "legendFormat": "worker offset commit failures"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 64,
+      "type": "row",
+      "title": "Verifier workers (moved from Verification workers and settlement)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 130
+      },
+      "panels": []
+    },
+    {
+      "id": 65,
+      "type": "timeseries",
+      "title": "Worker process CPU (cores, per worker)",
+      "description": "The worker's own .NET process; Godot's CPU is the next panels.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 131
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (instance) (rate(dotnet_process_cpu_time_seconds_total{job=\"rpg-verifier-worker\"}[1m]))",
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 66,
+      "type": "timeseries",
+      "title": "Worker process memory (working set, per worker)",
+      "description": "The worker's own .NET process.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 131
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "dotnet_process_memory_working_set_bytes{job=\"rpg-verifier-worker\"}",
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 67,
+      "type": "timeseries",
+      "title": "Godot replay CPU time (p95, by result)",
+      "description": "CPU time (user + system) of one Godot step process.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 139
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, result) (rate(rpg_verify_godot_cpu_time_seconds_bucket[5m])))",
+          "legendFormat": "{{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 68,
+      "type": "timeseries",
+      "title": "Godot replay peak memory (p95, by result)",
+      "description": "Peak working set of one Godot step process.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 139
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, result) (rate(rpg_verify_godot_peak_memory_bytes_bucket[5m])))",
+          "legendFormat": "{{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 69,
+      "type": "timeseries",
+      "title": "Slots: busy, idle (p95) and handback (p95)",
+      "description": "Slots running a job, a freed slot's wait for its next job (includes time with nothing to do: read it beside the backlog), and a finished job's handback to the poll loop.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 147
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rpg_verifier_busy_slots)",
+          "legendFormat": "busy slots"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_slot_idle_seconds_bucket[5m])))",
+          "legendFormat": "slot idle p95 (s)"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_slot_handback_seconds_bucket[5m])))",
+          "legendFormat": "handback p95 (s)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*p95.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 70,
+      "type": "timeseries",
+      "title": "Step input from Runs (p95, by outcome) and time outside Godot (p95)",
+      "description": "Asking Runs for a step's input (the claim check, spec economy-split E4) and a job's time in the processor outside the Godot process.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 147
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(rpg_step_input_seconds_bucket[5m])))",
+          "legendFormat": "input {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_step_outside_godot_seconds_bucket[5m])))",
+          "legendFormat": "outside Godot"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 71,
+      "type": "timeseries",
+      "title": "Worker transactions (p95) and retry holds (p95, by tier)",
+      "description": "One worker Kafka transaction (verdict and offset), and how long a retry message actually waited against its tier.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 155
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_worker_transaction_seconds_bucket[5m])))",
+          "legendFormat": "transaction p95"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, tier) (rate(rpg_retry_hold_seconds_bucket[5m])))",
+          "legendFormat": "retry hold p95 {{tier}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 72,
+      "type": "timeseries",
+      "title": "Watchdog trips, swept steps and redrives (per 5 minutes)",
+      "description": "Slots past their deadline, jobs the stale-step sweeper wrote again (VerifyWatchdogOrSweeper), and rows an operator put back to work, every service.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 155
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(rpg_slot_watchdog_trips_total[5m]))",
+          "legendFormat": "watchdog trips"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(increase(rpg_stale_steps_requeued_total[5m]))",
+          "legendFormat": "stale steps requeued"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (job, target) (increase(rpg_redrives_total[5m]))",
+          "legendFormat": "redriven {{job}} {{target}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 73,
+      "type": "timeseries",
+      "title": "Runs' outbox: lag, pending and dead-lettered",
+      "description": "Runs' outbox (step jobs and run facts). RunsOutboxLagging and RunsOutboxDeadLettered read these.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 163
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(rpg_outbox_oldest_unpublished_age_seconds{job=\"rpg-game-server-api\"})",
+          "legendFormat": "oldest unpublished (s)"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rpg_outbox_pending{job=\"rpg-game-server-api\"})",
+          "legendFormat": "pending rows"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rpg_outbox_dead_lettered{job=\"rpg-game-server-api\"})",
+          "legendFormat": "dead-lettered rows"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*rows.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 74,
+      "type": "timeseries",
+      "title": "Runs' outbox: publishes (per second, by result) and publish time (p95)",
+      "description": "Rows the relay tried to publish and the time to the broker's confirm.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 163
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (destination, result) (rate(rpg_outbox_published_total{job=\"rpg-game-server-api\"}[1m]))",
+          "legendFormat": "{{destination}} {{result}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_outbox_publish_duration_seconds_bucket{job=\"rpg-game-server-api\"}[5m])))",
+          "legendFormat": "publish p95 (s)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*p95.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
