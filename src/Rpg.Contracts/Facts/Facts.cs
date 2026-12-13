@@ -157,12 +157,18 @@ public static class RunEndedStatuses
 /// its verified step's stored verdict; left out when null (none, or a fact from before the field).</param>
 /// <param name="RunStartedAt">Spec challenges J10 (additive): when the run started (<c>runs.started_at</c>); Challenges counts
 /// only runs started at or after its cutover. Left out when null.</param>
+/// <param name="Stats">Spec daily-challenges 3.1 (slice 4l, additive): what this action added to the run stats, from its verified
+/// step's stored verdict; left out when null (none, or a verifier from before the field: DC10).</param>
 public sealed record ActionVerified(int Epoch, int Seq, int Floor, RunAction Action, DateTimeOffset PlayedAt,
     DateTimeOffset ReceivedAt, DateTimeOffset VerifiedAt,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BattleFacts? Facts = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BattleOutcome? Outcome = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Milestones = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? RunStartedAt = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? RunStartedAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<StatCount>? Stats = null);
+
+/// <summary>Spec daily-challenges 3.1: one run stat (a <c>Stat.*</c> tag) and what an action added to it (&gt; 0).</summary>
+public sealed record StatCount(string Stat, int Count);
 
 /// <summary>v1 (G22). The run is verified (G14): Won, or Lost / Abandoned with every action verified. Final.</summary>
 /// <param name="PartyMoves">Party decisions only, One More actions and ult interrupts included, over the battles of the run's

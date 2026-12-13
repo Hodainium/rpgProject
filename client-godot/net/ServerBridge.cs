@@ -465,6 +465,21 @@ public partial class ServerBridge : Node
     /// <summary>PUT /api/v1/admin/challenges/weeks/{weekKey} with a ChallengeWeekRequest; completes with the pinned set.</summary>
     public long PinChallengeWeek(string weekKey, string requestJson) =>
         Start(client => client.PinChallengeWeekAsync(weekKey, Parse<ChallengeWeekRequest>(requestJson)));
+
+    /// <summary>
+    /// PUT /api/v1/admin/challenges/days/{dayKey} with a ChallengeDayRequest (spec daily-challenges DC5); completes with the pinned
+    /// set.
+    /// </summary>
+    public long PinChallengeDay(string dayKey, string requestJson) =>
+        Start(client => client.PinChallengeDayAsync(dayKey, Parse<ChallengeDayRequest>(requestJson)));
+
+    /// <summary>DELETE /api/v1/admin/challenges/days/{dayKey}: the day is drawn again; completes with "null" (204).</summary>
+    public long UnpinChallengeDay(string dayKey) =>
+        Start(async client =>
+        {
+            await client.UnpinChallengeDayAsync(dayKey);
+            return (object?)null;
+        });
 #endif
 
     /// <summary>POST /api/v1/presence with a PresenceRequest; completes with "null" (204).</summary>

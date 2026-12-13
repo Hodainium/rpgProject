@@ -8,6 +8,7 @@
 [ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/delapouite/check-mark.svg" id="6_check"]
 [ext_resource type="PackedScene" path="res://presentation/demo/ui/inbox/reward_tile.tscn" id="7_tile"]
 [ext_resource type="Script" path="res://game/ui/ui_tier_pips.gd" id="8_pips"]
+[ext_resource type="Texture2D" path="res://presentation/demo/cards/icons/lorc/sunrise.svg" id="9_daily"]
 
 [node name="ChallengeRow" type="Button"]
 custom_minimum_size = Vector2(0, 80)
@@ -17,6 +18,7 @@ script = ExtResource("1_row")
 icons = {
 "bosses": ExtResource("4_bosses"),
 "completions": ExtResource("5_completions"),
+"daily": ExtResource("9_daily"),
 "kills": ExtResource("3_kills"),
 "weekly": ExtResource("2_weekly")
 }

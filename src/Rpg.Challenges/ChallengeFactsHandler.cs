@@ -68,7 +68,7 @@ public sealed class ChallengeFactsHandler(NpgsqlDataSource dataSource, Challenge
         public DateTimeOffset Cutover { get; init; }
         public Func<DateTimeOffset, CatalogVersion>? Catalogs { get; init; }
         public required Dictionary<string, List<RewardRuleVersion>> Rules { get; init; }
-        public Dictionary<(int, string), WeekContext> Weeks { get; } = [];
+        public Dictionary<(int, string, string), WeekContext> Weeks { get; } = [];
     }
 
     public async Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct)
@@ -237,10 +237,10 @@ public sealed class ChallengeFactsHandler(NpgsqlDataSource dataSource, Challenge
 
         var at = decidedAt + ClockOffset;
         var catalog = catalogs(at);
-        var weekKey = ChallengeWeeks.WeekKey(at);
-        if (!context.Weeks.TryGetValue((catalog.Version, weekKey), out var week))
+        var cycles = (catalog.Version, ChallengeWeeks.WeekKey(at), ChallengeWeeks.DayKey(at));
+        if (!context.Weeks.TryGetValue(cycles, out var week))
         {
-            context.Weeks[(catalog.Version, weekKey)] = week = await store.WeekAsync(connection, transaction, catalog, at, ct);
+            context.Weeks[cycles] = week = await store.WeekAsync(connection, transaction, catalog, at, ct);
         }
 
         var increments = match(catalog, week);

@@ -747,6 +747,35 @@
           ],
           "format": "date-time",
           "default": null
+        },
+        "stats": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "stat": {
+                "type": "string"
+              },
+              "count": {
+                "type": [
+                  "string",
+                  "integer"
+                ],
+                "pattern": "^-?(?:0|[1-9]\\d*)$"
+              }
+            },
+            "required": [
+              "stat",
+              "count"
+            ]
+          },
+          "default": null
         }
       },
       "required": [

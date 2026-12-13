@@ -28,6 +28,8 @@
   <ItemGroup>
     <!-- The week draw's vectors, computed by an implementation independent of ours (Python's hashlib). -->
     <None Include="challenge-week-vectors.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Spec daily-challenges DC5: the day draw's vectors, the same independent implementation. -->
+    <None Include="challenge-day-vectors.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

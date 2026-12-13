@@ -13,6 +13,14 @@ func _entry(id: String, criterion: String, tiers: Array[int] = [1]) -> Challenge
 	return entry
 
 
+## A daily entry: drawn from the daily pool, on the daily tab.
+func _daily(entry: ChallengeCatalogEntry) -> ChallengeCatalogEntry:
+	entry.cycle = "daily"
+	entry.tab = "daily"
+	entry.daily_pool = true
+	return entry
+
+
 func _template(source: ChallengeTemplate.Source, pattern: String, criterion: String) -> ChallengeTemplate:
 	var template := ChallengeTemplate.new()
 	template.source = source
@@ -83,6 +91,10 @@ func test_the_export_is_the_server_request() -> void:
 		"defaults left out, lists sorted as String")
 	eq((request["entries"][0]["criterion"] as Dictionary).keys(), ["type", "partySize", "weeklyParty"], "the C# criterion's names")
 	eq(request["weeklyPartyPool"].size(), content.characters.size(), "an empty pool means every class")
+	var daily := _daily(_with(_entry("daily.keys", "stat", [10]), "subjects", [RunStats.KEYS_FOUND]))
+	eq(WireJson.stringify(daily.to_wire()),
+		"{\"id\":\"daily.keys\",\"tab\":\"daily\",\"cycle\":\"daily\",\"criterion\":{\"type\":\"stat\",\"subjects\":[\"Stat.Keys.Found\"]},\"tiers\":[10],\"rewardRule\":\"standard\",\"dailyPool\":true}",
+		"a daily entry: the stat criterion and dailyPool (spec daily-challenges; the C# golden challenge-entry-daily)")
 	if skip_in_export():
 		return
 	var golden: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(
@@ -119,12 +131,23 @@ func test_the_checks_name_what_the_server_would_refuse() -> void:
 		"a structure on clears": [_with(_entry("c", "clears"), "run_structure_id", &"fixture.run.two_floors")],
 		"a weekly party on a once entry": [_with(_entry("w", "run_won"), "weekly_party", true)],
 		"21 tiers": [_entry("t", "clears", Array(range(1, 22), TYPE_INT, &"", null))],
+		# Spec daily-challenges DC5, DC9, 3.10: the daily flags agree, and a stat is one the game counts.
+		"a daily cycle off the pool": [_with(_with(_entry("d", "clears"), "cycle", "daily"), "tab", "daily")],
+		"the daily pool on a once entry": [_with(_with(_entry("d", "clears"), "daily_pool", true), "tab", "daily")],
+		"a daily off the daily tab": [_with(_with(_with(_entry("d", "clears"), "cycle", "daily"), "daily_pool", true), "tab", "completions")],
+		"the daily tab on a once entry": [_with(_entry("d", "clears"), "tab", "daily")],
+		"an unknown stat": [_daily(_with(_entry("d", "stat"), "subjects", [&"Stat.No.Such"]))],
+		"a stat without subjects": [_daily(_entry("d", "stat"))],
+		"a party filter on a stat": [_daily(_with(_with(_entry("d", "stat"), "subjects", [RunStats.KEYS_FOUND]), "party_size", 2))],
 	}
 	for name in cases:
 		catalog.entries.assign(cases[name])
 		check(not catalog.problems(content).is_empty(), "%s is refused" % name)
 	catalog.entries.assign([_entry("t", "clears", Array(range(1, 21), TYPE_INT, &"", null))])
 	eq(catalog.problems(content), PackedStringArray(), "20 tiers, as the server's MaxTiers")
+	catalog.entries.assign([_daily(_with(_entry("daily.keys", "stat", [10]), "subjects", [RunStats.KEYS_FOUND])),
+		_daily(_entry("daily.win", "clears")), _daily(_with(_entry("daily.duo", "run_won"), "party_size", 2))])
+	eq(catalog.problems(content), PackedStringArray(), "daily entries: a stat, a win, a party size")
 	var weekly := _with(_with(_with(_entry("w", "run_won"), "cycle", "weekly"), "always", true), "weekly_party", true)
 	catalog.entries.assign([weekly])
 	catalog.weekly_party_pool.assign([content.characters.keys()[0]])

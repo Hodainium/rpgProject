@@ -86,12 +86,14 @@ func _challenge(ctx: DevContext, args: PackedStringArray) -> String:
 		if not answer["ok"]:
 			state["last"] = ServerLink.describe(answer["error"])
 			return false
-		for row: Dictionary in answer["data"].get("weekly", []) + answer["data"].get("challenges", []):
+		var daily: Variant = answer["data"].get("daily")   # spec daily-challenges: today's set
+		for row: Dictionary in answer["data"].get("weekly", []) + answer["data"].get("challenges", []) \
+				+ (daily as Array if daily is Array else []):
 			if str(row["entry"]["id"]) == args[1]:
 				state["row"] = row
 				state["last"] = "tier %d (%d)" % [int(row.get("tiersDone", 0)), int(row.get("value", 0))]
 				return int(row.get("tiersDone", 0)) >= tier
-		state["last"] = "no challenge %s in the catalog or this week's set" % args[1]
+		state["last"] = "no challenge %s in the catalog, this week's set or today's" % args[1]
 		return false
 	if not await _poll(ctx, deadline, "wait challenge", 0.5, reached):
 		return ctx.fail("waited %s s for %s tier %d: %s" % [seconds, args[1], tier, state["last"]])

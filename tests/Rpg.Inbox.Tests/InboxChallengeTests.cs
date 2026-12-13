@@ -50,6 +50,23 @@ public class InboxChallengeTests(StackFixture stack)
             "SELECT count(*) FROM inbox_prompts WHERE kind = 'challenge_reward' AND source_key LIKE 'challenge:%'"));
     }
 
+    /// <summary>Spec daily-challenges DC8: a daily completion (its cycle key a day) makes a prompt with daily true and weekly false.</summary>
+    [Fact]
+    public async Task ADailyCompletion_MakesADailyPrompt()
+    {
+        await using var factory = await MigratedAsync(stack);
+        var (client, player) = factory.Player("daily-" + Guid.NewGuid().ToString("N"));
+        var handler = factory.Services.GetRequiredService<InboxChallengeFactsHandler>();
+
+        Assert.Equal([InboxResults.Prompt, InboxResults.Prompt], await handler.HandleBatchAsync(
+            [Completed(player, 1, 1, "2026-12-13", 100, challenge: "daily.keys_found"), Completed(player, 1, 1, "2026-W50", 150, challenge: "weekly_kills")],
+            Ct));
+
+        var prompts = (await client.GetInboxSummaryAsync(Ct)).Prompts;
+        Assert.Equal([("daily.keys_found", true, false, 100), ("weekly_kills", false, true, 150)],
+            prompts.Select(p => (p.ChallengeId, p.Daily, p.Weekly, p.Gems)));
+    }
+
     /// <summary>F1: the same completion twice, or again after its processed row is gone: one prompt (its source key holds).</summary>
     [Fact]
     public async Task ACompletion_IsOnePrompt_Once()

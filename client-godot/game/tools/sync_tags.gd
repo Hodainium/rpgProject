@@ -3,7 +3,7 @@
 ##
 ## Checked: every field marked "gas::tag" (GodotGAS's and ours) in every resource and scene under res://content/ and
 ## res://presentation/ (the UI policy, layers and slots, spec ui-framework), plus the tags the code itself uses
-## (SYSTEM_TAGS, the Auto roles, the UI state tags, and the gameplay message channels, verbs and notification tags). Reported: tags in
+## (SYSTEM_TAGS, the Auto roles, the UI state tags, the gameplay message channels, verbs and notification tags, and the run stats). Reported: tags in
 ## use but not registered (with where), tags with a bad format, and registered tags nothing uses.
 ## Writes only gameplay_tags.gd. With --add-missing it also adds the missing tags (it validates the format, sorts, saves and
 ## regenerates). With --remove <Tag>[,<Tag>...] it removes exactly those registered tags, and refuses any that something still uses (it
@@ -66,7 +66,8 @@ func _ready() -> void:
 		get_tree().quit(1)
 		return
 	for tag in SYSTEM_TAGS + AutoPolicy.ROLES + UIState.ALL + GameplayMessageRouter.CHANNELS + GameplayMessageRouter.VERBS \
-			+ GameplayMessageRouter.NOTIFICATION_TAGS + EventScorer.ALL_TAGS + EventScorer.CONTENT_TAGS + LootScorer.ALL_TAGS:
+			+ GameplayMessageRouter.NOTIFICATION_TAGS + EventScorer.ALL_TAGS + EventScorer.CONTENT_TAGS + LootScorer.ALL_TAGS \
+			+ RunStats.ALL:
 		_note(tag, "code (system tag)")
 	_scan(CONTENT_ROOT)
 	_scan(PRESENTATION_ROOT)

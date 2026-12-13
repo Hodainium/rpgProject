@@ -33,6 +33,10 @@ public class ChallengeContractTests
     private static ChallengeEntry PoolEntry => new("weekly_kills", ChallengeTabs.Weekly, ChallengeCycles.Weekly,
         new ChallengeCriterion(CriterionTypes.Kill, Subjects: ["enemy.slime"]), [25], WeeklyPool: true);
 
+    private static ChallengeEntry DailyEntry => new("daily.keys_found", ChallengeTabs.Daily, ChallengeCycles.Daily,
+        new ChallengeCriterion(CriterionTypes.Stat, Subjects: ["Stat.Keys.Found"]), [10], TitleKey: "challenge.daily.keys_found",
+        DailyPool: true);
+
     private static ChallengeProgressDto Progress => new(KillEntry, 57, 2, 200, 100, "gems", At);
 
     public static TheoryData<string, object> Goldens() => new()
@@ -50,6 +54,29 @@ public class ChallengeContractTests
             "challenges-response.json",
             new ChallengesResponse("2026-W50", new DateTimeOffset(2026, 12, 14, 0, 0, 0, TimeSpan.Zero), ["warrior", "cleric", "rogue", "mage"],
                 [new ChallengeProgressDto(PoolEntry, 3, 0, 25, 100, "gems", null)], [Progress])
+        },
+        // Spec daily-challenges 3.1 (slice 4l).
+        { "challenge-entry-daily.json", DailyEntry },
+        { "challenge-day-request.json", new ChallengeDayRequest(["daily.keys_found", "daily.shop", "daily.battles"]) },
+        {
+            "challenges-response-daily.json",
+            new ChallengesResponse("2026-W50", new DateTimeOffset(2026, 12, 14, 0, 0, 0, TimeSpan.Zero), ["warrior", "cleric", "rogue", "mage"],
+                [new ChallengeProgressDto(PoolEntry, 3, 0, 25, 100, "gems", null)], [Progress], "2026-12-13",
+                new DateTimeOffset(2026, 12, 14, 0, 0, 0, TimeSpan.Zero), [new ChallengeProgressDto(DailyEntry, 4, 0, 10, 100, "gems", null)])
+        },
+        { "challenge-stat-fact.json", new StatFact(41, "Stat.Keys.Found", 2) },
+        { "challenge-stat-count.json", new StatCount("Stat.Keys.Found", 2) },
+        {
+            "challenge-action-verified-stats.v1.json",
+            new FactEnvelope<ActionVerified>(Guid.Parse("1821bba2-8028-5d96-9115-a281a74e06e4"), FactTypes.ActionVerified, 1, At, Player, RunId,
+                new ActionVerified(0, 41, 2, new RunAction("buy", 2, Cell: 13, ItemId: "item.lucky_coin", Price: 5, CoinsAfter: 4), At, At, At,
+                    RunStartedAt: At.AddMinutes(-20),
+                    Stats: [new StatCount("Stat.Coins.Spent", 5), new StatCount("Stat.Items.Obtained", 1), new StatCount("Stat.Shop.Bought", 1)]))
+        },
+        {
+            "challenge-fact-challenge-completed-daily.v1.json",
+            new FactEnvelope<ChallengeCompleted>(Guid.Parse("6b3f4e5d-7c8b-5d9e-8fb0-2b3c4d5e6f70"), ChallengeFactTypes.ChallengeCompleted, 1,
+                At, Player, RunId, new ChallengeCompleted("daily.keys_found", 1, 1, "2026-12-09", "gems", 100, "standard", 1, At))
         },
         { "challenge-progress-done.json", Progress with { Value = 230, TiersDone = 3, NextThreshold = null } },
         { "challenge-redrive-request.json", new ChallengeRedriveRequest(Guid.Parse("019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a90")) },
@@ -107,6 +134,9 @@ public class ChallengeContractTests
         var verified = JsonSerializer.Serialize(new ActionVerified(0, 1, 0, new RunAction("buy", 0), At, At, At), RpgJson.Options);
         Assert.DoesNotContain("milestones", verified, StringComparison.Ordinal);
         Assert.DoesNotContain("runStartedAt", verified, StringComparison.Ordinal);
+        Assert.DoesNotContain("stats", verified, StringComparison.Ordinal);   // daily-challenges DC10
+        var read = JsonSerializer.Serialize(new ChallengesResponse("2026-W50", At, [], [], []), RpgJson.Options);
+        Assert.DoesNotContain("day", read, StringComparison.Ordinal);
         var run = JsonSerializer.Serialize(new RunVerified(RunStatus.Won, "r", [], 1, 1, 1, At, At), RpgJson.Options);
         Assert.DoesNotContain("chapters", run, StringComparison.Ordinal);
         Assert.DoesNotContain("endedAt", run, StringComparison.Ordinal);
@@ -134,9 +164,9 @@ public class ChallengeContractTests
         Assert.Equal(["ChallengeCompleted"], ChallengeFactTypes.All);
         Assert.Equal(("rpg-challenges", "challenges.dlq", "rpg-economy-grants", "economy-grants.dlq"),
             (ChallengeConsumers.Group, ChallengeConsumers.DeadLetter, ChallengeConsumers.GrantsGroup, ChallengeConsumers.GrantsDeadLetter));
-        Assert.Equal(["weekly", "kills", "bosses", "completions"], ChallengeTabs.All);
-        Assert.Equal(["once", "weekly"], ChallengeCycles.All);
-        Assert.Equal(["kill", "run_won", "floor_reached", "milestone", "run_ended", "clears"], CriterionTypes.All);
+        Assert.Equal(["daily", "weekly", "kills", "bosses", "completions"], ChallengeTabs.All);
+        Assert.Equal(["once", "weekly", "daily"], ChallengeCycles.All);
+        Assert.Equal(["kill", "run_won", "floor_reached", "milestone", "run_ended", "clears", "stat"], CriterionTypes.All);
         Assert.Equal(1601, Api.V1.ApiErrors.ChallengeCatalogInvalid);
         // One label space for every fact counter (the shared consumer metrics count by type).
         Assert.Empty(ChallengeFactTypes.All.Intersect(FactTypes.All.Concat(EconomyFactTypes.All)));

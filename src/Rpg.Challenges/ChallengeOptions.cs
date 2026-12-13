@@ -15,6 +15,9 @@ public sealed class ChallengeOptions
     /// <summary>J8: the entries drawn from the weekly pool each week (the ones marked <c>always</c> come on top).</summary>
     public int WeeklyCount { get; set; } = 3;
 
+    /// <summary>Spec daily-challenges DC5: the entries drawn from the daily pool each day.</summary>
+    public int DailyCount { get; set; } = 3;
+
     /// <summary>J9: the classes drawn for The Week's Party.</summary>
     public int WeeklyPartySize { get; set; } = 4;
 
@@ -45,7 +48,7 @@ public sealed class ChallengeOptions
     /// <summary><c>infra/challenges/reward_rules.json</c>: rules written only when the table is empty. Empty: no seed.</summary>
     public string? SeedRewardRules { get; set; }
 
-    /// <summary>Added to a fact's deciding time and to the read's clock (the week). Honoured in Development only (as 4d).</summary>
+    /// <summary>Added to a fact's deciding time and to the read's clock (the week and the day). Honoured in Development only (as 4d).</summary>
     public TimeSpan CycleClockOffset { get; set; } = TimeSpan.Zero;
 }
 

@@ -63,12 +63,15 @@ public static class ChallengesProxy
         var api = app.MapGroup("/api/v1").RequireAuthorization();
         // 3.7: the read is never rate-limited, nor are the admin paths.
         Player(api.MapGet("/challenges", ForwardPlayerAsync));
-        // economy-admin (catalog, reward rules, weeks) and ops-admin (redrive), checked by the service.
+        // economy-admin (catalog, reward rules, weeks, days) and ops-admin (redrive), checked by the service.
         Admin(api.MapGet("/admin/challenges/catalog", ForwardAdminAsync));
         Admin(api.MapPut("/admin/challenges/catalog", ForwardAdminAsync));
         Admin(api.MapPut("/admin/challenges/rewards/{ruleId}", ForwardAdminAsync));
         Admin(api.MapPut("/admin/challenges/weeks/{weekKey}", ForwardAdminAsync));
         Admin(api.MapDelete("/admin/challenges/weeks/{weekKey}", ForwardAdminAsync));
+        // Spec daily-challenges 3.7: a day's pin, as a week's.
+        Admin(api.MapPut("/admin/challenges/days/{dayKey}", ForwardAdminAsync));
+        Admin(api.MapDelete("/admin/challenges/days/{dayKey}", ForwardAdminAsync));
         Admin(api.MapPost("/admin/challenges/redrive", ForwardAdminAsync));
     }
 

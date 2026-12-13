@@ -28,6 +28,7 @@ public class InboxContractTests
     {
         { "inbox-prompt-boss.json", BossPrompt },
         { "inbox-prompt-tier.json", TierPrompt },
+        { "inbox-prompt-daily.json", TierPrompt with { ChallengeId = "challenge/daily.keys_found", Tier = 1, TierCount = 1, Gems = 100, Daily = true } },
         { "inbox-mail-gift.json", GiftMail },
         { "inbox-mail-claimed.json", GiftMail with { ClaimedAt = At } },
         { "inbox-mail-text.json", TextMail },
@@ -68,6 +69,7 @@ public class InboxContractTests
     {
         var prompt = JsonSerializer.Serialize(BossPrompt, RpgJson.Options);
         Assert.DoesNotContain("tier", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("daily", prompt, StringComparison.Ordinal);   // daily-challenges DC8: older goldens byte-identical
         var mail = JsonSerializer.Serialize(TextMail, RpgJson.Options);
         Assert.DoesNotContain("giftId", mail, StringComparison.Ordinal);
         Assert.DoesNotContain("readAt", mail, StringComparison.Ordinal);

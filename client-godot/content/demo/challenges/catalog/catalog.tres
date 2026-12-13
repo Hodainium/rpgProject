@@ -195,8 +195,331 @@ tiers = Array[int]([1, 5, 10, 25, 50])
 group = "Wins"
 icon_key = "completions"
 
+[sub_resource type="Resource" id="Daily_keys_found"]
+script = ExtResource("2_entry")
+id = &"daily.keys_found"
+display_name = "Collect 10 keys"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Keys.Found"])
+tiers = Array[int]([10])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_coins"]
+script = ExtResource("2_entry")
+id = &"daily.coins"
+display_name = "Collect 50 coins"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Coins.Gained"])
+tiers = Array[int]([50])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_shop"]
+script = ExtResource("2_entry")
+id = &"daily.shop"
+display_name = "Buy 3 items in a shop"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Shop.Bought"])
+tiers = Array[int]([3])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_bosses"]
+script = ExtResource("2_entry")
+id = &"daily.bosses"
+display_name = "Defeat 3 bosses"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Bosses.Defeated"])
+tiers = Array[int]([3])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_enemies"]
+script = ExtResource("2_entry")
+id = &"daily.enemies"
+display_name = "Defeat 20 enemies"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Enemies.Defeated"])
+tiers = Array[int]([20])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_battles"]
+script = ExtResource("2_entry")
+id = &"daily.battles"
+display_name = "Win 10 battles"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Battles.Won"])
+tiers = Array[int]([10])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_challenge_room"]
+script = ExtResource("2_entry")
+id = &"daily.challenge_room"
+display_name = "Complete a challenge room"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Rooms.ChallengeCleared"])
+tiers = Array[int]([1])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_keys_used"]
+script = ExtResource("2_entry")
+id = &"daily.keys_used"
+display_name = "Use 3 keys"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Keys.Used"])
+tiers = Array[int]([3])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_items"]
+script = ExtResource("2_entry")
+id = &"daily.items"
+display_name = "Obtain 5 items"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Items.Obtained"])
+tiers = Array[int]([5])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_gear"]
+script = ExtResource("2_entry")
+id = &"daily.gear"
+display_name = "Obtain 5 armor pieces"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Gear.Obtained"])
+tiers = Array[int]([5])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_chests"]
+script = ExtResource("2_entry")
+id = &"daily.chests"
+display_name = "Open 3 chests"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Chests.Opened"])
+tiers = Array[int]([3])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_events"]
+script = ExtResource("2_entry")
+id = &"daily.events"
+display_name = "Enter 3 event rooms"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Events.Entered"])
+tiers = Array[int]([3])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_stairs"]
+script = ExtResource("2_entry")
+id = &"daily.stairs"
+display_name = "Take the stairs 5 times"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Floors.Descended"])
+tiers = Array[int]([5])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_coins_spent"]
+script = ExtResource("2_entry")
+id = &"daily.coins_spent"
+display_name = "Spend 100 coins"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Coins.Spent"])
+tiers = Array[int]([100])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_armory"]
+script = ExtResource("2_entry")
+id = &"daily.armory"
+display_name = "Visit an armory"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Rooms.ArmoryVisited"])
+tiers = Array[int]([1])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_levels"]
+script = ExtResource("2_entry")
+id = &"daily.levels"
+display_name = "Gain 10 levels"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Levels.Gained"])
+tiers = Array[int]([10])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_skills"]
+script = ExtResource("2_entry")
+id = &"daily.skills"
+display_name = "Learn 2 skills"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Skills.Learned"])
+tiers = Array[int]([2])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_breaks"]
+script = ExtResource("2_entry")
+id = &"daily.breaks"
+display_name = "Break 10 weaknesses"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Battle.Breaks"])
+tiers = Array[int]([10])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_one_more"]
+script = ExtResource("2_entry")
+id = &"daily.one_more"
+display_name = "Trigger 5 One More turns"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Battle.OneMores"])
+tiers = Array[int]([5])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_ultimates"]
+script = ExtResource("2_entry")
+id = &"daily.ultimates"
+display_name = "Use 5 ultimates"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Battle.Ultimates"])
+tiers = Array[int]([5])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_flawless"]
+script = ExtResource("2_entry")
+id = &"daily.flawless"
+display_name = "Win a battle without losing a member"
+tab = "daily"
+cycle = "daily"
+criterion = "stat"
+subjects = Array[StringName]([&"Stat.Battles.Flawless"])
+tiers = Array[int]([1])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_win"]
+script = ExtResource("2_entry")
+id = &"daily.win"
+display_name = "Win a run today"
+tab = "daily"
+cycle = "daily"
+criterion = "clears"
+tiers = Array[int]([1])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_floor5"]
+script = ExtResource("2_entry")
+id = &"daily.floor5"
+display_name = "Reach floor 5"
+tab = "daily"
+cycle = "daily"
+criterion = "floor_reached"
+tiers = Array[int]([5])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_party2"]
+script = ExtResource("2_entry")
+id = &"daily.party2"
+display_name = "Win with a party of only 2"
+tab = "daily"
+cycle = "daily"
+criterion = "run_won"
+party_size = 2
+tiers = Array[int]([1])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
+[sub_resource type="Resource" id="Daily_party3"]
+script = ExtResource("2_entry")
+id = &"daily.party3"
+display_name = "Win with a party of only 3"
+tab = "daily"
+cycle = "daily"
+criterion = "run_won"
+party_size = 3
+tiers = Array[int]([1])
+group = "Today"
+icon_key = "daily"
+daily_pool = true
+
 [resource]
 script = ExtResource("1_cat")
 id = &"demo.challenges.catalog"
-entries = Array[ExtResource("2_entry")]([SubResource("Entry_week_party"), SubResource("Entry_descent"), SubResource("Entry_floors"), SubResource("Entry_party_1"), SubResource("Entry_party_2"), SubResource("Entry_party_3"), SubResource("Entry_red_moon"), SubResource("Entry_endless_echo"), SubResource("Entry_open_veins"), SubResource("Entry_clears")])
+entries = Array[ExtResource("2_entry")]([SubResource("Entry_week_party"), SubResource("Entry_descent"), SubResource("Entry_floors"), SubResource("Entry_party_1"), SubResource("Entry_party_2"), SubResource("Entry_party_3"), SubResource("Entry_red_moon"), SubResource("Entry_endless_echo"), SubResource("Entry_open_veins"), SubResource("Entry_clears"), SubResource("Daily_keys_found"), SubResource("Daily_coins"), SubResource("Daily_shop"), SubResource("Daily_bosses"), SubResource("Daily_enemies"), SubResource("Daily_battles"), SubResource("Daily_challenge_room"), SubResource("Daily_keys_used"), SubResource("Daily_items"), SubResource("Daily_gear"), SubResource("Daily_chests"), SubResource("Daily_events"), SubResource("Daily_stairs"), SubResource("Daily_coins_spent"), SubResource("Daily_armory"), SubResource("Daily_levels"), SubResource("Daily_skills"), SubResource("Daily_breaks"), SubResource("Daily_one_more"), SubResource("Daily_ultimates"), SubResource("Daily_flawless"), SubResource("Daily_win"), SubResource("Daily_floor5"), SubResource("Daily_party2"), SubResource("Daily_party3")])
 templates = Array[ExtResource("3_tpl")]([SubResource("Template_weekly"), SubResource("Template_kills"), SubResource("Template_bosses"), SubResource("Template_routes"), SubResource("Template_classes")])

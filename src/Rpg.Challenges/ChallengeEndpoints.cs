@@ -21,6 +21,8 @@ public static class ChallengeEndpoints
         api.MapPut("/admin/challenges/rewards/{ruleId}", PutRuleAsync);
         api.MapPut("/admin/challenges/weeks/{weekKey}", PinWeekAsync);
         api.MapDelete("/admin/challenges/weeks/{weekKey}", UnpinWeekAsync);
+        api.MapPut("/admin/challenges/days/{dayKey}", PinDayAsync);
+        api.MapDelete("/admin/challenges/days/{dayKey}", UnpinDayAsync);
         api.MapPost("/admin/challenges/redrive", RedriveAsync);
     }
 
@@ -48,16 +50,17 @@ public static class ChallengeEndpoints
         var now = Now(clock, handler);
         var weekKey = ChallengeWeeks.WeekKey(now);
         var weekEnds = ChallengeWeeks.WeekEndsAt(now);
+        var (dayKey, dayEnds) = (ChallengeWeeks.DayKey(now), ChallengeWeeks.DayEndsAt(now));
         if (await store.CurrentCatalogAsync(now, ct) is not { } catalog)
         {
             metrics.Read("no_catalog");
-            return Results.Ok(new ChallengesResponse(weekKey, weekEnds, [], [], []));
+            return Results.Ok(new ChallengesResponse(weekKey, weekEnds, [], [], [], dayKey, dayEnds, []));
         }
 
         await using var connection = await data.OpenConnectionAsync(ct);
         var week = await store.WeekAsync(connection, null, catalog, now, ct);
         var rules = await ChallengeStore.RewardRulesAsync(connection, null, ct);
-        string[] keys = [ChallengeCycles.Once, weekKey];
+        string[] keys = [ChallengeCycles.Once, weekKey, dayKey];
         var values = new Dictionary<(string, string), long>();
         await using (var select = new NpgsqlCommand(
                          "SELECT challenge_id, cycle_key, value FROM challenge_progress WHERE player_id = $1 AND cycle_key = ANY($2)",
@@ -99,10 +102,11 @@ public static class ChallengeEndpoints
         }
 
         var weekly = week.Ordered.Where(catalog.ById.ContainsKey).Select(id => Dto(catalog.ById[id])).ToList();
-        var others = catalog.Entries.Where(e => e.Cycle != ChallengeCycles.Weekly).OrderBy(e => e.Id, StringComparer.Ordinal)
+        var daily = week.DayOrdered.Where(catalog.ById.ContainsKey).Select(id => Dto(catalog.ById[id])).ToList();
+        var others = catalog.Entries.Where(e => e.Cycle == ChallengeCycles.Once).OrderBy(e => e.Id, StringComparer.Ordinal)
             .Select(Dto).ToList();
         metrics.Read("ok");
-        return Results.Ok(new ChallengesResponse(weekKey, weekEnds, week.PartyOrdered, weekly, others));
+        return Results.Ok(new ChallengesResponse(weekKey, weekEnds, week.PartyOrdered, weekly, others, dayKey, dayEnds, daily));
     }
 
     // ---- admin (economy-admin) ----------------------------------------------------------------------------------------
@@ -234,6 +238,73 @@ public static class ChallengeEndpoints
         command.Parameters.Add(new NpgsqlParameter { Value = weekKey });
         await command.ExecuteNonQueryAsync(ct);
         metrics.Admin("week", "unpinned");
+        return Results.NoContent();
+    }
+
+    /// <summary>
+    /// Spec daily-challenges DC5: pins a day's set by hand, as a week's (<see cref="PinWeekAsync"/>): the ids replace the draw. Every
+    /// id must be in the current catalog's daily pool. A day already counting keeps what it counted; facts after the pin count
+    /// against it (D10).
+    /// </summary>
+    private static async Task<IResult> PinDayAsync(HttpContext context, string dayKey, ChallengeDayRequest? request,
+        NpgsqlDataSource data, ChallengeStore store, ChallengeFactsHandler handler, ChallengeMigrations migrations,
+        ChallengeMetrics metrics, TimeProvider clock, CancellationToken ct)
+    {
+        if (!context.User.IsEconomyAdmin())
+        {
+            return Forbidden(metrics, PlayerAuth.EconomyAdminRole);
+        }
+
+        if (!ChallengeWeeks.IsDayKey(dayKey))
+        {
+            metrics.Admin("day", "invalid");
+            return Invalid("The day key is an ISO date, e.g. 2026-12-13.");
+        }
+
+        var catalog = await store.CurrentCatalogAsync(Now(clock, handler), ct);
+        if (request?.EntryIds is not { Count: >= 1 and <= ChallengeValidator.MaxListItems } ids || catalog is null
+            || ids.Any(id => id is null || !catalog.ById.TryGetValue(id, out var entry) || !entry.DailyPool)
+            || ids.Distinct(StringComparer.Ordinal).Count() != ids.Count)
+        {
+            metrics.Admin("day", "invalid");
+            return Invalid($"1 to {ChallengeValidator.MaxListItems} distinct ids of the current catalog's daily pool are required.");
+        }
+
+        await migrations.EnsureMigratedAsync(ct);
+        await using var command = data.CreateCommand(
+            """
+            INSERT INTO challenge_days (day_key, entry_ids, pinned_by, pinned_at) VALUES ($1, $2, $3, $4)
+            ON CONFLICT (day_key) DO UPDATE SET entry_ids = EXCLUDED.entry_ids, pinned_by = EXCLUDED.pinned_by, pinned_at = EXCLUDED.pinned_at
+            """);
+        foreach (var value in new object[] { dayKey, ids.ToArray(), context.User.Player().Name, clock.GetUtcNow().ToUniversalTime() })
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = value });
+        }
+
+        await command.ExecuteNonQueryAsync(ct);
+        metrics.Admin("day", "ok");
+        return Results.Ok(new ChallengeDayRequest([.. ids]));   // the set now pinned
+    }
+
+    private static async Task<IResult> UnpinDayAsync(HttpContext context, string dayKey, NpgsqlDataSource data,
+        ChallengeMigrations migrations, ChallengeMetrics metrics, CancellationToken ct)
+    {
+        if (!context.User.IsEconomyAdmin())
+        {
+            return Forbidden(metrics, PlayerAuth.EconomyAdminRole);
+        }
+
+        if (!ChallengeWeeks.IsDayKey(dayKey))
+        {
+            metrics.Admin("day", "invalid");
+            return Invalid("The day key is an ISO date, e.g. 2026-12-13.");
+        }
+
+        await migrations.EnsureMigratedAsync(ct);
+        await using var command = data.CreateCommand("DELETE FROM challenge_days WHERE day_key = $1");
+        command.Parameters.Add(new NpgsqlParameter { Value = dayKey });
+        await command.ExecuteNonQueryAsync(ct);
+        metrics.Admin("day", "unpinned");
         return Results.NoContent();
     }
 

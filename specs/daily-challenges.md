@@ -1,6 +1,7 @@
 # Spec: daily-challenges (slice 4l): three daily challenges a day, the same for everyone, counted from verified run stats
 
-Status: **draft, revised 2026-12-13 with the user's answers (section 8)**. The user's rule: **a daily mirrors exactly how a
+Status: **built 2026-12-13 on `feat/daily-challenges`** (uncommitted, awaiting the user's review and playtest; build notes in
+section 9). Spec revised 2026-12-13 with the user's answers (section 8). The user's rule: **a daily mirrors exactly how a
 weekly works**, on what 4j already built (the same service, database, consumer, outbox, topics, proxy and inbox pipeline), and
 adds every piece a weekly has: its pool and draw, its pin table and admin path, its flag on the prompt. Extends 4j `challenges` (`specs/challenges.md`, done): a `daily` cycle and a daily
 pool beside the weekly ones, drawn by the same hash. Most of what a daily counts (keys, coins, shop buys, items, armor, challenge
@@ -13,7 +14,7 @@ in the step replay and carried on `ActionVerified` (the path 4j built for milest
 |---|---|---|---|
 | DC1 | Where the new counts come from | **Run stats: gameplay tags with a count (Lyra's `ALyraPlayerState::AddStatTagStack` / `FGameplayTagStackContainer`).** `RunController` gains `stats: Dictionary` (`Stat.*` tag → int) and one `add_stat(tag, n)`, called where `_tally` already counts today (keys found, keys spent, coins earned, items taken, …). The **step runner** reads `stats` before and after each replayed action and reports the deltas per seq in the `StepVerdict` (`Stats`); Runs copies each action's deltas onto its `ActionVerified` | The counts are computed by the **replay**, so a client cannot claim them (as `Kills`, 4j F18). Lyra keeps player stats exactly so: tags with stack counts, bumped by game code. One place in Godot names what is counted; C# only adds numbers for ids (4j J3). Never hashed, never in a snapshot, so no golden or ruleset hash of play changes. **Considered:** (a) the step runner listens to `Message.Run.*` (Lyra's accolade processors listen to messages), but `GameplayMessages` is presentation only ("no rule listens", spec `gameplay-messages`), `silent` drops them on a replayed tail, and their payloads are shaped for toasts; (b) one criterion type per thing (`keys_found`, `coins`…): a C# change for every new daily. |
 | DC2 | The criterion | **One new criterion type `stat`**: `Subjects` = stat ids (any of, summed). **The existing criteria work in a daily too** (`run_won`, `floor_reached`, `clears`, `kill`, `milestone`): the cycle only changes the counter's key, so "Win a run today" needs no new code | Adding a daily later is a catalog entry, and a new *kind* of daily is one `add_stat` call plus a tag: no service change (4j J3's rule). The stats are a small fixed set (3.3), so they are also safe as a validator list. |
-| DC3 | Kills, bosses and battles too | **Also stats** (`Stat.Enemies.Defeated`, `Stat.Bosses.Defeated`, `Stat.Battles.Won`), not the existing `kill` facts and `Outcome` | One mechanism for the whole pool. `Stat.Enemies.Defeated` is defined as **the battle's `Kills` summed** (every dead enemy, as 4j 12.7), so a daily and a kill ladder never disagree. **Stats from inside a battle** (breaks, One More turns, ultimates, a battle won with no member downed) are counted by a small `BattleStatCounter` that `RunController.fight` connects to the battle's existing signals (`unit_broken`, `one_more_started`, `ability_activated`, `unit_downed`, `unit_died`) and adds to `stats` when the battle ends: the run layer reading combat signals, as `BattleMessages` does, changing nothing. The battle kernel is untouched. |
+| DC3 | Kills, bosses and battles too | **Also stats** (`Stat.Enemies.Defeated`, `Stat.Bosses.Defeated`, `Stat.Battles.Won`), not the existing `kill` facts and `Outcome` | One mechanism for the whole pool. `Stat.Enemies.Defeated` is defined as **the battle's `Kills` summed** (every dead enemy, as 4j 12.7), so a daily and a kill ladder never disagree. **Stats from inside a battle** (breaks, One More turns, ultimates, a battle won with no member dying) are counted by a small `BattleStatCounter` that `RunController.fight` connects to the battle's existing signals (`unit_broken`, `one_more_started`, `ability_activated`, `unit_died`) and adds to `stats` when the battle ends: the run layer reading combat signals, as `BattleMessages` does, changing nothing. The battle kernel is untouched. |
 | DC4 | The cycle | **`daily`**: the UTC day, key **`2026-12-13`** (ISO date), ends 00:00 UTC. The day is picked by **when the server received the action** (`ActionVerified.ReceivedAt`), as 4j J7 | A redelivery computes the same key; a battle won at 23:59 and verified after midnight counts for the day it was played. |
 | DC5 | The daily set | **The catalog's daily pool (entries with `DailyPool`), `Challenges:DailyCount` (3) drawn per day** by sorting the pool on `SHA-256(dayKey + ":" + entryId)`, first N (4j J8's draw). **An admin may pin a day's set, as a week's:** table `challenge_days`, `PUT` / `DELETE /api/v1/admin/challenges/days/{dayKey}` | The same for every player, no stored schedule, no RNG stream; the pin is the weekly's live-ops override and how e2e picks a day's set. No `Always` for dailies (the weekly's is for The Week's Party, which has no daily twin). |
 | DC6 | Tiers | **One tier per daily** (`Tiers: [10]` for "collect 10 keys") | The roadmap's list is one target each. The model allows more if wanted later. |
@@ -164,7 +165,7 @@ each edit prompts). Where each is added (meanings decided by the user, 2026-12-1
 | `Stat.Battle.Breaks` | an enemy's weakness broken by the party | `BattleStatCounter` (`unit_broken`) |
 | `Stat.Battle.OneMores` | a party member's One More turn | `BattleStatCounter` (`one_more_started`) |
 | `Stat.Battle.Ultimates` | a party member's ultimate (`Ability.Type.Ultimate`, interrupts included) | `BattleStatCounter` (`ability_activated`) |
-| `Stat.Battles.Flawless` | a battle won with no party member downed or dead | `BattleStatCounter` at the battle's end |
+| `Stat.Battles.Flawless` | a battle won with no party member dying in it (`unit_died`; a member dead before it began does not count) | `BattleStatCounter` at the battle's end |
 
 **Items only, food included, is easy:** food is an ordinary item pickup (eaten at `take()`, spec food-items D7), so it goes
 through the same `_send_taken` as every item; keys and gear are told apart by the pickup's kind, which the run summary already
@@ -195,7 +196,7 @@ does. One `add_stat` per kind, in one function.
 | `daily.breaks` | Break 10 weaknesses | `Stat.Battle.Breaks` | 10 |
 | `daily.one_more` | Trigger 5 One More turns | `Stat.Battle.OneMores` | 5 |
 | `daily.ultimates` | Use 5 ultimates | `Stat.Battle.Ultimates` | 5 |
-| `daily.flawless` | Win a battle with no member downed | `Stat.Battles.Flawless` | 1 |
+| `daily.flawless` | Win a battle without losing a member | `Stat.Battles.Flawless` | 1 |
 
 **And on the existing criteria, no stat needed** (DC2; counted from `RunVerified`, the day of its `EndedAt`):
 
@@ -308,3 +309,38 @@ a shop buy, "obtain items" counts items only, food included, never gear or keys,
 roadmap's targets stay for now; dailies pay `standard` (100) for now (DC7); no chapter dailies (3.3); **a daily mirrors a weekly exactly, adding what that needs** (DC5, DC8, 3.4, 3.5).
 
 **Open:** none.
+
+
+## 9. Build notes (2026-12-13)
+What was built differs from the sections above only here; each was raised with the user.
+- **The pool is 25 entries**, not 22: the 21 stat entries of 3.3 and the four on existing criteria (`daily.win` clears 1,
+  `daily.floor5` floor_reached 5, `daily.party2` / `daily.party3` run_won with that party size). The user approved all 25.
+  In `content/demo/challenges/catalog/catalog.tres` (group "Today", icon key `daily`, one tier, `standard`); exported to
+  `infra/challenges/challenge_catalog.json` (241 entries).
+- **Validator (both sides):** a daily entry is `DailyPool`, cycle `daily` **and** tab `daily`, and only a daily entry is any
+  of them (DC9 made a rule); a `stat` criterion takes only `subjects`, each `^Stat(\.[A-Za-z0-9_]+)+$` on the server and in
+  `RunStats.ALL` in Godot.
+- **`InboxPromptDto.Daily` is left out when false** (`WhenWritingDefault`), so every older prompt golden stays byte-identical.
+- **Where Godot counts** (3.3's table, with three differences): `Stat.Gear.Obtained` is counted in `_receive_equipment`
+  (every gear piece the party receives, however it came), not in `_send_taken`; `Stat.Events.Entered` counts an event room
+  entered (`_enter_cell`), so the console's `dev_open_event` does not count; `Stat.Battles.Flawless` counts only deaths: the battle's `unit_died` for a party member alive when the battle began (a member revived later still spoiled it). Not `unit_downed`, which here means an enemy hit a party weakness (content-pass H7), not a fall (user, 2026-12-13; the entry is now "Win a battle without losing a member").
+- **Tests:** `test_battle_stat_counter` became part of `test_run_stats`, which checks **each of the 21 stats where 3.3 counts it**,
+  as the exact stats an action adds: coins gained and spent (clamped to the purse), keys found (a golden key is one), a key
+  used on a door (a golden key too), shop buys (a key bought is a shop buy and keys found, never an item; a free pickup is no
+  buy), items obtained (bought or given), the armory visited and its gear (never an item), chests opened (a strongbox spends a
+  key), an event room entered, the stairs, levels gained and the skills they reach, a challenge room cleared after its last
+  wave (and its three battles won), and in a battle breaks, One More turns and ultimates for the party only (enemy moves and an
+  enemy breaking the party never count), flawless (a death in the battle spoils it, one before it does not). On a played run:
+  every stat known and positive, nothing in the snapshot or the log, reset on a new run and on a loaded snapshot; and **the
+  verifier's stats over all steps equal the client's exactly**, each on one of its step's own seqs, sorted, the same on every
+  replay, absent on a step that added none. Not covered: a food item (the fixtures have none; food is an `ItemDefinition` like
+  any item).
+- **Console:** `server challenges day pin|unpin` also takes `today` (the UTC day the server keys); `wait challenge` reads
+  `daily`; `stats` prints the current run's stats.
+- **e2e:** `daily_challenges` runs on its own catalog (`daily_challenges.challenges-catalog.json`: four dailies, three pinned),
+  so the shared fixture catalog and the `challenges` scenario's counts stay as they were. Passed with `challenges`
+  (2026-12-13): three DAILY COMPLETED! prompts, 300 gems, the unpinned daily never counted.
+- **Ruleset version:** `run_controller.gd`, `run_stats.gd`, `battle_stat_counter.gd` and the step runner are hashed rule
+  code, so the ruleset version changes with this slice (no golden replay changed: stats are never hashed).
+- The challenge row's icon map gains `daily` (the sunrise, tinted as the header's day icon).
+

@@ -24,7 +24,7 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
         var prompts = new List<InboxPromptDto>();
         await using (var select = dataSource.CreateCommand(
                          """
-                         SELECT id, challenge_id, tier, tier_count, weekly, gems, created_at, version FROM inbox_prompts
+                         SELECT id, challenge_id, tier, tier_count, weekly, gems, created_at, version, daily FROM inbox_prompts
                          WHERE player_id = $1 AND acked_at IS NULL ORDER BY id LIMIT $2
                          """))
         {
@@ -35,7 +35,7 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
             {
                 prompts.Add(new InboxPromptDto(reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt32(2),
                     reader.IsDBNull(3) ? null : reader.GetInt32(3), reader.GetBoolean(4), reader.GetInt32(5),
-                    reader.GetFieldValue<DateTimeOffset>(6), reader.GetInt64(7)));
+                    reader.GetFieldValue<DateTimeOffset>(6), reader.GetInt64(7), reader.GetBoolean(8)));
             }
         }
 

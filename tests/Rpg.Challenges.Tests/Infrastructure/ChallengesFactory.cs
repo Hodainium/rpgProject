@@ -293,6 +293,17 @@ public static class RunFacts
             FactIds.Verified(runId, seq));
     }
 
+    /// <summary>Spec daily-challenges: a verified action with the run stats its replay counted (null: a verifier without stats).</summary>
+    public static FactMessage Stats(Guid playerId, Guid runId, int seq, IReadOnlyList<(string Stat, int Count)>? stats,
+        DateTimeOffset? receivedAt = null)
+    {
+        var at = receivedAt ?? DateTimeOffset.UtcNow;
+        return Message(FactTypes.ActionVerified, playerId, runId,
+            new ActionVerified(0, seq, 1, new RunAction("buy", 1), at, at, at, RunStartedAt: at.AddMinutes(-5),
+                Stats: stats is null ? null : [.. stats.Select(s => new StatCount(s.Stat, s.Count))]),
+            FactIds.Verified(runId, seq));
+    }
+
     /// <summary>A verified run.</summary>
     public static FactMessage Run(Guid playerId, Guid runId, RunStatus status, IReadOnlyList<string> party, int floor,
         IReadOnlyList<string>? chapters = null, DateTimeOffset? endedAt = null, string structure = "run.the_descent",

@@ -137,7 +137,16 @@ public sealed class ChallengeStore(NpgsqlDataSource dataSource, ChallengeMigrati
         return await select.ExecuteScalarAsync(ct) is string[] ids ? ids : null;
     }
 
-    /// <summary>The week a fact or a read falls in, with its set and party (J8, J9).</summary>
+    /// <summary>A pinned day's ids, or null (the draw; spec daily-challenges DC5).</summary>
+    public static async Task<IReadOnlyList<string>?> PinnedDayAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
+        string dayKey, CancellationToken ct)
+    {
+        await using var select = new NpgsqlCommand("SELECT entry_ids FROM challenge_days WHERE day_key = $1", connection, transaction);
+        select.Parameters.Add(new NpgsqlParameter { Value = dayKey });
+        return await select.ExecuteScalarAsync(ct) is string[] ids ? ids : null;
+    }
+
+    /// <summary>The week (J8, J9) and the day (spec daily-challenges DC5) a fact or a read falls in, with their sets and the party.</summary>
     public async Task<WeekContext> WeekAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, CatalogVersion catalog,
         DateTimeOffset at, CancellationToken ct)
     {
@@ -145,10 +154,17 @@ public sealed class ChallengeStore(NpgsqlDataSource dataSource, ChallengeMigrati
         var pinned = await PinnedAsync(connection, transaction, key, ct);
         var set = ChallengeWeeks.WeekSet(catalog, key, pinned, options.Value.WeeklyCount);
         var party = ChallengeWeeks.DrawParty(key, catalog.WeeklyPartyPool, options.Value.WeeklyPartySize);
+        var dayKey = ChallengeWeeks.DayKey(at);
+        // No daily pool: no read of the pin table (a catalog from before the slice, or none drawn yet).
+        var day = catalog.DailyPool.Any()
+            ? ChallengeWeeks.DaySet(catalog, dayKey, await PinnedDayAsync(connection, transaction, dayKey, ct), options.Value.DailyCount)
+            : [];
         return new WeekContext(key, set.ToHashSet(StringComparer.Ordinal), party.ToHashSet(StringComparer.Ordinal))
         {
             Ordered = set,
             PartyOrdered = party,
+            DayKey = dayKey,
+            DayOrdered = day,
         };
     }
 

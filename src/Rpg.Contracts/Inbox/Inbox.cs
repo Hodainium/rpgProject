@@ -26,13 +26,16 @@ public static class InboxMailKinds
 /// <param name="Tier">The 4j tier reached; null for a boss's mark.</param>
 /// <param name="TierCount">The challenge's tier count (4j); null for a boss's mark.</param>
 /// <param name="Weekly">The fact's cycle key is an ISO week (<c>2026-W49</c>): "WEEKLY COMPLETED!".</param>
+/// <param name="Daily">Spec daily-challenges DC8 (additive): the fact's cycle key is a UTC day (<c>2026-12-13</c>): "DAILY
+/// COMPLETED!". Never true together with <paramref name="Weekly"/>.</param>
 /// <param name="Gems">Already in the wallet: the sum of the facts grouped into this prompt (I7).</param>
 /// <param name="Version">Raised by every change to the prompt (a party's later mark adds its gems, I7). The ack names the version
 /// the player saw; a changed prompt is not acknowledged and shows again with its new total (optimistic concurrency).</param>
 public sealed record InboxPromptDto(long Id, string ChallengeId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Tier,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? TierCount,
-    bool Weekly, int Gems, DateTimeOffset CreatedAt, long Version);
+    bool Weekly, int Gems, DateTimeOffset CreatedAt, long Version,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Daily = false);
 
 /// <summary>A mail message. GiftId and Gems only when gems are attached; ClaimedAt once Economy paid them.</summary>
 /// <param name="Gems">0 for text-only mail.</param>

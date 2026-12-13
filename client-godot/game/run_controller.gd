@@ -77,6 +77,9 @@ var hook_slot: int = 0
 var _choose_off := false
 ## Spec playable-demo 3.1: what run_summary() can't read from the log (coins in and out, enemies beaten). Never hashed.
 var _tally: Dictionary = {}
+## Spec daily-challenges 3.2 (slice 4l): the run stats (a RunStats tag -> count), Lyra's stat tags. Reset at the start and on
+## load_snapshot, so a step's replay counts only its own actions. Never hashed, never in a snapshot, never in the log.
+var stats: Dictionary = {}
 
 var _directive: String = ""
 var _directive_page: int = 0
@@ -296,6 +299,7 @@ func _begin_run(content_index: ContentIndex, character_ids: Array, seed_text: St
 	state.run_structure_id = structure.id
 	run_log.clear()
 	_tally = {"coinsEarned": 0, "coinsSpent": 0, "enemiesDefeated": 0}
+	stats = {}
 	for index in character_ids.size():
 		var character: CharacterDefinition = content.characters.get(StringName(str(character_ids[index])))
 		if character == null:
@@ -451,6 +455,7 @@ func _do_next_floor(chapter_id: StringName = &"") -> String:
 				return String(chapter.id)))
 		entry["chapter"] = String(chapter_id)  # only on a choice, so older logs are unchanged
 	run_log.append(entry)
+	add_stat(RunStats.FLOORS_DESCENDED)
 	if state.seeds().server_mode():
 		_request_floor_seed(state.floor_index + 1)  # spec server-authority 2.1: asked now, the rest stop hides the wait
 	# Spec playable-demo 3.11 (D29): the rest stop opens first; the next floor starts when it ends.
@@ -605,6 +610,7 @@ func _do_enter_room(index: int) -> String:
 		if not state.golden_key:
 			state.keys -= 1
 			_tally["keysSpent"] = int(_tally.get("keysSpent", 0)) + 1
+		add_stat(RunStats.KEYS_USED)  # a golden key opening a door is a key used too (user, 2026-12-13)
 		state.map.cells[index]["opened"] = true
 		party_changed.emit()
 		_send(GameplayMessageRouter.RUN_ROOM_UNLOCKED, &"Verb.Enter", &"", &"room", index, [], {"key": entry["unlock"]})
@@ -619,6 +625,7 @@ func _enter_cell(index: int) -> void:
 	var data: Dictionary = state.map.cells[index]
 	if not data["visited"] and RunWire.room_kind(data["special_tag"]) == RunWire.ARMORY_KIND:
 		_tally["armoriesVisited"] = int(_tally.get("armoriesVisited", 0)) + 1  # spec floor-rooms 6
+		add_stat(RunStats.ARMORIES_VISITED)
 	data["visited"] = true
 	room_entered.emit(index)
 	if data["cleared"]:
@@ -639,6 +646,7 @@ func _enter_cell(index: int) -> void:
 		"event":
 			state.event = {"cell": index, "event": room_content["event"], "page": 0}
 			_tally_event(StringName(str(room_content["event"])), "")
+			add_stat(RunStats.EVENTS_ENTERED)
 			event_page_shown.emit(room_content["event"], 0)
 		_:
 			_clear_room(index, false)
@@ -692,15 +700,19 @@ func _do_fight(controller: Object, gate: PresentationGate = null) -> String:
 		battle.queue_free()
 		return _stop("battle %s: %s" % [snapshot["battleId"], error])
 	current_battle = battle
+	var counter := BattleStatCounter.new(battle)  # spec daily-challenges DC3: the party's stats inside the battle
 	battle_started.emit(battle)
 	_record_battle(battle)
 	await battle.run(controller)
+	var battle_stats := counter.finish()
 	if battle.runner_error != "":
 		current_battle = null
 		var message_text := battle.runner_error
 		battle.queue_free()
 		return _stop("battle %s: %s" % [snapshot["battleId"], message_text])
 	var won := battle.outcome == Battle.VICTORY
+	for stat in battle_stats:
+		add_stat(stat, int(battle_stats[stat]))
 	_tally["lastEncounter"] = String(pending_battle["encounter"])
 	var battle_entry := {
 		"type": "battle", "floor": state.floor_index, "cell": pending_battle["cell"], "battleId": snapshot["battleId"],
@@ -778,6 +790,7 @@ func _wave_won(cell: int) -> void:
 		xp += xp_for(wave["enemies"], StringName(str(wave["encounter"])))
 	_award_xp(xp)
 	_tally["challengesCleared"] = int(_tally.get("challengesCleared", 0)) + 1
+	add_stat(RunStats.CHALLENGE_ROOMS_CLEARED)
 	_clear_room(cell, true, room_enemies(data))
 
 
@@ -881,6 +894,7 @@ func _check_levels() -> void:
 			if character != null:
 				_announce_skills(member, character, shown, before, level)
 	if gained > 0:
+		add_stat(RunStats.LEVELS_GAINED, gained)
 		_send(GameplayMessageRouter.RUN_LEVELS_GAINED, &"Verb.LevelUp", &"", &"party", gained)
 	party_changed.emit()
 
@@ -891,6 +905,7 @@ func _announce_skills(member: Dictionary, character: UnitDefinition, shown: Stri
 	for row in character.level_skills:
 		if row == null or row.ability == null or row.level <= before or row.level > level:
 			continue
+		add_stat(RunStats.SKILLS_LEARNED)
 		var ability := row.ability.instantiate() as BattleAbility
 		if ability == null:
 			continue
@@ -1165,6 +1180,7 @@ func add_keys(amount: int) -> void:
 	state.keys = clampi(state.keys + amount, 0, RunStructure.MAX_KEYS)
 	if amount > 0:
 		_tally["keysFound"] = int(_tally.get("keysFound", 0)) + state.keys - before
+		add_stat(RunStats.KEYS_FOUND, state.keys - before)
 		if _chest_rng != null:
 			_chest_gifts.append("%d key%s" % [amount, "" if amount == 1 else "s"])
 	party_changed.emit()
@@ -1174,6 +1190,7 @@ func give_golden_key() -> void:
 	if state.golden_key:
 		return
 	state.golden_key = true
+	add_stat(RunStats.KEYS_FOUND)  # a golden key counts 1 (user, 2026-12-13)
 	_send_key_found(0, true)
 	if _chest_rng != null:
 		_chest_gifts.append("a golden key")
@@ -1289,7 +1306,9 @@ func _do_open_chest(serial: int) -> String:
 	if chest.needs_key and not state.golden_key and not _has_modifier(CHEST_NO_KEY_TAG):
 		state.keys -= 1
 		_tally["keysSpent"] = int(_tally.get("keysSpent", 0)) + 1
+		add_stat(RunStats.KEYS_USED)
 	_tally["chestsOpened"] = int(_tally.get("chestsOpened", 0)) + 1
+	add_stat(RunStats.CHESTS_OPENED)
 	var outer_rng := _chest_rng
 	var outer_gifts := _chest_gifts
 	var outer_opening := _opening_chest
@@ -1615,6 +1634,7 @@ func _do_take(placement: int, slot: int) -> String:
 			pickup["taken"] = true
 			run_log.append({"type": "buy" if pickup["price"] > 0 else "take", "floor": state.floor_index,
 				"cell": state.current_cell, "placement": placement, "kind": FloorGenerator.KEYS_KIND})
+			_pickup_stats(run_log[-1], int(pickup["price"]))  # a key bought is a shop buy (user, 2026-12-13)
 			add_keys(int(pickup["keys"]))
 			_send_key_found(int(pickup["keys"]), false)
 			return ""
@@ -1630,6 +1650,7 @@ func _do_take(placement: int, slot: int) -> String:
 			if pickup.has("priceItem"):
 				entry["slot"] = payer  # who pays the curse; only on priced armor, so older logs are unchanged
 			run_log.append(entry)
+			_pickup_stats(entry, int(pickup["price"]))
 			var piece: EquipmentDefinition = content.equipment[pickup["item"]]
 			_receive_equipment(piece)
 			_send_taken(entry["type"], payer, piece, pickup)
@@ -1646,12 +1667,26 @@ func _do_take(placement: int, slot: int) -> String:
 		var paid_with_item: bool = pickup.has("priceItem")
 		run_log.append({"type": "buy" if pickup["price"] > 0 or paid_with_item else "take", "floor": state.floor_index,
 			"cell": state.current_cell, "placement": placement, "slot": slot})
+		_pickup_stats(run_log[-1], int(pickup["price"]))
 		_receive_item(slot, item)
 		_send_taken(run_log[-1]["type"], slot, item, pickup)
 		if paid_with_item:
 			_pay_with_item(slot, pickup["priceItem"])
 		return ""
 	return "no such pickup"
+
+
+## Spec daily-challenges 3.3: a pickup's coins and, when it was bought (coins or an item), the shop buy.
+func _pickup_stats(entry: Dictionary, price: int) -> void:
+	add_stat(RunStats.COINS_SPENT, price)
+	if entry["type"] == "buy":
+		add_stat(RunStats.SHOP_BOUGHT)
+
+
+## Spec daily-challenges 3.2: adds `amount` to a run stat (a RunStats tag); nothing for 0 or less. Never hashed or logged.
+func add_stat(stat: StringName, amount: int = 1) -> void:
+	if amount > 0:
+		stats[stat] = int(stats.get(stat, 0)) + amount
 
 
 ## "" when the member in `slot` can hold the item, else why not.
@@ -1909,6 +1944,7 @@ func _capacity_with(member: Dictionary, use_slots: Array) -> int:
 
 
 func _receive_equipment(piece: EquipmentDefinition) -> void:
+	add_stat(RunStats.GEAR_OBTAINED)  # taken, bought or given (spec daily-challenges 3.3)
 	state.armor.append(piece.id)
 	if not state.seen_items.has(piece.id):
 		state.seen_items.append(piece.id)
@@ -2135,6 +2171,7 @@ func add_coins(amount: int) -> void:
 		_chest_gifts.append("%d coin%s" % [amount, "" if amount == 1 else "s"])
 	if not _tally.is_empty():
 		_tally["coinsEarned" if amount > 0 else "coinsSpent"] += absi(state.coins - before)
+	add_stat(RunStats.COINS_GAINED if amount > 0 else RunStats.COINS_SPENT, absi(state.coins - before))
 	party_changed.emit()
 
 
@@ -3119,6 +3156,7 @@ func snapshot() -> Dictionary:
 ## the screens once whoever loads it is ready. "" or the error.
 func load_snapshot(content_index: ContentIndex, saved: Dictionary, card_pool: Variant = null) -> String:
 	var error := RunSnapshot.restore(self, content_index, saved, card_pool)
+	stats = {}  # spec daily-challenges 3.2: a step counts only its own actions
 	if error != "":
 		return _stop("resume: " + error)
 	return ""
@@ -3252,6 +3290,8 @@ func _notify(text: String, tags: Array = []) -> void:
 
 ## Message.Run.ItemTaken for a pickup, a purchase or a gift (`kind` "take", "buy" or "gift") by the member in `slot`.
 func _send_taken(kind: String, slot: int, item: Resource, pickup: Dictionary) -> void:
+	if item is ItemDefinition:
+		add_stat(RunStats.ITEMS_OBTAINED)  # an item taken, bought or given, food included (gear: _receive_equipment)
 	var data := {"targetName": item.display_name}
 	# Spec ff7-ui 2.2: what a pickup toast shows (who got it, its rarity and what it does).
 	var member := state.member(slot)

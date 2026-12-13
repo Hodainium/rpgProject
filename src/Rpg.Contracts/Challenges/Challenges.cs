@@ -9,21 +9,26 @@ namespace Rpg.Contracts.Challenges;
 /// <summary>The screen's tabs (spec 3.3, user 2026-12-06): a small fixed set.</summary>
 public static class ChallengeTabs
 {
+    /// <summary>Spec daily-challenges DC9: the day's set, the screen's first tab.</summary>
+    public const string Daily = "daily";
     public const string Weekly = "weekly";
     public const string Kills = "kills";
     public const string Bosses = "bosses";
     public const string Completions = "completions";
 
-    public static readonly IReadOnlyList<string> All = [Weekly, Kills, Bosses, Completions];
+    public static readonly IReadOnlyList<string> All = [Daily, Weekly, Kills, Bosses, Completions];
 }
 
-/// <summary>A challenge's cycle (J7): once ever, or once per ISO week (Monday 00:00 UTC).</summary>
+/// <summary>A challenge's cycle (J7): once ever, once per ISO week (Monday 00:00 UTC), or once per UTC day (spec daily-challenges DC4).</summary>
 public static class ChallengeCycles
 {
     public const string Once = "once";
     public const string Weekly = "weekly";
 
-    public static readonly IReadOnlyList<string> All = [Once, Weekly];
+    /// <summary>The UTC day, key <c>2026-12-13</c>, ends 00:00 UTC (spec daily-challenges DC4).</summary>
+    public const string Daily = "daily";
+
+    public static readonly IReadOnlyList<string> All = [Once, Weekly, Daily];
 }
 
 /// <summary>What a criterion counts (J3): a small fixed set, so it is also a metric label.</summary>
@@ -47,11 +52,14 @@ public static class CriterionTypes
     /// <summary>A verified Won run (+1), no filters.</summary>
     public const string Clears = "clears";
 
-    public static readonly IReadOnlyList<string> All = [Kill, RunWon, FloorReached, Milestone, RunEnded, Clears];
+    /// <summary>Spec daily-challenges DC2: run stats (<c>Stat.*</c> ids, any of, summed) an action added, as the replay counted them.</summary>
+    public const string Stat = "stat";
+
+    public static readonly IReadOnlyList<string> All = [Kill, RunWon, FloorReached, Milestone, RunEnded, Clears, Stat];
 }
 
 /// <summary>One criterion: what is counted. Every filter is optional; all given filters must match. Ids only, never rules.</summary>
-/// <param name="Subjects">kill: enemy ids (any of); milestone: milestone ids (any of).</param>
+/// <param name="Subjects">kill: enemy ids (any of); milestone: milestone ids (any of); stat: stat ids (any of, summed).</param>
 /// <param name="PartyIncludes">run_won: every id is in the winning party.</param>
 /// <param name="PartySize">run_won: the party has exactly this many characters.</param>
 /// <param name="Chapters">run_won / floor_reached: the route went through all of these.</param>
@@ -74,13 +82,15 @@ public sealed record ChallengeCriterion(string Type,
 /// <param name="TitleKey">Resolved by the client from content; the id when unknown.</param>
 /// <param name="WeeklyPool">One of the weekly pool the week's set is drawn from (J8).</param>
 /// <param name="Always">In every week's set (The Week's Party, J8).</param>
+/// <param name="DailyPool">Spec daily-challenges DC5: one of the daily pool the day's set is drawn from (only, and every, daily entry).</param>
 public sealed record ChallengeEntry(string Id, string Tab, string Cycle, ChallengeCriterion Criterion, IReadOnlyList<long> Tiers,
     string RewardRule = "standard",
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Group = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TitleKey = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? IconKey = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool WeeklyPool = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Always = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Always = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DailyPool = false);
 
 /// <summary>
 /// PUT /api/v1/admin/challenges/catalog (<c>economy-admin</c>): a new catalog version, the Godot export
@@ -100,14 +110,26 @@ public sealed record ChallengeRewardRuleResponse(string RuleId, string Currency,
 /// <summary>PUT /api/v1/admin/challenges/weeks/{weekKey}: pins a week's set by hand (an event); DELETE unpins (J8).</summary>
 public sealed record ChallengeWeekRequest(IReadOnlyList<string> EntryIds);
 
+/// <summary>
+/// PUT /api/v1/admin/challenges/days/{dayKey} (<c>economy-admin</c>): pins a day's set by hand; DELETE unpins (spec
+/// daily-challenges DC5, as <see cref="ChallengeWeekRequest"/>).
+/// </summary>
+public sealed record ChallengeDayRequest(IReadOnlyList<string> EntryIds);
+
 /// <summary>GET /api/v1/challenges: this week's set, the week's party and every catalog entry with the player's progress (J15).</summary>
 /// <param name="WeekKey">The ISO week, <c>2026-W49</c>.</param>
 /// <param name="WeekEndsAt">The next Monday 00:00 UTC.</param>
 /// <param name="WeekParty">This week's drawn party (J9), sorted as the draw ranks them.</param>
 /// <param name="Weekly">This week's set (drawn or pinned), with progress in this week's cycle.</param>
-/// <param name="Challenges">Every other entry, by id.</param>
+/// <param name="Challenges">Every once entry, by id.</param>
+/// <param name="DayKey">Spec daily-challenges 3.1 (additive): the UTC day, <c>2026-12-13</c>.</param>
+/// <param name="DayEndsAt">The next 00:00 UTC.</param>
+/// <param name="Daily">The day's set (drawn or pinned), with progress in the day's cycle; empty when the catalog has no daily pool.</param>
 public sealed record ChallengesResponse(string WeekKey, DateTimeOffset WeekEndsAt, IReadOnlyList<string> WeekParty,
-    IReadOnlyList<ChallengeProgressDto> Weekly, IReadOnlyList<ChallengeProgressDto> Challenges);
+    IReadOnlyList<ChallengeProgressDto> Weekly, IReadOnlyList<ChallengeProgressDto> Challenges,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DayKey = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? DayEndsAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ChallengeProgressDto>? Daily = null);
 
 /// <summary>One entry and the player's counter in its current cycle.</summary>
 /// <param name="TiersDone">Tiers whose threshold the counter reached.</param>
