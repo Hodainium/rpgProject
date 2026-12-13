@@ -81,7 +81,7 @@ change log together.
 | 5k. `run-completion` | ✅ Done, playtested (merged 2026-12-12: #151, and #152 the summary cache's change counter, split out; spec synced 2026-12-12). Every wait in a run says "Waiting for the server…"; every run end, won or lost, waits until the server says it is final (`RunSummaryResponse.final`) before its end screen; a run finished offline is kept, New run warns and Continue completes it; Go offline on the stairs' and the end's waits after `go_offline_after_seconds`. No "Run completed!" screen (scope cut, user 2026-12-12). Open: its Grafana panel (slice 6) and five small client tests (spec section 9) | 2026-12-12 |
 | 6. `observability` | 🔨 PR 1 (traces: Tempo, the two trace fixes, `godot.replay`, trace ids in logs, exemplars, e2e `traces`) merged #155 (2026-12-13); PR 2 (the Overview and one dashboard per team, the store exporters, Tempo's service graph, five alerts, step `kind` and `error_code="2002"`, dashboards-as-code tests) built 2026-12-13 on `feat/observability-dashboards` (spec section 10); PR 3 (the `TracesNotExported` alert and the `rpg_trace_export_enabled` gauge, spec section 11) built 2026-12-13 on `feat/observability-trace-alert`. 📝 Spec reviewed (`specs/observability.md`, 2026-12-12; Tempo, console logs, dashboards per team, all three store exporters, service graph) | |
 | 6b. `keycloak-theme` | ✅ Done (merged 2026-12-13, #159; look approved by the user on the live pages) (`specs/keycloak-theme.md`; a CSS-only login theme extending `keycloak.v2` on both realms: the game's window card, blue buttons, gold links, Chakra Petch, the realms renamed "rpgDemo", the loopback page styled too, on every player-facing page; `keycloak_reimport.sh --settings`; emails and consoles not themed; look approved on the demo canvas 2026-12-13) | 2026-12-13 |
-| 7. `live-dashboard` | ⬜ Not started | |
+| 7. `live-dashboard` | 📝 Spec reviewed, designs approved (`specs/live-dashboard.md`, 2026-12-13; canvas https://claude.ai/artifact/GtMQPtDPnivnRR22FAzt1a): a React/TS dashboard served by Analytics, reading only Analytics (no Runs, no Prometheus); live numbers from its projections; display names from Economy's session fact; Grafana keeps operations | 2026-12-13 |
 | 7b. `data-retention` | ⬜ Not started | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
 | 9. `ruleset-versioning` | ⬜ Not started | |
@@ -384,6 +384,10 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
 - 2026-12-13: 6b `keycloak-theme` added after 6 (user): the game's look on Keycloak's player-facing pages; spec written.
 - 2026-12-13: 6b merged (#159). 4l `daily-challenges` added next, before 7 (user): 3 daily challenges a day for everyone, from a pool; spec in a new chat.
 - 2026-12-13: 4l `daily-challenges` built on `feat/daily-challenges` (spec #160): verifier-reported run stats on `ActionVerified.Stats`, the daily cycle, draw and day pin, the Inbox's `daily` flag, the Daily tab; all 25 pool entries (user).
+- 2026-12-13: 7 `live-dashboard` spec reviewed (user): the "### 7." section predates the service split and is replaced by the spec. The
+  dashboard reads only Analytics (Analytics serves the page too; no nginx, no CORS), never the Runs API or Prometheus; operational
+  signals (presence, backlog, service health) stay in Grafana; display names reach Analytics on Economy's `PlayerSessionStarted`;
+  two API replicas behind a balancer move to 8 `load-and-chaos`.
 
 
 ## Design tuning: any time, not just in breaks
@@ -1057,6 +1061,7 @@ in place of RabbitMQ since spec `kafka-jobs`). Metrics: verify latency, queue ag
 as code, including **battles per minute against server load** (CPU, memory, latency, queue age) on one panel.
 
 ### 7. `live-dashboard`
+**Superseded by `specs/live-dashboard.md` (reviewed 2026-12-13).** The text below is the pre-split plan, kept for history.
 React/TS `web-dashboard` that **polls** the API (no push channel: SignalR dropped, user 2026-11-28; the game already polls
 its verdicts): a live feed of battles, packs opened and rollbacks, read from the tables (`battle_sessions`, `pack_openings`,
 `run_rollbacks`; spec `drop-kafka`).
@@ -1089,6 +1094,8 @@ verifier core, uploads per second until the Postgres primary saturates, run size
 spike and the recovery time. Every step of the target architecture is then measured against it. **Folded into 4i
 `kafka-jobs` (user, 2026-11-29):** a fixed server-mode bot workload (`tools/load_baseline.sh`, spec `kafka-jobs` 5.3) on
 RabbitMQ and on Kafka, measured 2026-11-30 (spec `kafka-jobs` 5.4). Locust and the full chaos runs stay here.
+- **From slice 7 (user, 2026-12-13):** two replicas behind a load balancer (moved from 7, spec `live-dashboard` L14), and how the
+  dashboard's files reach a containerized Analytics (baked into the image or a mounted volume, spec `live-dashboard` L3).
 - **From slice 6 (user, 2026-12-13):** decide on Tempo 3.x only if these runs need it (spec `observability` D9).
 - **Consideration: verifier cost per battle.** Measured 2026-10-21 on the ult fixture battles (headless 4.7.2 mono):
   one state hash 0.3–0.4 ms, so the per-party-action checkpoints took ~5 ms of a ~12 ms simulation (30–50%). Almost
