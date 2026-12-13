@@ -11,7 +11,7 @@ The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12
 4. **8 `load-and-chaos`**
 5. **9 `ruleset-versioning`**
 
-(User, 2026-12-12, after 5k.) Design for 1: not written yet (`/spec observability`). Built and **awaiting the user's playtest**, any time alongside:
+(User, 2026-12-12, after 5k.) Design for 1: `specs/observability.md`, reviewed 2026-12-12, ready for `/implement`. Built and **awaiting the user's playtest**, any time alongside:
 1f4 `event-items`, 5f `upload-compression`, 5h `item-power`, 5i `level-cap`, 5j `second-pack`, 5j2 `descent-lifebinder`.
 **Claude keeps this list current:** when a slice is done, remove it; when the order changes, change it here and in the
 change log together.
@@ -78,7 +78,7 @@ change log together.
 | 5d2. `hash-id-lists` | ✅ Done, playtested 2026-11-22 (PR #86, `feat/hash-id-lists` (`specs/hash-id-lists.md`; run hash `run-v3`: the snapshot encoded one to one (`RunCanonical`, `RunHash`), so merged or split ids hash differently; H12: steps and resumes start from the verifier's own checkpoint state (`run_actions.verified_snapshot`, migration 0013); Godot 1226, .NET 625, e2e `snapshot_ids_forged`) | 2026-11-22 |
 | 5f. `upload-compression` | 🔨 Built 2026-11-22, awaiting playtest (`specs/upload-compression.md`, synced to the build; the rate-limit token taken before a body is inflated; one demo floor measured 13.9x on actions, the Descent measurement to do; Brotli Optimal on the client's uploads, measured at 47x on real 50-action batches (185 KB → 3 KB, 0.36 ms); request decompression on the server with per-endpoint limits (8 MB actions and end, 64 KB elsewhere) against zip bombs; checkpoints stay as often as today: they keep steps short and the stairs gate quick; storage is retention's job, 7b) | 2026-11-22 |
 | 5k. `run-completion` | ✅ Done, playtested (merged 2026-12-12: #151, and #152 the summary cache's change counter, split out; spec synced 2026-12-12). Every wait in a run says "Waiting for the server…"; every run end, won or lost, waits until the server says it is final (`RunSummaryResponse.final`) before its end screen; a run finished offline is kept, New run warns and Continue completes it; Go offline on the stairs' and the end's waits after `go_offline_after_seconds`. No "Run completed!" screen (scope cut, user 2026-12-12). Open: its Grafana panel (slice 6) and five small client tests (spec section 9) | 2026-12-12 |
-| 6. `observability` | ⬜ Not started | |
+| 6. `observability` | 📝 Spec reviewed (`specs/observability.md`, 2026-12-12; Tempo, console logs, dashboards per team, all three store exporters, service graph) | |
 | 7. `live-dashboard` | ⬜ Not started | |
 | 7b. `data-retention` | ⬜ Not started | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots) | |
