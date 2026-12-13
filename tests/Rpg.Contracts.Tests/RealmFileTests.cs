@@ -197,6 +197,25 @@ public class RealmFileTests
         }
     }
 
+    /// <summary>
+    /// Spec keycloak-theme K1, K4, K6: both realms show the game's login theme and the name "rpgDemo" (header, tab, mails);
+    /// emails and the account console keep Keycloak's own themes.
+    /// </summary>
+    [Theory]
+    [InlineData("rpg")]
+    [InlineData("rpg-test")]
+    public void Realm_UsesTheGamesLoginThemeAndName(string name)
+    {
+        var realm = Realm(name);
+        Assert.Equal("rpg", (string?)realm["loginTheme"]);
+        Assert.Equal("rpgDemo", (string?)realm["displayName"]);
+        Assert.Equal("rpgDemo", (string?)realm["smtpServer"]!["fromDisplayName"]);
+        Assert.False(realm.ContainsKey("displayNameHtml"), "the header must come from displayName (K4)");
+        Assert.False(realm.ContainsKey("emailTheme"));
+        Assert.False(realm.ContainsKey("accountTheme"));
+        Assert.False(realm.ContainsKey("adminTheme"));
+    }
+
     private static JsonObject Client(JsonObject realm, string clientId) =>
         realm["clients"]!.AsArray().Single(c => (string)c!["clientId"]! == clientId)!.AsObject();
 

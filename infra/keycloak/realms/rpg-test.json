@@ -1,6 +1,7 @@
 {
   "realm": "rpg-test",
-  "displayName": "RPG (test)",
+  "displayName": "rpgDemo",
+  "loginTheme": "rpg",
   "enabled": true,
   "sslRequired": "external",
   "registrationAllowed": true,
@@ -26,7 +27,7 @@
     "host": "${KC_SMTP_HOST:mailpit}",
     "port": "${KC_SMTP_PORT:1025}",
     "from": "no-reply@rpg.local",
-    "fromDisplayName": "RPG"
+    "fromDisplayName": "rpgDemo"
   },
   "registrationFlow": "registration with password",
   "authenticationFlows": [

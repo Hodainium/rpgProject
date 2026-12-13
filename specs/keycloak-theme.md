@@ -1,6 +1,6 @@
 # Spec: keycloak-theme (slice 6b): the game's look on every Keycloak page a player sees
 
-Status: **📝 Spec written 2026-12-13; reviewed, every question answered (section 7); ready for `/implement`.** A small slice after 6 `observability` (user,
+Status: **🔨 Built 2026-12-13 on `spec/keycloak-theme` (section 8); the deviations approved by the user and the 6.3 checks run the same day; the look approved by the user on the live pages (2026-12-13); spec reviewed the same day (section 7).** A small slice after 6 `observability` (user,
 2026-12-13). The look was approved on a four-page demo canvas the same day:
 https://claude.ai/artifact/23dQyP4bZ2g3nhVSweRaCP (blue buttons, the "rpgDemo" header, gold links, the window gradient,
 Chakra Petch). No game code, no wire contract, no table, no new service.
@@ -146,3 +146,50 @@ No golden vectors: nothing deterministic or hashed changes.
   menu, from a headless `dev_run` capture) and of the themed sign-in page, samples the card gradient stops, border, button
   fill and border, link and text colours in both, and reports the pairs; any difference beyond rounding is fixed before
   the user's look check.
+
+## 8. Implementation notes (2026-12-13)
+
+Verified on the pinned 26.8.2 (a throwaway container with the realms and the theme mounted, and the theme jar read from
+the image):
+- **K2:** `styles=css/styles.css css/rpg.css` serves the first from `keycloak.v2` (the page links
+  `/resources/{ver}/login/rpg/css/styles.css`, answered 200); `stylesCommon` (PatternFly v5) is inherited unchanged.
+- **K4:** keycloak.v2's header prints `msg("loginTitleHtml", realm.displayNameHtml)`, and the realm bean falls back to
+  `displayName` when `displayNameHtml` is unset: the header and the tab ("Sign in to rpgDemo") show the new name.
+  `RealmFileTests` now also pins that neither realm sets `displayNameHtml`.
+- **K7:** `darkMode=false` is read on 26.8.2: the page's `color-scheme` is `light` and the dark-mode script is not rendered.
+- **K8:** `start-dev` serves theme files uncached (a CSS edit shows on the next request); no extra env.
+- **K9:** `--settings` printed the three changes per realm on a realm set back to the old values, kept its accounts, and
+  a second run printed `nothing to change`. Env placeholders in `smtpServer` are handled per key: a key whose file
+  value holds `${...}` keeps the running value (Keycloak resolved it from its own env at import), the others are compared.
+- **F1, F4:** the error page (unknown `client_id`) is themed too but answers **400**, not 200; `ThemedPagesTests` expects
+  that. Fonts are served as `application/octet-stream` (browsers load them; the test checks 200 and a body).
+
+Built: the theme folder (`theme.properties`, `rpg.css`, the two fonts and `OFL.txt`), `loginTheme` / `displayName` /
+`fromDisplayName` in both realm files, the compose mount, the fixture mapping, the loopback page (`NativeSignIn.Page`:
+inline CSS, system font), `--settings`, the `CREDITS.md` line, the note in `specs/dev-tools.md`. Tests: `RealmFileTests.
+Realm_UsesTheGamesLoginThemeAndName`, `KeycloakThemeFileTests` (6 tests), `KeycloakAuthTests.ThemedPages_LinkTheGames
+Stylesheet_AndItsFilesAreServed` (in the class, not a class of its own, so it shares the container), `NativeSignInTests.
+Pages_AreThemedInline_AndLoadNothing`.
+
+The look, beyond the canvas: every PatternFly message box (error, warning, info, success) is a dark tint of its colour
+with white text and its coloured icon, since the stock warning box (cream) made white text unreadable. The card's border
+and ring are 2px, as `UIWindowStyle` and the canvas have them (K3 said 1px). Colours compared value by value with
+`ui_theme.tres` and `UIWindowStyle` (window stops, `middle_at` 0.55, border, ring, radius 7; the toggle button's fill,
+border, hover and radius 4; gold): all equal. Screenshots of every K1 page at desktop and phone width (390 px, rendered
+in an iframe because headless Edge will not lay out below about 500 px) are in `H:\claudeOutShots\2026-12-13 keycloak-theme\`.
+
+Approved by the user (2026-12-13), beyond the spec: **both** realms are named "rpgDemo" (`rpg-test` was "RPG (test)", which
+the survey missed); every message box is a dark tint of its colour; the card's border and ring are 2px; the error page's
+400.
+
+Gate 6.3, run 2026-12-13:
+- **`--settings` on the user's Keycloak:** printed `displayName`, `loginTheme` and `smtpServer.fromDisplayName` for each
+  realm; a second run printed `nothing to change` for both; the 116 `rpg-test` accounts were all kept (counted in
+  Keycloak's Postgres before and after), and a test-tools account signed in afterwards; the `rpg` realm's sign-in page
+  reads "Sign in to rpgDemo" and links `rpg.css`.
+- **Q6 colour check** (the main menu from `dev_run --window`, the `rpg` realm's sign-in page from headless Edge, sampled
+  down each card's centre): border #d8dbe6, ring #4b5276, gradient top #3a4fb8, 55% #1b2577, bottom #121a5a, equal in
+  both; on the page the button fill #1b2577, its border #9aa2d4, the links #ffe28a and the text #ffffff, the values of
+  `ui_theme.tres`. One fix came out of it: the CSS gradient ran under the inner ring, so its stops now sit 2px in
+  (`#3a4fb8 2px … #121a5a calc(100% - 2px)`), in `rpg.css` and the loopback page, as `UIWindowStyle` starts its fill
+  inside the ring. The game draws its border and ring 1px at a 1280x720 window (its UI scales); the page keeps 2px.

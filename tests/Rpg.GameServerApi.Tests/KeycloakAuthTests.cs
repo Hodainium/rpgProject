@@ -374,6 +374,59 @@ public sealed class KeycloakAuthTests(StackFixture stack, KeycloakFixture keyclo
         }
     }
 
+    /// <summary>
+    /// Spec keycloak-theme 6.2 (F1, F4): the sign-in, registration, reset and error pages render through the game's theme
+    /// (the realm's name in the header, our stylesheet after the parent's, no template error), and the stylesheet and fonts
+    /// it loads are served. Keycloak answers its error page with 400.
+    /// </summary>
+    [Fact]
+    public async Task ThemedPages_LinkTheGamesStylesheet_AndItsFilesAreServed()
+    {
+        var oidc = await GameClientAsync();
+        using var pending = NativeSignIn.Begin(oidc, ["openid"]);
+        using var browser = new TestBrowser();
+        var pages = new List<(string Name, string Html)>();
+        await browser.OpenAsync(pending.AuthorizeUrl, pending.RedirectUri, Ct);
+        pages.Add(("sign-in", browser.Page));
+        await browser.FollowAsync("login-actions/registration", pending.RedirectUri, Ct);
+        pages.Add(("registration", browser.Page));
+        await browser.OpenAsync(pending.AuthorizeUrl, pending.RedirectUri, Ct);
+        await browser.FollowAsync("login-actions/reset-credentials", pending.RedirectUri, Ct);
+        pages.Add(("reset", browser.Page));
+        using (var error = await _http.GetAsync(
+                   $"{keycloak.TestRealm}/protocol/openid-connect/auth?client_id=no-such-client&response_type=code&scope=openid&redirect_uri=x", Ct))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, error.StatusCode);
+            pages.Add(("error", await error.Content.ReadAsStringAsync(Ct)));
+        }
+
+        string? stylesheet = null;
+        foreach (var (name, html) in pages)
+        {
+            var link = System.Text.RegularExpressions.Regex.Match(html, "href=\"(/resources/[^\"]+/login/rpg/css/rpg\\.css)\"");
+            Assert.True(link.Success, $"the {name} page does not link rpg.css");
+            var parent = html.IndexOf("/login/rpg/css/styles.css", StringComparison.Ordinal);
+            Assert.True(parent >= 0 && parent < link.Index, $"the {name} page does not load the parent's stylesheet before ours");
+            Assert.Contains(">rpgDemo<", html);
+            Assert.DoesNotContain("FreeMarker", html, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("pf-v5-theme-dark", html);   // K7: darkMode=false
+            stylesheet ??= link.Groups[1].Value;
+        }
+
+        Assert.NotNull(stylesheet);
+        using var css = await _http.GetAsync(keycloak.BaseUrl + stylesheet, Ct);
+        Assert.Equal(HttpStatusCode.OK, css.StatusCode);
+        Assert.Equal("text/css", css.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("ChakraPetch-Bold.ttf", await css.Content.ReadAsStringAsync(Ct));
+        var resources = keycloak.BaseUrl + stylesheet[..stylesheet.LastIndexOf("/css/", StringComparison.Ordinal)];
+        foreach (var file in new[] { "css/styles.css", "fonts/ChakraPetch-SemiBold.ttf", "fonts/ChakraPetch-Bold.ttf", "fonts/OFL.txt" })
+        {
+            using var served = await _http.GetAsync($"{resources}/{file}", Ct);
+            Assert.True(served.StatusCode == HttpStatusCode.OK, $"{file}: {served.StatusCode}");
+            Assert.True((await served.Content.ReadAsByteArrayAsync(Ct)).Length > 0, $"{file} is empty");
+        }
+    }
+
     /// <summary>Where the browser stopped, and the page's visible text (no head, no markup), for a failure message.</summary>
     private static string Shown(TestBrowser browser)
     {

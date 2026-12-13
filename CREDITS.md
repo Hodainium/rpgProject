@@ -84,7 +84,7 @@ The game's sounds come from these packs. Every file was trimmed, converted to mo
 
 ## Fonts
 
-- Chakra Petch, by The Chakra Petch Project Authors (https://github.com/m4rc1e/Chakra-Petch). SIL Open Font License 1.1 (`client-godot/presentation/demo/ui/fonts/OFL.txt`).
+- Chakra Petch, by The Chakra Petch Project Authors (https://github.com/m4rc1e/Chakra-Petch). SIL Open Font License 1.1 (`client-godot/presentation/demo/ui/fonts/OFL.txt`). The Keycloak login theme ships a copy of the SemiBold and Bold files with the licence beside them (`infra/keycloak/themes/rpg/login/resources/fonts/`).
 - Cinzel, by The Cinzel Project Authors (https://github.com/NDISCOVER/Cinzel), used for card and pack names. SIL Open Font License 1.1 (`client-godot/presentation/demo/ui/fonts/Cinzel-OFL.txt`).
 
 ## Icons
