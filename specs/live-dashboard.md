@@ -3,7 +3,8 @@
 Status: **📝 draft 2026-12-13, revised three times the same day after the user's review**: (1) the dashboard never touches the
 Runs server; (2) it reads **only Analytics' own data**, no Prometheus: live numbers come from Analytics' projections and
 operations stay in Grafana (L1, L7); (3) **Analytics serves the dashboard itself**, so there is one origin and no nginx
-and no CORS (L3); then display names (L17) and the Flags page added. **Designs approved by the user (2026-12-13)** on the
+and no CORS (L3); then display names (L17) and the Flags page added; then the site baked
+into the Analytics image, with its settings read at start (L18). **Designs approved by the user (2026-12-13)** on the
 design canvas: https://claude.ai/artifact/GtMQPtDPnivnRR22FAzt1a. The Flags page's highlights decided (user, 2026-12-13,
 L12). Roadmap slice 7. Reworks the roadmap's slice 7 text, which
 predates the service split (see "What changed since the roadmap text" below). Builds on 4b `game-analytics` (the read
@@ -46,7 +47,7 @@ What changed since the roadmap text:
 |---|---|---|---|
 | L1 | Dashboard and Grafana: two audiences | **The dashboard is the product view; Grafana stays the operations view.** The dashboard shows **what players are doing**: who has been active in the last minutes, a live feed of game events, the analytics areas as ranked tables, leaderboards, and (for `ops-admin`) the review flags. It shows **nothing operational** (no service health, no backlog, no presence, no Prometheus data); an **"Open Grafana" button** in the header takes an operator there | Grafana already shows and alerts on service health, presence and the backlog (slice 6); repeating them in React would be a second Grafana. Grafana cannot show the analytics areas or a player-level feed without reading Analytics' database across a service boundary. Each tool answers the questions of its own audience from its own store |
 | L2 | Stack | **React 19 + TypeScript + Vite** in `web-dashboard/`, **TanStack Query** for every read (its `refetchInterval` is the poll loop), **React Router**, **zod** to parse every response, **oidc-client-ts** for sign-in, **one chart library, Recharts**, only for the 24-hour chart. Plain CSS with the game's tokens, no component kit. Node pinned in `.nvmrc` (22 LTS) and `engines`; `package-lock.json` committed; versions pinned at implement time | The roadmap fixed React/TS. TanStack Query gives polling, backoff, pause-on-hidden and cache without hand-written loops. zod makes a contract drift fail loudly (L15). Tables are the main view; one chart does not justify a large kit |
-| L3 | Who serves the dashboard | **Analytics serves it** (the backend-for-frontend pattern): ASP.NET Core's static files and a fallback to `index.html` for page paths, from the folder `Analytics:DashboardPath` (`web-dashboard/dist`; empty or missing → no site, the API as today). The page and `/api/v1/analytics/*` share one origin (`http://127.0.0.1:5200`), so **no CORS, no proxy, no new container**. The page files are anonymous (sign-in happens in the page); every API route keeps its role check; the fallback never answers under `/api/`, `/health/` or `/metrics`. `index.html` carries a strict Content-Security-Policy (scripts and connections only from its own origin and Keycloak). **Dev only:** `vite dev` on `127.0.0.1:5173` with live reload, proxying `/api/v1/analytics/` to :5200. **The dashboard sends no request to the Runs API, Prometheus or any other service**; only Keycloak sees the browser's origin (its token endpoint), through `webOrigins` on the new client | The dashboard is the Analytics team's product view and talks to nothing else, so it ships from the service that owns it: one deploy, one origin. In a production setup with a shared ingress or API gateway, path routing on one host would do the same job; we have no such platform layer, and a dashboard-only nginx would be infrastructure for one page. Analytics exists so that reporting never loads the game server (4b G1/G2): the dashboard stays up when Runs, Kafka or the observability stack is down. **Updating the site needs no Analytics restart:** the files are read from the folder at request time, so `tools/dashboard.sh build` puts a new version live (`index.html` sent with `Cache-Control: no-cache`, the hashed assets with `immutable`, so browsers pick it up on the next load). No upload endpoint: a route that replaces the JavaScript staff run with admin tokens would be a deployment pipeline with a stored-XSS risk, and each replica has its own disk. When Analytics runs as a container (slice 8), the files are either baked into the image (one versioned release, rollback by tag) or mounted as a volume (deployed on their own); decided there. Trade-off: if Analytics is down the page cannot load either (F2)
+| L3 | Who serves the dashboard | **Analytics serves it** (the backend-for-frontend pattern): ASP.NET Core's static files and a fallback to `index.html` for page paths, from the folder `Analytics:DashboardPath` (`web-dashboard/dist`; empty or missing → no site, the API as today). The page and `/api/v1/analytics/*` share one origin (`http://127.0.0.1:5200`), so **no CORS, no proxy, no new container**. The page files are anonymous (sign-in happens in the page); every API route keeps its role check; the fallback never answers under `/api/`, `/health/` or `/metrics`. `index.html` carries a strict Content-Security-Policy (scripts and connections only from its own origin and Keycloak). **Dev only:** `vite dev` on `127.0.0.1:5173` with live reload, proxying `/api/v1/analytics/` to :5200. **The dashboard sends no request to the Runs API, Prometheus or any other service**; only Keycloak sees the browser's origin (its token endpoint), through `webOrigins` on the new client | The dashboard is the Analytics team's product view and talks to nothing else, so it ships from the service that owns it: one deploy, one origin. In a production setup with a shared ingress or API gateway, path routing on one host would do the same job; we have no such platform layer, and a dashboard-only nginx would be infrastructure for one page. Analytics exists so that reporting never loads the game server (4b G1/G2): the dashboard stays up when Runs, Kafka or the observability stack is down. **How the site is shipped: L18.** No upload endpoint: a route that replaces the JavaScript staff run with admin tokens would be a deployment pipeline with a stored-XSS risk, and each replica has its own disk. Trade-off: if Analytics is down the page cannot load either (F2)
 | L4 | Other services | **Untouched, but for one field.** No proxy, no endpoint, no presence change in Runs; no change in Inbox, Challenges, the verifier or the observability stack. Economy adds the player's display name to a fact it already publishes (L17) | Everything else the dashboard needs is already in Analytics as facts |
 | L5 | Sign-in | **A new public client `rpg-dashboard`** in both realms: Authorization Code + PKCE (S256), redirect URIs `http://127.0.0.1:5200/*` (served by Analytics) and `http://127.0.0.1:5173/*` (Vite dev), `webOrigins` the same two, the `rpg-api` audience and `roles` mappers as on `rpg-game`, refresh-token rotation on. **Tokens in memory only** (oidc-client-ts `InMemoryWebStorage`); a reload signs in again silently while the Keycloak session lives. The dashboard needs **`analytics-reader` or `ops-admin`**; a signed-in account without either sees one "No access" page. The login pages wear the 6b theme already | Same realm, own client: player-auth section 9 expected exactly this. Memory-only tokens keep them out of `localStorage` (XSS). PKCE is the standard for a browser app. Analytics already validates these tokens (the shared `PlayerAuth`) |
 | L6 | A staff account | **`tools/dashboard_user.sh <username>`** (dev only): creates or updates a user in realm `rpg` with `analytics-reader` (and `ops-admin` with `--ops`) through Keycloak's admin REST API, password from `infra/.env` (`DASHBOARD_USER_PASSWORD`). Tests use `rpg-test` accounts with those roles (`TestAccounts`) | No staff user exists; granting a role by hand in the admin console after each realm re-import is easy to forget. A script, not a realm-file user, because realm files hold no secrets |
@@ -59,8 +60,9 @@ What changed since the roadmap text:
 | L13 | Look | **The game's look** (6b tokens): the window gradient `#3a4fb8 → #1b2577 → #121a5a`, light borders, Chakra Petch for headings and numbers, gold links `#ffe28a`; tables on the dark window background with tabular figures. To be approved on the design canvas | A portfolio piece reads as one product: game, login pages, dashboard |
 | L14 | Two replicas behind a load balancer | **Not in this slice: moved to 8 `load-and-chaos`**, where Locust needs scale and the services get containerized replicas. This slice keeps the property it needs: every new endpoint reads Analytics' shared Postgres and its only cache is a 5 s per-process snapshot, so N Analytics replicas answer alike (tested, 6.2) | Containerizing and balancing belongs with the load tests that motivate it |
 | L15 | Contract drift between C# and TypeScript | **JSON goldens as the bridge:** `Rpg.Contracts.Tests` serializes one example of each record the dashboard reads with `RpgJson` and compares it to `web-dashboard/src/api/goldens/*.json`; the dashboard's Vitest suite parses every golden with its zod schema. A renamed or retyped field fails one side | Hand-written TS types drift silently. Generating TS from C# adds a tool chain; two small golden tests give the same safety |
-| L16 | Tooling and build | **`tools/dashboard.sh {install,test,build,dev}`** (each step through `tools/watch.sh`); `build` writes `web-dashboard/dist`, which Analytics serves; `dotnet build` never runs Node. `tools/dev_stack.sh` gains an optional `--dashboard` that builds it once before starting Analytics (or `--dashboard-dev` for the Vite dev server). When Analytics gets a container image (slice 8), a Node build stage bakes `dist` into it. `RepoDocsTests` keeps the `CLAUDE.md` row honest | Same "watched, never hang" rule as every other suite. Keeping the Node build out of `dotnet build` keeps the .NET suites as fast and Node-free as today |
+| L16 | Tooling and build | **`tools/dashboard.sh {install,test,build,dev}`** (each step through `tools/watch.sh`); `build` writes `web-dashboard/dist`, which Analytics serves; `dotnet build` never runs Node. `tools/dev_stack.sh` gains an optional `--dashboard` that builds it once before starting Analytics (or `--dashboard-dev` for the Vite dev server). The Analytics image builds the site itself (L18). `RepoDocsTests` keeps the `CLAUDE.md` row honest | Same "watched, never hang" rule as every other suite. Keeping the Node build out of `dotnet build` keeps the .NET suites as fast and Node-free as today |
 | L17 | Where display names come from | **Economy's `PlayerSessionStarted` fact gains `DisplayName`** (optional, additive within v1, as G11 allows; the committed schema regenerated). Economy already keeps each player's name from the token's `preferred_username` on its account row (economy-split E13) and publishes this fact on every account session start, i.e. each time the game signs in on a server. **Analytics projects it into a new `players` table** (`player_id`, `display_name`, `name_at`), keeping the newest name by the fact's occurrence time (order-insensitive, G6); it reads the fact today and drops it (AE9). Players with no session since the change show "—" until their next sign-in (section 8). Usernames cannot be edited by players (`editUsernameAllowed` false), so a name rarely changes; when an admin renames one, the next session carries it | The name has one owner already (Economy's account, from the token), and a fact Economy already publishes reaches Analytics already: one optional field, no new topic, no call from Analytics to Keycloak's admin API (which would need a privileged service account and a synchronous dependency) or to Economy. Closes game-analytics G13's known gap |
+| L18 | The deploy artifact | **The site is baked into the Analytics image** (decided 2026-12-13, user, after a second opinion). `infra/analytics/Dockerfile` (exists since 4b; run by the `analytics` compose service) gains a **Node stage** (`node:22-bookworm-slim`, the `.nvmrc` version): `npm ci` on `web-dashboard/package.json` and `package-lock.json`, then `npm run build`; the runtime stage copies `dist` to `/app/dashboard` and sets `Analytics__DashboardPath=/app/dashboard`. `.dockerignore` stops excluding `web-dashboard/` and excludes `web-dashboard/node_modules` and `web-dashboard/dist` instead. **One image is one release** of site and API: what was tested is what runs, every replica serves the same files, rollback is the previous tag; updating the site in a container means a new image. **Build once, run anywhere:** nothing environment-specific is compiled into the site; it reads its settings at start from **`GET /api/v1/analytics/dashboard-config`** (anonymous): the Keycloak authority and client id and the Grafana URL, from Analytics' configuration. **Host-run Analytics** (`tools/dev_stack.sh --dashboard`) serves `web-dashboard/dist` from disk, so a local `tools/dashboard.sh build` goes live without a restart: a convenience for UI work, not a deploy path | The industry pattern for a service that serves its own frontend: an immutable, versioned artifact, no mutable state in a running container, identical replicas. Runtime config instead of `VITE_*` build variables keeps one image valid for every realm and host (the compose Analytics validates against `rpg-test`, a host run against `rpg`). The page cannot load without this config, which is why it is anonymous and holds nothing secret (a public client id and two URLs) |
 
 **Not in this slice:** push (SignalR stays dropped: everything polls), writes of any kind from the dashboard (redrive,
 gifts, rule changes stay in the dev tools and admin endpoints), operational signals (service health, presence, backlog:
@@ -136,7 +138,7 @@ Browser ──GET /api/v1/analytics/flags──▶ Analytics (ops-admin)
 Changing a tab, window or switch fetches at once; then the 60 s poll.
 
 ### 2.4 Grafana
-The header's "Open Grafana" button is a plain link (`VITE_GRAFANA_URL`, default `http://127.0.0.1:3000/d/rpg-overview`).
+The header's "Open Grafana" button is a plain link to `DashboardConfig.GrafanaUrl` (L18; hidden when not configured).
 The dashboard reads nothing from Grafana or Prometheus.
 
 ## 3. Data contracts
@@ -172,6 +174,9 @@ public sealed record FeedItem(
     string? ChallengeId = null, int? Tier = null, bool? Daily = null);
 
 public enum FeedKind { RunStarted, RunEnded, Battle, Rollback, PackOpened, ChallengeTier }
+
+/// GET /api/v1/analytics/dashboard-config (anonymous, L18): what the page needs before it can sign in. No secret.
+public sealed record DashboardConfig(string Authority, string ClientId, string? GrafanaUrl);
 ```
 `LeaderboardEntry` and `ReviewFlagRow` gain `string? DisplayName = null` (last parameter; additive; null while unknown).
 The short tag of L10 is not on the wire: the dashboard computes it.
@@ -190,6 +195,7 @@ reads it. The windows (5 min, 15 min, 1 h) are configuration (3.5), echoed nowhe
 |---|---|---|
 | `GET /api/v1/analytics/now` (new) | `analytics-reader` / `ops-admin` | `NowResponse` |
 | `GET /api/v1/analytics/feed` (new) | `analytics-reader` / `ops-admin` | `FeedResponse` |
+| `GET /api/v1/analytics/dashboard-config` (new, only when `DashboardPath` is set) | anonymous | `DashboardConfig` |
 | `GET /api/v1/analytics/live`, `/{area}`, `/leaderboards/{board}`, `/flags` | unchanged | unchanged |
 | `GET /`, `/assets/*`, and any other non-API path (new, only when `DashboardPath` is set) | anonymous | the built files; unknown page paths → `index.html` |
 
@@ -214,10 +220,14 @@ topic or consumer.** No RabbitMQ (gone since `kafka-jobs`).
 - Both realm files: client `rpg-dashboard` (L5); `tools/keycloak_reimport.sh` applies it.
 - Analytics: `Analytics:NowSnapshotTtl` (5 s), `Analytics:ActiveWindow` (5 min), `Analytics:RunInProgressWindow`
   (15 min), `Analytics:RollbackWindow` (1 h).
-- Analytics: `Analytics:DashboardPath` (default empty; `tools/dev_stack.sh --dashboard` sets it to `web-dashboard/dist`).
+- Analytics: `Analytics:DashboardPath` (default empty; the image sets `/app/dashboard`, `tools/dev_stack.sh --dashboard`
+  sets `web-dashboard/dist`); `Analytics:Dashboard:Authority` (default: the `Auth:Authority` Analytics already validates
+  tokens against), `Analytics:Dashboard:ClientId` (`rpg-dashboard`), `Analytics:Dashboard:GrafanaUrl` (default
+  `http://127.0.0.1:3000/d/rpg-overview`).
 - `web-dashboard/vite.config.ts`: the dev proxy, `/api/v1/analytics/` to `http://127.0.0.1:5200` only.
-- `web-dashboard/.env.example`: `VITE_OIDC_AUTHORITY` (`http://127.0.0.1:8080/realms/rpg`), `VITE_OIDC_CLIENT_ID`
-  (`rpg-dashboard`), `VITE_GRAFANA_URL`. No secret: it is a public client.
+- No `VITE_*` build variables: the site reads `DashboardConfig` at start (L18).
+- `infra/analytics/Dockerfile` (Node stage, L18) and `.dockerignore` (`web-dashboard/` included, its `node_modules` and
+  `dist` excluded).
 - `infra/.env.example`: `DASHBOARD_USER_PASSWORD`.
 
 ## 4. Failure modes
@@ -266,7 +276,7 @@ telemetry (no browser RUM). The existing HTTP metrics and traces of Analytics co
 ## 6. Test plan
 
 ### 6.1 Contracts and repo files (`tests/Rpg.Contracts.Tests`, pure)
-- Goldens for `NowResponse`, `FeedResponse` (one item of each kind) and `LeaderboardEntry`, serialized with
+- Goldens for `NowResponse`, `FeedResponse` (one item of each kind), `DashboardConfig` and `LeaderboardEntry`, serialized with
   `RpgJson`, equal to `web-dashboard/src/api/goldens/*.json` (L15).
 - `RepoDocsTests`: the `CLAUDE.md` rows for `web-dashboard/` (no longer listed as empty) and `load-test/`.
 - Realm files: `rpg-dashboard` exists in both, public, PKCE S256 required, the two redirect URIs, the audience and roles
@@ -285,7 +295,8 @@ telemetry (no browser RUM). The existing HTTP metrics and traces of Analytics co
 - Serving the site (a temporary `dist` with an `index.html` and one asset): `Index_is_served_anonymously_with_csp`,
   `Page_path_falls_back_to_index`, `Asset_is_served_with_its_type`, `Unknown_api_path_is_404_not_index` (F14),
   `Api_still_needs_a_token_when_site_is_on`, `No_dashboard_path_serves_no_site` (F15),
-  `Index_is_no_cache_and_assets_immutable`, `Rebuilt_site_is_served_without_restart` (the files replaced under a running host).
+  `Index_is_no_cache_and_assets_immutable`, `Rebuilt_site_is_served_without_restart` (the files replaced under a running host),
+  `Dashboard_config_is_anonymous_and_from_configuration`, `No_dashboard_config_without_dashboard_path`.
 
 ### 6.3 Other services
 - Economy (`tests/Rpg.EconomyApi.Tests`): `Session_fact_carries_display_name` (the account row's name on the fact).
@@ -298,7 +309,8 @@ telemetry (no browser RUM). The existing HTTP metrics and traces of Analytics co
 - `playerTag` golden vector (three fixed ids → three fixed tags); every player cell shows the display name (or "—"), the
   full id, the tag and a working copy button (feed, leaderboards, flags).
 - Live page: the four numbers with their windows, the "no new data since" badge (F1), feed merge and dedup (F8), banner on
-  network error (F2), stale `asOf` badge (F9), the Grafana link from `VITE_GRAFANA_URL`.
+  network error (F2), stale `asOf` badge (F9), the Grafana link from `DashboardConfig` (hidden when null); the page reads
+  `dashboard-config` before sign-in and shows an error page if it cannot.
 - Polling: intervals per L11 with fake timers; no request while `document.hidden`; backoff after errors; **no request to
   any path outside `/api/v1/analytics/`** (MSW fails on an unhandled request).
 - Auth: "No access" without a role (F7); the Flags tab only with `ops-admin`; the Flags highlights at and just below each
@@ -314,10 +326,19 @@ run, then through Analytics: `/now` counts the player active and the run in prog
 RunStarted and battles and, after the end, its RunEnded. Then the API is stopped: `/now` and `/feed` still answer and
 `LatestFactAt` stops moving (F1). Run alone (it stops the API).
 
+### 6.5b The image (`tools/analytics_image_check.sh`, new, Docker, on demand and before PR 2)
+Builds `infra/analytics/Dockerfile` (through `tools/watch.sh`), starts it with the `analytics` profile's dependencies,
+then checks over HTTP: `/` is `index.html` with the CSP and no-cache headers, a hashed asset from it is served with
+`immutable`, a page path falls back to `index.html`, `dashboard-config` names the compose realm, `/api/v1/analytics/now`
+without a token is 401, an unknown `/api/` path is 404. Also checks the image holds no `node_modules` (the runtime stage
+copies `dist` only). Exit 0 all pass, 1 any failure, 124 a stall.
+
 ### 6.6 Manual gate (the user)
 `tools/dev_stack.sh start --dashboard`, open `http://127.0.0.1:5200/`, sign in as the `tools/dashboard_user.sh` account, play a run in the game in
 server mode and watch it on the Live page; stop the API and see the dashboard stay up with the "no new data" badge; stop
-Analytics and see the banner; stop Keycloak with a tab open (F13). The look is checked against the approved canvas.
+Analytics and see the banner; stop Keycloak with a tab open (F13). Then the same from the image: `docker compose
+--profile analytics up -d --build analytics` and open `http://127.0.0.1:5200/` (signs in on `rpg-test`). The look is checked
+against the approved canvas.
 
 ### 6.7 Suites
 `dotnet build`, `tools/dotnet_test.sh` (Contracts, Analytics; the others as the usual gate), `tools/dashboard.sh test`,
@@ -330,7 +351,8 @@ Two pull requests (proposal):
    Analytics' `players` projection, `/now` and `/feed`, migration 0005, the
    Keycloak client, `tools/dashboard_user.sh`, metrics and the Grafana row, tests 6.1-6.2, the goldens.
 2. **`feat/live-dashboard-web`**: `web-dashboard/` (the five pages), the zod schemas over the goldens, `tools/dashboard.sh`,
-   Analytics' static serving (L3) and its tests, `dev_stack.sh --dashboard`, tests 6.4-6.5, the
+   Analytics' static serving and `dashboard-config` (L3, L18) and their tests, the Node stage in the Analytics image and
+   `.dockerignore`, `tools/analytics_image_check.sh`, `dev_stack.sh --dashboard`, tests 6.4-6.5b, the
    `CLAUDE.md` rows, the roadmap row.
 
 ## 8. Open questions

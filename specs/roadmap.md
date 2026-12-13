@@ -386,7 +386,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
 - 2026-12-13: 4l `daily-challenges` built on `feat/daily-challenges` (spec #160): verifier-reported run stats on `ActionVerified.Stats`, the daily cycle, draw and day pin, the Inbox's `daily` flag, the Daily tab; all 25 pool entries (user).
 - 2026-12-13: 7 `live-dashboard` spec reviewed (user): the "### 7." section predates the service split and is replaced by the spec. The
   dashboard reads only Analytics (Analytics serves the page too; no nginx, no CORS), never the Runs API or Prometheus; operational
-  signals (presence, backlog, service health) stay in Grafana; display names reach Analytics on Economy's `PlayerSessionStarted`;
+  signals (presence, backlog, service health) stay in Grafana; display names reach Analytics on Economy's `PlayerSessionStarted`; the site is baked
+  into the Analytics image (L18);
   two API replicas behind a balancer move to 8 `load-and-chaos`.
 
 
@@ -1094,8 +1095,7 @@ verifier core, uploads per second until the Postgres primary saturates, run size
 spike and the recovery time. Every step of the target architecture is then measured against it. **Folded into 4i
 `kafka-jobs` (user, 2026-11-29):** a fixed server-mode bot workload (`tools/load_baseline.sh`, spec `kafka-jobs` 5.3) on
 RabbitMQ and on Kafka, measured 2026-11-30 (spec `kafka-jobs` 5.4). Locust and the full chaos runs stay here.
-- **From slice 7 (user, 2026-12-13):** two replicas behind a load balancer (moved from 7, spec `live-dashboard` L14), and how the
-  dashboard's files reach a containerized Analytics (baked into the image or a mounted volume, spec `live-dashboard` L3).
+- **From slice 7 (user, 2026-12-13):** two replicas behind a load balancer (moved from 7, spec `live-dashboard` L14).
 - **From slice 6 (user, 2026-12-13):** decide on Tempo 3.x only if these runs need it (spec `observability` D9).
 - **Consideration: verifier cost per battle.** Measured 2026-10-21 on the ult fixture battles (headless 4.7.2 mono):
   one state hash 0.3–0.4 ms, so the per-party-action checkpoints took ~5 ms of a ~12 ms simulation (30–50%). Almost
