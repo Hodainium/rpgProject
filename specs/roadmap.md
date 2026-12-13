@@ -6,10 +6,11 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 ## Next up
 The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12). The table below is sorted by slice number, not by this order.
 1. **6 `observability`**
-2. **7 `live-dashboard`**
-3. **7b `data-retention`**
-4. **8 `load-and-chaos`**
-5. **9 `ruleset-versioning`**
+2. **6b `keycloak-theme`** (small; spec reviewed 2026-12-13, `specs/keycloak-theme.md`, ready for `/implement`)
+3. **7 `live-dashboard`**
+4. **7b `data-retention`**
+5. **8 `load-and-chaos`**
+6. **9 `ruleset-versioning`**
 
 (User, 2026-12-12, after 5k.) Design for 1: `specs/observability.md`, reviewed 2026-12-12, ready for `/implement`. Built and **awaiting the user's playtest**, any time alongside:
 1f4 `event-items`, 5f `upload-compression`, 5h `item-power`, 5i `level-cap`, 5j `second-pack`, 5j2 `descent-lifebinder`.
@@ -79,6 +80,7 @@ change log together.
 | 5f. `upload-compression` | 🔨 Built 2026-11-22, awaiting playtest (`specs/upload-compression.md`, synced to the build; the rate-limit token taken before a body is inflated; one demo floor measured 13.9x on actions, the Descent measurement to do; Brotli Optimal on the client's uploads, measured at 47x on real 50-action batches (185 KB → 3 KB, 0.36 ms); request decompression on the server with per-endpoint limits (8 MB actions and end, 64 KB elsewhere) against zip bombs; checkpoints stay as often as today: they keep steps short and the stairs gate quick; storage is retention's job, 7b) | 2026-11-22 |
 | 5k. `run-completion` | ✅ Done, playtested (merged 2026-12-12: #151, and #152 the summary cache's change counter, split out; spec synced 2026-12-12). Every wait in a run says "Waiting for the server…"; every run end, won or lost, waits until the server says it is final (`RunSummaryResponse.final`) before its end screen; a run finished offline is kept, New run warns and Continue completes it; Go offline on the stairs' and the end's waits after `go_offline_after_seconds`. No "Run completed!" screen (scope cut, user 2026-12-12). Open: its Grafana panel (slice 6) and five small client tests (spec section 9) | 2026-12-12 |
 | 6. `observability` | 🔨 PR 1 (traces: Tempo, the two trace fixes, `godot.replay`, trace ids in logs, exemplars, e2e `traces`) merged #155 (2026-12-13); PR 2 (the Overview and one dashboard per team, the store exporters, Tempo's service graph, five alerts, step `kind` and `error_code="2002"`, dashboards-as-code tests) built 2026-12-13 on `feat/observability-dashboards` (spec section 10); PR 3 (the `TracesNotExported` alert and the `rpg_trace_export_enabled` gauge, spec section 11) built 2026-12-13 on `feat/observability-trace-alert`. 📝 Spec reviewed (`specs/observability.md`, 2026-12-12; Tempo, console logs, dashboards per team, all three store exporters, service graph) | |
+| 6b. `keycloak-theme` | 📝 Spec reviewed 2026-12-13, ready for `/implement` (`specs/keycloak-theme.md`; a CSS-only login theme extending `keycloak.v2` on both realms: the game's window card, blue buttons, gold links, Chakra Petch, the realms renamed "rpgDemo", the loopback page styled too, on every player-facing page; `keycloak_reimport.sh --settings`; emails and consoles not themed; look approved on the demo canvas 2026-12-13) | 2026-12-13 |
 | 7. `live-dashboard` | ⬜ Not started | |
 | 7b. `data-retention` | ⬜ Not started | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
@@ -379,6 +381,7 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   counter #152, split out at the user's request; spec synced: the verify wait shares the stairs' key, a lost run's cheated step
   is a terminal rejection, two PRs). New order (user): 6 `observability`, 7 `live-dashboard`, 7b `data-retention`,
   8 `load-and-chaos`, 9 `ruleset-versioning`.
+- 2026-12-13: 6b `keycloak-theme` added after 6 (user): the game's look on Keycloak's player-facing pages; spec written.
 
 
 ## Design tuning: any time, not just in breaks
