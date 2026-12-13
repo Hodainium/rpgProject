@@ -2,12 +2,12 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using OpenTelemetry.Metrics;
-using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Rpg.Contracts.Facts;
 using Rpg.Contracts.Serialization;
 using Rpg.Hosting.Migrations;
 using Rpg.Inbox;
+using Rpg.Hosting.Telemetry;
 
 // Spec player-inbox I1 (slice 4e): the Inbox service on :5500. Its own database (ConnectionStrings:Inbox, inbox-postgres), the
 // economy facts from Kafka, tokens from the same Keycloak realm. It publishes nothing (no outbox), calls no other service and never
@@ -84,25 +84,10 @@ string[] ready = [InboxHealth.ReadyTag];
 builder.Services.AddHealthChecks()
     .AddCheck<InboxPostgresCheck>("postgres", HealthStatus.Unhealthy, ready, TimeSpan.FromSeconds(3));
 
-builder.Services.AddOpenTelemetry()
-    .ConfigureResource(r => r.AddService("rpg-inbox"))
-    .WithMetrics(metrics => metrics
-        .AddAspNetCoreInstrumentation()
-        .AddMeter("System.Runtime")
-        .AddMeter(InboxMetrics.MeterName)
-        .AddPrometheusExporter())
-    .WithTracing(tracing =>
-    {
-        tracing
-            .AddAspNetCoreInstrumentation(o => o.Filter = ctx =>
-                !ctx.Request.Path.StartsWithSegments("/health") && !ctx.Request.Path.StartsWithSegments("/metrics"))
-            .AddSource(InboxMetrics.Source.Name)
-            .AddSource("Npgsql");
-        if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
-        {
-            tracing.AddOtlpExporter();
-        }
-    });
+// Spec observability: the shared setup (trace ids in logs, exemplars, OTLP to Tempo when configured) plus this service's own.
+builder.AddRpgTelemetry("rpg-inbox",
+    metrics => metrics.AddMeter(InboxMetrics.MeterName),
+    tracing => tracing.AddSource(InboxMetrics.Source.Name).AddSource("Npgsql"));
 
 var app = builder.Build();
 app.Services.GetRequiredService<InboxMetrics>();

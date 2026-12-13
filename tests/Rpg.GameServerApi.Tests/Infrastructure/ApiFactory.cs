@@ -99,6 +99,16 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment(environment);
+        // Spec observability F1: Program reads OTEL_* from builder.Configuration before Build(), where the app configuration
+        // below is not visible yet; host settings are.
+        foreach (var (key, value) in settings ?? new Dictionary<string, string?>())
+        {
+            if (key.StartsWith("OTEL_", StringComparison.Ordinal))
+            {
+                builder.UseSetting(key, value);
+            }
+        }
+
         builder.ConfigureTestServices(services =>
         {
             services.AddHttpClient(Rpg.GameServerApi.Economy.EconomyClient.HttpClientName).ConfigurePrimaryHttpMessageHandler(Economy.Handler);

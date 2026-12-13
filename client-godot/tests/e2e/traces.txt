@@ -1,0 +1,21 @@
+# Spec observability 6.3: one verified run is followed in Tempo across every service. Every service of the scenario sends its
+# spans ("#! traces"); the titan wins the fixtures' two-floor run and beats its boss; the worker verifies, Runs applies the
+# verdicts and publishes run.verified; Economy pays the boss and the challenges, Challenges counts the run, the Inbox makes the
+# prompts and Analytics projects the facts. traces.traces lists the spans that must be in the run's traces (found in Tempo
+# by rpg.run_id, linked batch traces followed one hop).
+#! worker
+#! analytics
+#! inbox
+#! challenges
+#! traces
+#! env Monitors__Interval=00:00:01
+new fixture.character.titan run=fixture.run.two_floors
+wait run
+autorun policy=smart
+wait floor 1 120
+autorun policy=smart
+wait ended 60
+wait verdict all 240
+wait challenge e2e.kills 1 120
+wait gems 10 120
+inbox wait prompts 2 60

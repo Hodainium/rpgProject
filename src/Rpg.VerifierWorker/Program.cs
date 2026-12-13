@@ -1,33 +1,22 @@
 using OpenTelemetry.Metrics;
-using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Rpg.VerifierWorker;
+using Rpg.Hosting.Telemetry;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddVerifierWorker();
 // The host waits for the running jobs: the consumer's grace period (Verifier:ShutdownGrace) plus a margin.
 builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(115));  // a step replay's timeout (90 s) plus a margin
-builder.Services.AddOpenTelemetry()
-    .ConfigureResource(r => r.AddService("rpg-verifier-worker", serviceInstanceId: Environment.MachineName))
-    .WithMetrics(metrics => metrics
-        .AddAspNetCoreInstrumentation()
-        .AddMeter("System.Runtime")
+// Spec observability: the shared setup (trace ids in logs, exemplars, OTLP to Tempo when configured) plus this service's own.
+builder.AddRpgTelemetry("rpg-verifier-worker",
+    metrics => metrics
         .AddHttpClientInstrumentation()
-        .AddMeter(WorkerMetrics.MeterName)
-        .AddPrometheusExporter())
-    .WithTracing(tracing =>
-    {
-        tracing
-            .AddAspNetCoreInstrumentation(o => o.Filter = ctx =>
-                !ctx.Request.Path.StartsWithSegments("/health") && !ctx.Request.Path.StartsWithSegments("/metrics"))
-            .AddHttpClientInstrumentation()   // the input request continues the job's trace (spec economy-split 5)
-            .AddSource(WorkerTrace.Source.Name);
-        if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
-        {
-            tracing.AddOtlpExporter();
-        }
-    });
+        .AddMeter(WorkerMetrics.MeterName),
+    tracing => tracing
+        .AddHttpClientInstrumentation()   // the input request continues the job's trace (spec economy-split 5)
+        .AddSource(WorkerTrace.Source.Name),
+    serviceInstanceId: Environment.MachineName);
 
 var app = builder.Build();
 

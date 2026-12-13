@@ -1,0 +1,15 @@
+# Spec observability 6.3 with acceptance scenario 2: as verify_worker_kill, the worker is killed with a step in flight and the
+# job is read again by a new worker. The redelivered job continues the same trace as the killed attempt, so the run's traces
+# hold the verify.step spans of every step, the redelivered one among them, and each verdict's verdict.apply.
+#! traces
+#! env Monitors__Interval=00:00:01
+new fixture.character.knight,fixture.character.medic run=fixture.run.two_floors
+wait run
+autorun policy=smart
+e2e worker-start 120
+e2e worker-stop
+e2e worker-start 120
+wait floor 1 240
+autorun policy=smart
+wait ended 240
+wait verdict all 240

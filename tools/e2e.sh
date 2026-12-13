@@ -44,6 +44,10 @@
 # analytics-economy 6.4, a catalog over the demo content) and the reward rule of infra/challenges/reward_rules.json; its
 # .challenges-sql lines are checked after the script; `e2e challenges-stop` and `e2e challenges-start` stop and start it (F10). Without the line the
 # challenge paths answer 503 1501.
+# Spec observability 6.3: a "#! traces" line makes every service of the scenario send its spans to Tempo (started on
+# 127.0.0.1:3200 if it is not up; compose profile observability); its .traces lines ("<service.name> <span name>", or
+# "... >= <n>", n a number or "steps", the run's verified steps, with an optional "+k") must each appear in the traces of the scenario's runs (tools/trace_check.py: a TraceQL search by rpg.run_id,
+# linked traces followed one hop; retried for 90 s), the report in traces.txt.
 # Output in build/e2e/<stamp>/<scenario>/; one "ok|FAIL <scenario>" line each. Exit 0 all ok, 1 any failure (incl.
 # infra down), 124 a stalled Godot. Never touches the dev database, Redis index 0 or user://game_main.cfg.
 set -uo pipefail
@@ -76,8 +80,8 @@ validate() {  # <scenario>
 	[[ $name =~ ^[a-z0-9_]+$ ]] || { echo "e2e.sh: $name: scenario names are lower case, digits and _"; problems=$((problems + 1)); }
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
-		if [[ $line == "#! "* && ! $line =~ ^#!\ (worker-)?env\ [A-Za-z_][A-Za-z0-9_]*=.*$ && $line != "#! worker" && $line != "#! worker-stub" && $line != "#! content real" && $line != "#! cards" && $line != "#! analytics" && $line != "#! inbox" && $line != "#! challenges" ]]; then
-			echo "e2e.sh: $name: bad directive '$line' (only '#! env KEY=VALUE', '#! worker', '#! worker-stub', '#! worker-env KEY=VALUE' , '#! content real', '#! cards', '#! analytics', '#! inbox' and '#! challenges')"; problems=$((problems + 1))
+		if [[ $line == "#! "* && ! $line =~ ^#!\ (worker-)?env\ [A-Za-z_][A-Za-z0-9_]*=.*$ && $line != "#! worker" && $line != "#! worker-stub" && $line != "#! content real" && $line != "#! cards" && $line != "#! analytics" && $line != "#! inbox" && $line != "#! challenges" && $line != "#! traces" ]]; then
+			echo "e2e.sh: $name: bad directive '$line' (only '#! env KEY=VALUE', '#! worker', '#! worker-stub', '#! worker-env KEY=VALUE' , '#! content real', '#! cards', '#! analytics', '#! inbox', '#! challenges' and '#! traces')"; problems=$((problems + 1))
 		fi
 	done < "$file"
 	local sql_file
@@ -107,6 +111,9 @@ validate() {  # <scenario>
 	fi
 	if grep -qE '^e2e challenges-(stop|start)' "$file" && ! grep -qE '^#! challenges' "$file"; then
 		echo "e2e.sh: $name: stops or starts Challenges but has no '#! challenges' line"; problems=$((problems + 1))
+	fi
+	if [[ -f $scenarios_dir/$name.traces ]] && ! grep -qE '^#! traces' "$file"; then
+		echo "e2e.sh: $name: has .traces but no '#! traces' line"; problems=$((problems + 1))
 	fi
 	if [[ -f $scenarios_dir/$name.worker-metrics ]] && ! grep -qE '^#! worker(-stub)?$|e2e worker-start' "$file"; then
 		echo "e2e.sh: $name: has .worker-metrics but never starts the worker"; problems=$((problems + 1))
@@ -201,6 +208,15 @@ if grep -lqE '^#! challenges' $(for name in "${picked[@]}"; do echo "$scenarios_
 		dotnet build "$root/src/Rpg.Challenges/Rpg.Challenges.csproj" -v q \
 		|| { echo "e2e.sh: build failed, see $out/build-challenges.log"; exit 1; }
 fi
+# Spec observability 6.3: a scenario with "#! traces" needs Tempo (compose profile observability); started here if it is not up.
+tempo_url="http://127.0.0.1:3200"
+if grep -lqE '^#! traces' $(for name in "${picked[@]}"; do echo "$scenarios_dir/$name.txt"; done) 2> /dev/null; then
+	if ! curl -sf -m 2 "$tempo_url/ready" > /dev/null 2>&1; then
+		"${compose[@]}" --profile observability up -d tempo > "$out/tempo.log" 2>&1 || { echo "e2e.sh: Tempo did not start, see $out/tempo.log"; exit 1; }
+		for tries in $(seq 1 60); do curl -sf -m 2 "$tempo_url/ready" > /dev/null 2>&1 && break; sleep 1; done
+		curl -sf -m 2 "$tempo_url/ready" > /dev/null 2>&1 || { echo "e2e.sh: Tempo is not ready on $tempo_url"; exit 1; }
+	fi
+fi
 "$root/tools/watch.sh" --name e2e-ruleset --timeout 300 --log "$out/ruleset.log" -- \
 	"$godot" --headless --path "$root/client-godot" --quit-after 100000 res://game/tools/print_ruleset_version.tscn
 ruleset=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+\.[a-z0-9.]+\+[0-9a-f]{16}' "$out/ruleset.log")
@@ -242,6 +258,7 @@ run_scenario() {  # <name> <index 1-15>
 	local eport=$((5400 + $2)) economy_pid_file="$dir/economy.pid"
 	local inbox=0 iport=$((5500 + $2)) inbox_pid_file="$dir/inbox.pid"
 	local challenges=0 cport=$((5600 + $2)) challenges_pid_file="$dir/challenges.pid"
+	local traces=0
 	mkdir -p "$control"
 	local -a env=(ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=http://127.0.0.1:$port"
 		"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$db;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"
@@ -288,7 +305,10 @@ run_scenario() {  # <name> <index 1-15>
 		[[ $line == "#! analytics" ]] && analytics=1
 		[[ $line == "#! inbox" ]] && inbox=1
 		[[ $line == "#! challenges" ]] && challenges=1
+		[[ $line == "#! traces" ]] && traces=1
 	done < "$scenarios_dir/$name.txt"
+	# Spec observability 6.3: every service this scenario starts sends its spans to Tempo (this subshell's environment only).
+	(( traces )) && export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317
 	# Spec game-analytics 6.4: Rpg.Analytics on the scenario's prefix (group <prefix>rpg-analytics), its own database.
 	start_analytics() {
 		(cd "$analytics_dir" && exec env ASPNETCORE_ENVIRONMENT=Development "Urls=http://127.0.0.1:$aport" \
@@ -698,6 +718,19 @@ run_scenario() {  # <name> <index 1-15>
 					echo "$value | $line" >> "$dir/analytics-sql.txt"
 					[[ $value == t ]] || failures+=("analytics sql: $line → $value")
 				done < "$scenarios_dir/$name.analytics-sql"
+			fi
+			if (( traces )) && [[ -f $scenarios_dir/$name.traces ]]; then   # spec observability 6.3: the run's spans in Tempo
+				local runs steps trace_until=$((SECONDS + 90)) trace_code
+				runs=$(psql -d "$db" -c "SELECT string_agg(run_id::text, ' ') FROM runs" 2>&1 | tr -d '\r')
+				steps=$(psql -d "$db" -c "SELECT count(*) FROM run_steps WHERE status = 'Verified'" 2>&1 | tr -d '\r')
+				[[ $steps =~ ^[0-9]+$ ]] || steps=0
+				while true; do   # the services export in batches (5 s) and Tempo indexes on arrival: retried for 90 s
+					python -I "$root/tools/trace_check.py" --var "steps=$steps" "$tempo_url" "$(win "$scenarios_dir/$name.traces")" $runs > "$dir/traces.txt" 2>&1
+					trace_code=$?
+					(( trace_code == 0 )) || (( SECONDS >= trace_until )) && break
+					sleep 3
+				done
+				(( trace_code == 0 )) || failures+=("traces: $(grep -E '^trace_check: (missing|Tempo|trace)' "$dir/traces.txt" | tr '\n' ' ')")
 			fi
 			if (( analytics )); then  # the scenario's facts, in topic and offset order (the golden stream's capture)
 				rpk topic consume "${prefix}run.actions" "${prefix}run.facts" "${prefix}run.verified" -o :end --format json --pretty-print=false \

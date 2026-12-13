@@ -3,6 +3,12 @@ apiVersion: 1
 datasources:
   - name: Prometheus
     type: prometheus
+    uid: prometheus   # spec observability: Tempo's datasource links back by this uid
     access: proxy
     url: http://prometheus:9090
     isDefault: true
+    jsonData:
+      # Spec observability O4: an exemplar's trace_id opens its trace in Tempo.
+      exemplarTraceIdDestinations:
+        - name: trace_id
+          datasourceUid: tempo

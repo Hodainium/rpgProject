@@ -34,6 +34,10 @@ public sealed record OutboxMessage(Guid Id, string Destination, string Topic, st
 /// </summary>
 public static class OutboxWriter
 {
+    /// <summary>The <c>traceparent</c> a row stores: its own, else the writing code's current span (inside a fact consumer, the
+    /// batch span: spec observability O5b).</summary>
+    public static string? TraceParentOf(OutboxMessage message) => message.TraceParent ?? Activity.Current?.Id;
+
     /// <param name="skipIfExists">Spec game-analytics 3.3: a row whose id is already stored is skipped (<c>ON CONFLICT (id) DO
     /// NOTHING</c>). Facts have deterministic ids (G5), so the same fact written twice is one row.</param>
     /// <param name="table">The service's outbox table (Runs: <see cref="OutboxOptions.DefaultTable"/>); its advisory locks are
@@ -55,7 +59,7 @@ public static class OutboxWriter
         command.Parameters.Add(new NpgsqlParameter { Value = message.Key });
         command.Parameters.Add(new NpgsqlParameter { Value = message.Type });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = message.PayloadJson });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)(message.TraceParent ?? Activity.Current?.Id) ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)TraceParentOf(message) ?? DBNull.Value });
         return await command.ExecuteNonQueryAsync(ct) == 1;
     }
 }

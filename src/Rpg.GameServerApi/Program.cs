@@ -2,7 +2,6 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using OpenTelemetry.Metrics;
-using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Serialization;
@@ -23,6 +22,7 @@ using Rpg.GameServerApi.Runs;
 using Rpg.GameServerApi.Runs.Steps;
 using Rpg.GameServerApi.Uploads;
 using Rpg.Hosting.Auth;
+using Rpg.Hosting.Telemetry;
 
 var builder = WebApplication.CreateBuilder(args);
 var buildInfo = new BuildInfo();
@@ -129,34 +129,22 @@ builder.Services.Configure<HealthCheckPublisherOptions>(o =>
 builder.Services.AddSingleton<RpgMetrics>();
 builder.Services.AddSingleton<IHealthCheckPublisher, DependencyHealthPublisher>();
 
-builder.Services.AddOpenTelemetry()
-    .ConfigureResource(r => r.AddService(BuildInfo.ServiceName, serviceVersion: buildInfo.Version))
-    .WithMetrics(metrics => metrics
-        .AddAspNetCoreInstrumentation()
+// Spec observability: the shared setup (trace ids in logs, exemplars, OTLP to Tempo when configured) plus this service's own.
+builder.AddRpgTelemetry(BuildInfo.ServiceName,
+    metrics => metrics
         .AddHttpClientInstrumentation()
-        .AddMeter("System.Runtime")
         .AddMeter(RpgMetrics.MeterName)
-        .AddMeter(FactMetrics.MeterName)   // spec game-analytics 5.1
-        .AddPrometheusExporter())
-    .WithTracing(tracing =>
-    {
-        tracing
-            .AddAspNetCoreInstrumentation(o => o.Filter = ctx =>
-                !ctx.Request.Path.StartsWithSegments("/health") && !ctx.Request.Path.StartsWithSegments("/metrics"))
-            .AddHttpClientInstrumentation()
-            .AddSource(OutboxRelay.Source.Name)
-            .AddSource(VerdictConsumerOptions.Source.Name)
-            .AddSource("Npgsql")  // Npgsql's built-in ActivitySource
-            // Spec server-authority 5: Redis spans. The multiplexer connects in the background, so attach it then.
-            .AddRedisInstrumentation()
-            .ConfigureRedisInstrumentation((sp, instrumentation) =>
-                sp.GetRequiredService<RedisConnection>().WhenConnected(m => instrumentation.AddConnection(m)));
-        // No trace backend in compose yet (slice 6); export only when an OTLP endpoint is configured.
-        if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
-        {
-            tracing.AddOtlpExporter();
-        }
-    });
+        .AddMeter(FactMetrics.MeterName),   // spec game-analytics 5.1
+    tracing => tracing
+        .AddHttpClientInstrumentation()
+        .AddSource(OutboxRelay.Source.Name)
+        .AddSource(VerdictConsumerOptions.Source.Name)
+        .AddSource("Npgsql")  // Npgsql's built-in ActivitySource
+        // Spec server-authority 5: Redis spans. The multiplexer connects in the background, so attach it then.
+        .AddRedisInstrumentation()
+        .ConfigureRedisInstrumentation((sp, instrumentation) =>
+            sp.GetRequiredService<RedisConnection>().WhenConnected(m => instrumentation.AddConnection(m))),
+    serviceVersion: buildInfo.Version);
 
 var app = builder.Build();
 Rpg.Verification.RunFacts.Logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Rpg.Verification.RunFacts");   // unreadable verdict facts
