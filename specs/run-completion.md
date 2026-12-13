@@ -1,6 +1,6 @@
 # Spec: run-completion (slice 5k): "Waiting for the server…", and a run is verified before the menu
 
-Status: **built 2026-12-12 on `feat/run-completion` (section 9), awaiting the user's playtest**; draft and review the same day, all questions answered (section 8) (the first draft's "Run completed!" screen, menu
+Status: **done (2026-12-12): merged #151 (5k) and #152 (the summary cache's change counter, split out at the user's request), playtested by the user, spec synced to the code 2026-12-12** (section 9); draft and review the same day, all questions answered (section 8) (the first draft's "Run completed!" screen, menu
 line and background completion are out, user 2026-12-12; Go offline on the stairs' and the end's waits added the same day; section 8). Roadmap **5k**, added 2026-12-09
 (user), taken out of `player-inbox` (its Q2). A small UI slice with one additive contract field. The UI is shown in the
 browser demo "Run completion UI demo (5k)" (https://claude.ai/artifact/4iAhUJincDAM3AuJJX7cVq).
@@ -15,7 +15,7 @@ browser demo "Run completion UI demo (5k)" (https://claude.ai/artifact/4iAhUJinc
 | R4 | A rollback or rejection during the wait | Unchanged: a rollback rebuilds the run from its last verified checkpoint and it plays on (run-verify 2.4, the existing rollback message); `Final = Rejected` stops the run with the existing stopped end screen ("Stopped: the server did not accept the run") | No new UI. **As built:** a run no longer in play (Lost, or past `MaxRollbacks`) cannot be resumed from a rollback, so the server's rollback of a lost run is terminal (`RunAggregator`: Rejected, `final_fact = rejected`); the client stops it as rejected (section 9). |
 | R5 | Offline at the end | The run is kept in the local save (its queue, a win's end request, and the end itself); the save is **not** forgotten when a lost run's queue drains, only once the run is final. The player leaves through **Go offline** (R9) or by closing the game | Nothing to play meanwhile; the run must survive either way. |
 | R10 | One pop-up, one delay | **Every server wait uses the same connecting pop-up** (as the Collection, Shop, Open packs, Inbox and Challenges loads already do; no new window), and **every wait that offers Go offline shows it after one global setting, `ServerLink.go_offline_after_seconds`, default 15 s** (user, 2026-12-12: about 15 s, or 10; one variable for every server wait). It replaces the pop-up's `give_up_after` (0 s, the account wait only) and the immediate Go offline of Go online's sign-in and the run start, which now wait the same 15 s. **The menu's other waits offer it too** (Q3, user 2026-12-12): Continue (`resume`) and the first loads of the Collection, Open packs, Shop, Inbox and Challenges; there it does what it does today (local mode, back to the main menu). Measured from the start of the newest wait (the pop-up's own timer), not from when the pop-up became visible | One rule the player learns once; a quick answer never shows the button; one place to tune it. |
-| R9 | Go offline when a floor or the run ends | **The pop-up offers Go offline on the waits where a floor or the run ends** (user, 2026-12-12): the floor seed at the stairs (`floor/`), the previous floor's verification at the stairs (`verify/`), and the run's end (`end/`, also when reached from Continue). It shows once the wait has lasted **`go_offline_after_seconds`** (R10). Pressing it **saves the run** (`ServerLink.save()`, the queue, seeds, snapshot and a win's end request), drops the run from memory, switches to local mode for the session (`GameMain.go_offline()`, now allowed from these waits in mode `run`) and returns to the main menu, where a one-button dialog says **"Your run is saved. Continue it when you are back online."** Never offered on the rebuild wait (the save is being replaced) or in battle | The player is never stuck on a spinner, and is told the run is safe. The run plays on from the same save: at the stairs, Continue (offline: the existing "Offline · not synced" Continue) returns to the stairs and their wait; at the end, R6 and R7 finish it. |
+| R9 | Go offline when a floor or the run ends | **The pop-up offers Go offline on the waits where a floor or the run ends** (user, 2026-12-12): the floor seed at the stairs (`floor/`), the previous floor's verification at the stairs (the same `floor/` wait with another text, as built), and the run's end (`end/`, also when reached from Continue). It shows once the wait has lasted **`go_offline_after_seconds`** (R10). Pressing it **saves the run** (`ServerLink.save()`, the queue, seeds, snapshot and a win's end request), drops the run from memory, switches to local mode for the session (`GameMain.go_offline()`, now allowed from these waits in mode `run`) and returns to the main menu, where a one-button dialog says **"Your run is saved. Continue it when you are back online."** Never offered on the rebuild wait (the save is being replaced) or in battle | The player is never stuck on a spinner, and is told the run is safe. The run plays on from the same save: at the stairs, Continue (offline: the existing "Offline · not synced" Continue) returns to the stairs and their wait; at the end, R6 and R7 finish it. |
 | R6 | Next launch: New run | When the save holds a finished run that is not final, **New run warns first**: a confirm dialog **"Your last run is not completed."** with **Continue** and **Cancel**. Continue does what the main menu's Continue does (R7). No way to drop it and start anyway | A new run's start abandons the server's active run (account-session 2.2); an unsent death would end Abandoned instead of Lost. |
 | R7 | Next launch: Continue | The main menu's Continue is **enabled for a finished, unfinal run** (subtitle "<run> · floor n · not completed"). It loads the run from the save into the end state, shows **"Waiting for the server…"**, uploads what is left (queue, a win's end), waits until final, then shows the run-end screen as at the end of an online run (R2) | The same wait and screen as an online end; nothing new to learn. |
 | R8 | Local mode | Unchanged: the end screen at once | No server. |
@@ -48,7 +48,7 @@ read-your-writes on an asynchronous pipeline: the client treats its write as don
 ```
 Godot (run)                              Rpg.GameServerApi                    Postgres / Redis / Kafka
  last battle won / party falls
- ServerLink.complete(run): begin_wait("end/<run>", "Waiting for the server…")   [Go offline: R9]
+ ServerLink._complete(run): begin_wait("end/<run>", "Waiting for the server…")  [Go offline: R9]
    drained(): POST /runs/{id}/actions (queued, idempotent by seq)  ──►  steps; status Lost at the death action
    win only: POST /runs/{id}/end {seq, runHash, snapshot, epoch}   ──►  status Verifying (202)
    every poll_seconds (2 s): GET /runs/{id}                        ──►  Redis summary, Postgres on a miss
@@ -68,17 +68,17 @@ becomes `verify_ends`): the state is Lost, the run-end screen waits for `confirm
  Go offline: ServerLink.save(); link retired; local mode; main menu; dialog "Your run is saved. Continue it when you are back online."
  save: {…, snapshot (status Won/Lost), queue, end (a win), lastAckedSeq}   (kept until final)
  next launch, online or not
- Main menu  ── can_continue(): the save holds a finished run whose server copy is not final
-               (GET /runs/current answers it Active or Verifying, or no answer) → Continue enabled, "… · not completed"
+ Main menu  ── can_continue(): the save holds a finished run (snapshot Won or Lost); GET /runs/{id} of the save's run
+               (or no answer: offline) → Continue enabled, "… · not completed"
  New run    ── the same check → confirm "Your last run is not completed."  [Continue] [Cancel]
  Continue   ── GameMain.continue_completion(): resume the save into the end state (the run's snapshot, no play),
-               mode "run", ServerLink.complete(run) as in 2.1 → "Waiting for the server…" → the run-end screen
+               mode "run", ServerLink._complete(run) as in 2.1 → "Waiting for the server…" → the run-end screen
 ```
 
 If the server answers with the run already final (another device, an earlier attempt), Continue shows the end screen after
 one poll. If it answers 1103 (the server holds other actions), the save is dropped and the run is rebuilt from the server as
-today (`_rebuild_after_conflict`); if the server's run is gone (404, or Abandoned), the save is dropped and Continue says
-"No run to continue" (the existing reason "none").
+today (`_rebuild_after_conflict`); if the server's run is gone (404), Abandoned, or ahead of the save (its `lastSeq` past the
+save's), the save is dropped and Continue says "No run to continue" (the existing reason "none").
 
 ## 3. Data contracts
 
@@ -100,7 +100,7 @@ No new endpoint, error code, topic or table.
 
 ### 3.2 Redis
 
-No new key. **`run:summary:{runId}` must not serve a stale `Final`:** every path that writes `runs.final_fact` (the
+**`run:summary:{runId}` must not serve a stale `Final`:** every path that writes `runs.final_fact` (the
 aggregator pass, the terminal rollback, the operator reject, both backfills) invalidates the key after its commit.
 Redis flushed: Postgres (scenario 4).
 
@@ -125,11 +125,11 @@ when a Lost run's queue drains. The snapshot's status (Won / Lost) marks it fini
 
 | Piece | Change |
 |---|---|
-| `ServerLink` | `wait_floor_text`, `wait_verify_text`, `wait_end_text`, `wait_rebuild_text` all "Waiting for the server…" (one `@export var wait_server_text`, the four keys kept); `_finish_win` → `complete(run)` for both outcomes, ending on `Final`; the save kept until final |
+| `ServerLink` | `wait_floor_text`, `wait_verify_text`, `wait_end_text`, `wait_rebuild_text` all "Waiting for the server…" (one `@export var wait_server_text`; the keys kept: `floor/` (the stairs and the previous floor's verification), `end/`, `rebuild/`); `_finish_win` → `_complete(run)` for both outcomes, ending on `Final`; the save kept until final |
 | `RunController` | `verify_wins` → `verify_ends`: a linked run holds a loss's end like a win's until `confirm_end` |
-| `GameMain` | `leaving_blocked()` for Won and Lost; `can_continue()` enables a finished, unfinal save (reason "", subtitle "… · not completed"); `continue_completion()` (2.2); `pending_completion()` for New run; `go_offline()` also from mode `run` while the newest wait is `floor/`, `verify/` or `end/` (saves first, then the menu and `show_problem(saved_offline_text)`, an `@export`) |
+| `GameMain` | `leaving_blocked()` for Won and Lost; `can_continue()` enables a finished, unfinal save (reason "", subtitle "… · not completed"); `continue_completion()` (2.2); `pending_completion()` for New run; `go_offline()` also from mode `run` while the newest wait is `floor/` or `end/` (saves first, then the menu and `show_problem(saved_offline_text)`, an `@export`) |
 | `ServerLink` | `static var go_offline_after_seconds: float = 15.0` (R10), the one delay; the dev console's `server go-offline-after [seconds]` reads and sets it (dev-tools parity); tests set it to 0 |
-| `connecting_popup.gd` (user folder, **asked before editing**) | `_offers_go_offline_now()`: the waits that offer Go offline (on the menu and its screens: Go online, the run start, Continue's `resume`, an account action, and the first loads `cards.collection`, `cards.packs`, `cards.shop`, `inbox.screen`, `challenges.screen` (Q3); in mode `run`: R9's `floor/`, `verify/`, `end/`) offer it once the wait has lasted `ServerLink.go_offline_after_seconds`; the `give_up_after` export is removed (R10) |
+| `connecting_popup.gd` (user folder, **asked before editing**) | `_offers_go_offline_now()`: the waits that offer Go offline (on the menu and its screens: Go online, the run start, Continue's `resume`, an account action, and the first loads `cards.collection`, `cards.packs`, `cards.shop`, `inbox.screen`, `challenges.screen` (Q3); in mode `run`: R9's `floor/` and `end/`) offer it once the wait has lasted `ServerLink.go_offline_after_seconds`; the `give_up_after` export is removed (R10) |
 | `main_menu.gd` (user folder, **asked before editing**) | New run: when `pending_completion()`, the confirm of R6 (texts as `@export`s) before the class pick; Continue → `continue_completion()` for such a save |
 | `class_pick.gd` (user folder, **asked before editing**) | `lock_in` refuses to start over a pending completion (the same confirm), so no path abandons it |
 
@@ -138,7 +138,7 @@ when a Lost run's queue drains. The snapshot's status (Won / Lost) marks it fini
 | # | Case | Behaviour | Test |
 |---|---|---|---|
 | F1 | Closed during the wait | The save keeps the run; next launch: Continue / New run's warning (R6, R7) | Godot `test_completion_after_restart` |
-| F2 | The death or the end sent twice (lost answer, restart) | Idempotent by seq and by the end's repeat rule (server-authority 2.2, 2.3): one `Lost`, one `Verifying` (**scenario 1**) | Existing upload and end tests; Godot `test_completion_resends_once` |
+| F2 | The death or the end sent twice (lost answer, restart) | Idempotent by seq and by the end's repeat rule (server-authority 2.2, 2.3): one `Lost`, one `Verifying` (**scenario 1**) | Existing upload and end tests (server side); **open:** the client-side `test_completion_resends_once` was not written |
 | F3 | Kafka down at the end (**scenario 3**) | Steps commit, jobs wait in the outbox; the player waits on "Waiting for the server…"; once Kafka is back the run becomes final once and the end screen shows | e2e `completion_kafka_down` |
 | F4 | Redis flushed (**scenario 4**) | `Final` read from Postgres | .NET `RunSummary_Final_FromPostgres_WhenRedisFlushed` |
 | F5 | A stale `Final` in the cache | Every `final_fact` write deletes the key; a fill that read before a write is refused (3.2, decision D) | .NET `RunSummary_Final_LostBeforeAnyUpload_NotStale_AfterAggregatorFinalizes`, `…NotStale_AfterOperatorReject`; `RunSummaryCacheTests.RunSummary_AFillThatReadBeforeAWrite_IsNeverCached` |
@@ -146,8 +146,8 @@ when a Lost run's queue drains. The snapshot's status (Won / Lost) marks it fini
 | F7 | New run with a pending run | The warning; Cancel starts nothing; the old run is never abandoned | Godot `test_new_run_warns_on_pending_completion`, `test_class_pick_refuses_over_pending` (in `test_class_pick`) |
 | F8 | 1103 on Continue | Rebuilt from the server as today | Godot `test_completion_conflict` |
 | F9 | Lost before any upload (genesis) | `Final` Verified from the genesis step | .NET `RunSummary_Final_LostBeforeAnyUpload_NotStale_AfterAggregatorFinalizes` |
-| F11 | Go offline at the stairs or the end | The save is written before the run leaves memory; Continue resumes it (offline at the stairs it plays up to the same wait; at the end R7). The server keeps the run Active or Verifying; nothing is abandoned | Godot `test_go_offline_from_run_wait_saves`; e2e `completion_relaunch` uses Go offline instead of killing the game |
-| F10 | Server without `Final` (older build) | A win completes on status `Won` as today; a loss waits until `Final` and so stays on the wait: **deploy the server first** | Godot `test_completion_win_without_final_field` |
+| F11 | Go offline at the stairs or the end | The save is written before the run leaves memory; Continue resumes it (offline at the stairs it plays up to the same wait; at the end R7). The server keeps the run Active or Verifying; nothing is abandoned | Godot `test_go_offline_from_a_run_wait_saves`; e2e `completion_relaunch` uses Go offline instead of killing the game |
+| F10 | Server without `Final` (older build) | A win completes on status `Won` as today; a loss waits until `Final` and so stays on the wait: **deploy the server first** | Godot `test_win_waits_for_verdict` (`test_run_authority`: a win polled to `Won` with no `final`) |
 
 Replay mismatches stay verdicts (2002 in the step verdict, then a rollback or rejection), never an HTTP status. Scenarios 1,
 3, 4 and 5 are exercised; 2, 6 and 7 are not touched.
@@ -156,7 +156,7 @@ Replay mismatches stay verdicts (2002 in the step verdict, then a rollback or re
 
 | Metric | Type | Labels | What |
 |---|---|---|---|
-| `rpg_run_final_delay_seconds` (new, `rpg.run_final_delay`) | histogram | `final` (`verified`, `rejected`), `status` (`won`, `lost`, `abandoned`, `rejected`: the run's status at the claim; a rejected run keeps no outcome) | How long players wait at the end, once per run, on the claim that set `final_fact` (live path only; the backfills are not counted). **From** (user, 2026-12-12): Won and Lost, when the server received the run's last action (a win's end, a loss's death; a win's `ended_at` is set only when it becomes Won, which would read 0 s); Abandoned and Rejected, `runs.ended_at`. p50/p95 panel beside the stairs gate |
+| `rpg_run_final_delay_seconds` (new, `rpg.run_final_delay`; **open:** its Grafana panel, slice 6) | histogram | `final` (`verified`, `rejected`), `status` (`won`, `lost`, `abandoned`, `rejected`: the run's status at the claim; a rejected run keeps no outcome) | How long players wait at the end, once per run, on the claim that set `final_fact` (live path only; the backfills are not counted). **From** (user, 2026-12-12): Won and Lost, when the server received the run's last action (a win's end, a loss's death; a win's `ended_at` is set only when it becomes Won, which would read 0 s); Abandoned and Rejected, `runs.ended_at`. p50/p95 panel beside the stairs gate |
 | `rpg.runs_awaiting_final_fact` (existing gauge) | gauge | | Runs ended, not final |
 | `rpg.run_action_upload_lag` (existing) | histogram | | Finished runs uploaded on a later launch arrive late |
 
@@ -179,8 +179,8 @@ Continue's subtitle and enablement for a pending save, online and offline.
 
 **e2e** (`tools/e2e.sh`, targeted): `completion_lost` (a loss online: the end screen only after `Final`),
 `completion_relaunch` (the API stopped before the death, the game closed, relaunched online: New run warns, Continue
-completes), `completion_kafka_down` (F3), `completion_tamper` (F6). The `verify_*` scenarios that waited for "Verifying the
-run…" are updated.
+completes), `completion_kafka_down` (F3), `completion_tamper` (F6). As built, no `verify_*` scenario waited for the old texts;
+`offline_stairs` (which waited for "Connecting") waits for "Waiting".
 
 **Console (dev-tools parity):** `server completion` (whether a finished run is pending, its run id, seconds waited);
 `continue` runs R7; `ui press Continue` / `ui press Cancel` answer R6's dialog.
@@ -188,7 +188,8 @@ run…" are updated.
 ## 7. Delivery
 
 One PR, `feat/run-completion`: the contract field, its reads and invalidations, the metric, the Godot changes and tests, the
-e2e scenarios. Deploy the API before the client (F10). Then the user's playtest, then `/sync-spec` (card-collection 3.6 gains
+e2e scenarios. **As built: two PRs** (user, 2026-12-12): #152 `fix/summary-cache-race` (3.2's change counter, which protects every
+status change, not only the end) and #151 on top of it (the rest). Deploy the API before the client (F10). Then the user's playtest, then `/sync-spec` (card-collection 3.6 gains
 losses; the roadmap's 5k entry is rewritten to this scope).
 
 ## 8. Questions
@@ -202,7 +203,7 @@ losses; the roadmap's 5k entry is rewritten to this scope).
 The first draft's questions (a "Run completed!" screen, rewards on it, background completion, the menu line, Go offline on
 more waits) were answered by cutting them, user 2026-12-12.
 
-## 9. As built (`feat/run-completion`, 2026-12-12)
+## 9. As built (merged #151 and #152, 2026-12-12)
 
 **Server (.NET).** `RunSummaryResponse.Final` (`RunFinal`; golden `run-summary-final.json`), read by `RunStore` from
 `final_fact`. The cache race of 3.2 is closed by a change counter (decision D, the user's choice over not caching ended runs):
@@ -228,3 +229,8 @@ Tests: `tests/game/test_run_completion.gd` (17, incl. F8 `test_completion_confli
 `test_server_mode`, `test_run_authority`; the suite defaults the delay to 0 (`run_tests.gd`, `TestCase.after_each`). e2e:
 `completion_lost`, `completion_relaunch` (Go offline, then `server go-online` and `continue`), `completion_tamper` (terminal:
 stopped as rejected), `completion_kafka_down` (alone); `offline_stairs` waits for "Waiting".
+
+**Open after the sync (2026-12-12):** the Grafana panel for `rpg_run_final_delay_seconds` (slice 6); tests not written:
+F2's client-side resend (`test_completion_resends_once`), the account wait's Go offline after its reconnect time
+(`test_connecting_popup` still runs with the delay at 0), Go offline never in battle (no wait that offers it happens in one),
+Save and quit refused during a loss's wait (only Menu is tested), and the rebuild wait's text.
