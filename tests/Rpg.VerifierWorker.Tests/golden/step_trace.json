@@ -1,0 +1,78 @@
+[
+  {
+    "Source": "Rpg.Tests.Upload",
+    "Span": "upload",
+    "Kind": "Producer",
+    "Parent": null,
+    "Attempt": null,
+    "Result": null,
+    "Attributes": []
+  },
+  {
+    "Source": "Rpg.VerifierWorker",
+    "Span": "verify.step",
+    "Kind": "Consumer",
+    "Parent": "upload",
+    "Attempt": 0,
+    "Result": "retry",
+    "Attributes": [
+      "rpg.attempt",
+      "rpg.epoch",
+      "rpg.result",
+      "rpg.run_id",
+      "rpg.step_kind",
+      "rpg.step_no"
+    ]
+  },
+  {
+    "Source": "Rpg.VerifierWorker",
+    "Span": "godot.replay",
+    "Kind": "Internal",
+    "Parent": "verify.step",
+    "Attempt": 0,
+    "Result": null,
+    "Attributes": [
+      "rpg.replay_status"
+    ]
+  },
+  {
+    "Source": "Rpg.VerifierWorker",
+    "Span": "godot.replay",
+    "Kind": "Internal",
+    "Parent": "verify.step",
+    "Attempt": 1,
+    "Result": null,
+    "Attributes": [
+      "rpg.replay_status"
+    ]
+  },
+  {
+    "Source": "Rpg.GameServerApi.Verdicts",
+    "Span": "verdict.apply",
+    "Kind": "Consumer",
+    "Parent": "verify.step",
+    "Attempt": 1,
+    "Result": null,
+    "Attributes": [
+      "messaging.batch.message_count",
+      "messaging.destination.name",
+      "messaging.system"
+    ]
+  },
+  {
+    "Source": "Rpg.VerifierWorker",
+    "Span": "verify.step",
+    "Kind": "Consumer",
+    "Parent": "verify.step",
+    "Attempt": 1,
+    "Result": "verified",
+    "Attributes": [
+      "rpg.attempt",
+      "rpg.epoch",
+      "rpg.result",
+      "rpg.run_id",
+      "rpg.step_kind",
+      "rpg.step_no"
+    ]
+  }
+]

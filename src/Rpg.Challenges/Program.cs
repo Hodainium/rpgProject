@@ -2,13 +2,13 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using OpenTelemetry.Metrics;
-using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Rpg.Challenges;
 using Rpg.Contracts.Facts;
 using Rpg.Contracts.Serialization;
 using Rpg.Hosting.Migrations;
 using Rpg.Hosting.Outbox;
+using Rpg.Hosting.Telemetry;
 
 // Spec challenges J2 (slice 4j): the Challenges service on :5300. Its own database (ConnectionStrings:Challenges,
 // challenges-postgres), the verified run facts from Kafka (run.verified), tokens from the same Keycloak realm, its own outbox to
@@ -91,27 +91,15 @@ string[] ready = [ChallengeHealth.ReadyTag];
 builder.Services.AddHealthChecks()
     .AddCheck<ChallengePostgresCheck>("postgres", HealthStatus.Unhealthy, ready, TimeSpan.FromSeconds(3));
 
-builder.Services.AddOpenTelemetry()
-    .ConfigureResource(r => r.AddService("rpg-challenges"))
-    .WithMetrics(metrics => metrics
-        .AddAspNetCoreInstrumentation()
-        .AddMeter("System.Runtime")
+// Spec observability: the shared setup (trace ids in logs, exemplars, OTLP to Tempo when configured) plus this service's own.
+builder.AddRpgTelemetry("rpg-challenges",
+    metrics => metrics
         .AddMeter(ChallengeMetrics.MeterName)
-        .AddMeter(FactMetrics.MeterName)   // rpg_fact_messages_published: the challenge facts the sink produced
-        .AddPrometheusExporter())
-    .WithTracing(tracing =>
-    {
-        tracing
-            .AddAspNetCoreInstrumentation(o => o.Filter = ctx =>
-                !ctx.Request.Path.StartsWithSegments("/health") && !ctx.Request.Path.StartsWithSegments("/metrics"))
-            .AddSource(ChallengeOptions.Source.Name)
-            .AddSource(OutboxRelay.Source.Name)
-            .AddSource("Npgsql");
-        if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
-        {
-            tracing.AddOtlpExporter();
-        }
-    });
+        .AddMeter(FactMetrics.MeterName),   // rpg_fact_messages_published: the challenge facts the sink produced
+    tracing => tracing
+        .AddSource(ChallengeOptions.Source.Name)
+        .AddSource(OutboxRelay.Source.Name)
+        .AddSource("Npgsql"));
 
 var app = builder.Build();
 app.Services.GetRequiredService<ChallengeMetrics>();

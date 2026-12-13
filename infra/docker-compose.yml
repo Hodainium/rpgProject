@@ -1,6 +1,7 @@
 # Local dev infrastructure. Secrets come from infra/.env (copy .env.example).
 #   Core only:            docker compose up -d   (Postgres, Redis, Redpanda, Keycloak + its Postgres, Mailpit)
-#   With Prom + Grafana:  docker compose --profile observability up -d   (also Redpanda Console on 127.0.0.1:8088)
+#   With Prom + Grafana:  docker compose --profile observability up -d   (also Redpanda Console on 127.0.0.1:8088 and
+#                         Tempo, the trace store: OTLP on 127.0.0.1:4317/4318, its API on 127.0.0.1:3200)
 #   With Analytics:       docker compose --profile analytics up -d   (its own Postgres and the service on :5200)
 #   With Economy:         docker compose --profile economy up -d     (its own Postgres and the service on :5400)
 #   With the Inbox:       docker compose --profile inbox up -d       (its own Postgres and the service on :5500)
@@ -127,6 +128,11 @@ services:
   prometheus:
     image: prom/prometheus:v2.53.0
     profiles: ["observability"]
+    # The image's default flags, plus exemplar storage (spec observability O4: a latency point links to its trace in Tempo).
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --enable-feature=exemplar-storage
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
@@ -154,11 +160,30 @@ services:
     depends_on:
       prometheus:
         condition: service_healthy
+      tempo:
+        condition: service_started
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
       interval: 10s
       timeout: 3s
       retries: 10
+
+  # Spec observability O1-O3 (user, 2026-12-12): Tempo, the trace store, single binary with local storage. Every service
+  # exports OTLP to it when OTEL_EXPORTER_OTLP_ENDPOINT is set (tools/dev_stack.sh --observability for the services on the
+  # host, http://tempo:4317 for the ones in compose); unset = no export. Grafana reads it (datasource uid "tempo").
+  # 2.10 is the latest 2.x: its single-binary local setup is the documented one (3.x not tried).
+  tempo:
+    image: grafana/tempo:2.10.11
+    profiles: ["observability"]
+    command: ["-config.file=/etc/tempo/tempo.yml"]
+    user: "0"   # the image runs as 10001; a fresh named volume is root-owned
+    volumes:
+      - ./tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempodata:/var/tempo
+    ports:
+      - "127.0.0.1:3200:3200"   # Tempo API (Grafana, TraceQL search, the e2e trace check)
+      - "127.0.0.1:4317:4317"   # OTLP gRPC
+      - "127.0.0.1:4318:4318"   # OTLP HTTP
 
   # Spec game-analytics G21: Redpanda Console, to inspect the topics (verify.steps, the fact topics, analytics.dlq), their
   # messages and headers, the consumer groups and their lag, and the schemas in Redpanda's built-in registry. Read-only by
@@ -196,6 +221,7 @@ services:
       Runs__TokenEndpoint: ${VERIFIER_TOKEN_ENDPOINT:-http://keycloak:8080/realms/rpg-test/protocol/openid-connect/token}
       Runs__ClientSecret: ${VERIFIER_CLIENT_SECRET:-rpg-verifier-secret-not-for-production}
       Urls: http://0.0.0.0:5100
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${RPG_OTLP_ENDPOINT:-}   # spec observability O2: http://tempo:4317 to send traces; empty = none
       Verifier__Segment__Concurrency: 2
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -246,6 +272,7 @@ services:
       Auth__RequireHttpsMetadata: "false"
       ASPNETCORE_ENVIRONMENT: Development
       Urls: http://0.0.0.0:5200
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${RPG_OTLP_ENDPOINT:-}   # spec observability O2: http://tempo:4317 to send traces; empty = none
     ports:
       - "127.0.0.1:5200:5200"
     depends_on:
@@ -309,6 +336,7 @@ services:
       # Development maps the admin gem grant and honours Settlement__CycleClockOffset: a deployment sets ECONOMY_ENVIRONMENT=Production.
       ASPNETCORE_ENVIRONMENT: ${ECONOMY_ENVIRONMENT:-Development}
       Urls: http://0.0.0.0:5400
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${RPG_OTLP_ENDPOINT:-}   # spec observability O2: http://tempo:4317 to send traces; empty = none
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -361,6 +389,7 @@ services:
       Auth__RequireHttpsMetadata: "false"
       ASPNETCORE_ENVIRONMENT: ${INBOX_ENVIRONMENT:-Development}
       Urls: http://0.0.0.0:5500
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${RPG_OTLP_ENDPOINT:-}   # spec observability O2: http://tempo:4317 to send traces; empty = none
     ports:
       - "127.0.0.1:5500:5500"
     depends_on:
@@ -413,6 +442,7 @@ services:
       Challenges__SeedCatalog: /app/seed/challenge_catalog.json
       ASPNETCORE_ENVIRONMENT: ${CHALLENGES_ENVIRONMENT:-Development}
       Urls: http://0.0.0.0:5300
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${RPG_OTLP_ENDPOINT:-}   # spec observability O2: http://tempo:4317 to send traces; empty = none
     ports:
       - "127.0.0.1:5300:5300"
     depends_on:
@@ -435,3 +465,4 @@ volumes:
   keycloakdata:
   grafanadata:
   redpandadata:
+  tempodata:

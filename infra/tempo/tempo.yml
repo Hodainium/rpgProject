@@ -1,0 +1,32 @@
+# Spec observability O1 (user, 2026-12-12): Tempo, single binary, local storage, for the dev stack.
+# The services send OTLP (gRPC 4317, HTTP 4318); Grafana and the e2e trace check read the API on 3200.
+# The metrics generator (service graph, span metrics) is spec observability O12, added with the dashboards (PR 2).
+stream_over_http_enabled: true
+
+server:
+  http_listen_port: 3200
+  log_level: warn
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+ingester:
+  max_block_duration: 5m
+
+compactor:
+  compaction:
+    block_retention: 48h   # a dev stack: two days of traces is plenty
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks

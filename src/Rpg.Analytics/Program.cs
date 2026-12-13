@@ -2,12 +2,12 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using OpenTelemetry.Metrics;
-using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Rpg.Analytics;
 using Rpg.Contracts.Facts;
 using Rpg.Contracts.Serialization;
 using Rpg.Hosting.Migrations;
+using Rpg.Hosting.Telemetry;
 
 // Spec game-analytics G1: the Analytics service on :5200. Its own database (ConnectionStrings:Analytics, analytics-postgres),
 // the fact topics from Kafka, tokens from the same Keycloak realm. It never connects to the Runs database, and nothing in Runs
@@ -87,25 +87,10 @@ builder.Services.AddHealthChecks()
     .AddCheck<AnalyticsKafkaCheck>("kafka", HealthStatus.Unhealthy, ready)
     .AddCheck<AnalyticsRedisCheck>("redis", HealthStatus.Degraded, ready);
 
-builder.Services.AddOpenTelemetry()
-    .ConfigureResource(r => r.AddService("rpg-analytics"))
-    .WithMetrics(metrics => metrics
-        .AddAspNetCoreInstrumentation()
-        .AddMeter("System.Runtime")
-        .AddMeter(AnalyticsMetrics.MeterName)
-        .AddPrometheusExporter())
-    .WithTracing(tracing =>
-    {
-        tracing
-            .AddAspNetCoreInstrumentation(o => o.Filter = ctx =>
-                !ctx.Request.Path.StartsWithSegments("/health") && !ctx.Request.Path.StartsWithSegments("/metrics"))
-            .AddSource(AnalyticsMetrics.Source.Name)
-            .AddSource("Npgsql");
-        if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
-        {
-            tracing.AddOtlpExporter();
-        }
-    });
+// Spec observability: the shared setup (trace ids in logs, exemplars, OTLP to Tempo when configured) plus this service's own.
+builder.AddRpgTelemetry("rpg-analytics",
+    metrics => metrics.AddMeter(AnalyticsMetrics.MeterName),
+    tracing => tracing.AddSource(AnalyticsMetrics.Source.Name).AddSource("Npgsql"));
 
 var app = builder.Build();
 app.Services.GetRequiredService<AnalyticsMetrics>();

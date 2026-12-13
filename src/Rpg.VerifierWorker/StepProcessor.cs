@@ -57,14 +57,25 @@ public sealed class StepProcessor(IStepInputSource inputs, IStepRunner runner, W
         var input = (StepInputAnswer.Ready)answer;
         var kind = input.Kind.ToString().ToLowerInvariant();
         var started = Stopwatch.GetTimestamp();
+        Activity.Current?.SetTag("rpg.step_kind", kind);
         StepRun run;
-        try
+        // Spec observability 2.1: Godot's wall time as a child span of verify.step, apart from the worker's own work.
+        using (var replay = WorkerTrace.Source.StartActivity("godot.replay"))
         {
-            run = await runner.RunAsync(input.RequestJson, ct);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            run = new StepRun(ReplayRunStatus.RunnerError, null, ex.Message);
+            try
+            {
+                run = await runner.RunAsync(input.RequestJson, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                run = new StepRun(ReplayRunStatus.RunnerError, null, ex.Message);
+            }
+
+            replay?.SetTag("rpg.replay_status", run.Status.ToString());
+            if (run.Status != ReplayRunStatus.Completed)
+            {
+                replay?.SetStatus(ActivityStatusCode.Error, run.Status.ToString());
+            }
         }
 
         var took = Stopwatch.GetElapsedTime(started);
@@ -117,6 +128,8 @@ public sealed class StepProcessor(IStepInputSource inputs, IStepRunner runner, W
 
     private JobDecision Decide(JobDecision decision)
     {
+        // Spec observability 3: the decision on the verify.step span (a rejected step reads rpg.result=rejected).
+        Activity.Current?.SetTag("rpg.result", decision.Result);
         metrics.StepJob(decision.Result);
         return decision;
     }

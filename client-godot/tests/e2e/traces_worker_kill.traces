@@ -1,0 +1,7 @@
+# Spec observability 6.3: after a worker was killed with a step in flight, every verified step still has a verified verify.step
+# in the run's traces (verified-steps: distinct run, epoch, step), and the verdicts their verdict.apply (one span per consumed
+# batch). The killed attempt's own span is lost with its process; the redelivered job continues the same trace.
+rpg-verifier-worker verify.step
+verified-steps >= steps
+rpg-verifier-worker godot.replay >= steps
+rpg-game-server-api verdict.apply

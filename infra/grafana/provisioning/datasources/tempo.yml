@@ -1,0 +1,22 @@
+# Spec observability O1, O4: Tempo, the trace store. Traces link back to Prometheus by service name; the Prometheus
+# datasource's exemplars link here by trace_id (prometheus.yml).
+apiVersion: 1
+
+datasources:
+  - name: Tempo
+    type: tempo
+    uid: tempo
+    access: proxy
+    url: http://tempo:3200
+    jsonData:
+      tracesToMetrics:
+        datasourceUid: prometheus
+        tags:
+          - key: service.name
+            value: job
+      serviceMap:
+        datasourceUid: prometheus
+      nodeGraph:
+        enabled: true
+      search:
+        hide: false

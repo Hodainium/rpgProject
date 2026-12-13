@@ -1,6 +1,7 @@
 # Spec: observability (slice 6): one trace per battle across every service, and dashboards that tell the story
 
-Status: **reviewed, ready for `/implement` (2026-12-12)**: all six questions answered (section 8). Roadmap **6**, first in
+Status: **PR 1 (traces) built on `feat/observability-traces` (2026-12-12), not yet reviewed by the user; PR 2 (dashboards) not
+started.** What PR 1 decided on the way is section 9. Reviewed 2026-12-12: all six questions answered (section 8). Roadmap **6**, first in
 Next up (user, 2026-12-12, after 5k). No game code, no wire contract, no table.
 
 ## 0. Decisions
@@ -116,7 +117,7 @@ Contracts):
 |---|---|
 | `Rpg.Verification` `VerifyKafka.Headers(messageId, attempt, …, traceParent)` | Gains `traceParent`; retry (`verify.steps.retry.*`) and dead-letter (`verify.steps.dlq`) messages carry the job's `traceparent` header (`VerifyTopics.TraceParentHeader`, existing name) |
 | `Rpg.Hosting` `FactConsumerHost` | Batch span links: one `ActivityLink` per message after the first whose `traceparent` parses |
-| Span attributes (new) | `verify.step`: `rpg.run_id`, `rpg.step_no`, `rpg.step_kind`, `rpg.attempt`, `rpg.result`; `godot.replay`: `rpg.exit_code`, `rpg.timed_out`; consumer batch spans: `messaging.batch.message_count`, `messaging.destination.name`. **Ids are span attributes, never metric labels** (root `CLAUDE.md`) |
+| Span attributes (new) | `verify.step`: `rpg.run_id`, `rpg.epoch` (added in PR 1's review), `rpg.step_no`, `rpg.step_kind`, `rpg.attempt`, `rpg.result`; `godot.replay`: `rpg.exit_code`, `rpg.timed_out`; consumer batch spans: `messaging.batch.message_count`, `messaging.destination.name`. **Ids are span attributes, never metric labels** (root `CLAUDE.md`) |
 | Metric labels | `rpg_step_jobs_total` + `kind`; `rpg_step_mismatches_total` and `rpg_battle_rejections_total` + `error_code` (`"2002"`) |
 
 **Kafka topics: N/A** (no new topic; headers above). **Redis: N/A.** **RabbitMQ: N/A** (gone since `kafka-jobs`).
@@ -256,3 +257,31 @@ Each PR runs `tools/dotnet_test.sh` (Docker up) and, for PR 1, the targeted e2e 
 | Q4 | "Battles per minute against server load": two axes plus a strip under it, or everything on one panel? | **Two axes plus the strip** (O8) |
 | Q5 | Infra exporters: Redpanda's built-in metrics, postgres-exporter for the Runs DB, redis-exporter? | **All three** (O11) |
 | Q6 | Tempo's metrics generator for a live service graph (Prometheus remote write on)? | **Yes** (O12) |
+
+## 9. As built: PR 1, traces (`feat/observability-traces`, 2026-12-12)
+
+What was built: Tempo 2.10.11 in compose (`infra/tempo/tempo.yml`, volume `tempodata`, 127.0.0.1:3200/4317/4318, profile
+`observability`); Grafana datasources (`tempo`, and `prometheus` with a fixed uid and the exemplar link); Prometheus runs with
+`--enable-feature=exemplar-storage`; `OTEL_EXPORTER_OTLP_ENDPOINT` from `tools/dev_stack.sh --observability` (host services) and
+`RPG_OTLP_ENDPOINT` in compose (`infra/.env.example`, empty = no export); the two trace fixes (O5); the `verify.step`
+attributes and the `godot.replay` span; trace ids in console logs (O6, `Rpg.Hosting.Telemetry.TraceLogging`); exemplars on
+every service (O4); **one shared telemetry setup, `Rpg.Hosting.Telemetry.RpgTelemetry.AddRpgTelemetry`**, that all six services
+call with their own meters and sources (added in the review, user 2026-12-12); the tests of 6.1 to 6.3 below.
+
+Departures from sections 0 to 6, for the user's review:
+
+| # | Spec said | Built | Why |
+|---|---|---|---|
+| D1 | O5a: retry and dead-letter messages have no `traceparent` | The gap was narrower: `VerifyKafka.Headers` already took `Activity.Current`, so the trace broke only when the worker records no spans (tracing off, or a test host without a listener). Fixed as a **fallback**: the current span, else the job's own `traceparent` | Found reading `StepConsumer`; the fix covers the case that remained. |
+| D2 | (not in the spec) | **A verdict's `traceparent` is the deciding attempt's span** (`ResultHeaders`: current span first, the job's header as fallback; before, the job's header first). `verdict.apply` is now the child of the `verify.step` that decided, not of an earlier, retried one | Seen in the trace golden: after a retry, `verdict.apply` hung off the failed attempt. |
+| D3 | O5b: one link per other message | **One link per other trace**: links are de-duplicated and none points at the parent's own trace (`FactSpans.StartBatchSpan`) | The e2e showed batches whose facts all came from one upload, each repeating the same link. |
+| D4 | `godot.replay` attributes `rpg.exit_code`, `rpg.timed_out` | **`rpg.replay_status`** (`Completed`, `RunnerError`, `TimedOut`) and an error status when not completed | `StepRun` carries the runner's status, not the exit code; the status says the same. |
+| D5 | Trace golden `tests/fixtures/traces/battle_trace.json`, one battle step, `RPG_UPDATE_TRACE_GOLDEN=1` | **`tests/Rpg.VerifierWorker.Tests/golden/step_trace.json`**, the genesis step with one retried attempt, regenerated with the suite's existing **`RPG_UPDATE_GOLDENS=1`** | `tests/fixtures/` is the Godot suite's; the worker suite already keeps its goldens beside it with that variable. A retried genesis covers more of the tree (two attempts, the retry's parent, the deciding attempt) than a plain battle; the tree does not depend on the step kind. |
+| D6 | Tests named `Retry_and_dead_letter_keep_the_traceparent`, `Step_span_has_its_attributes_and_a_godot_child`, `Batch_span_links_each_message_trace`, `Outbox_written_in_a_batch_keeps_the_batch_span`, `Services_run_without_a_trace_backend` (one per service) | `TraceTests` (worker, real broker): `Retry_keeps_the_jobs_traceparent`, `Dead_letter_keeps_the_jobs_traceparent`, `Step_trace_matches_golden` (the attributes, the `godot.replay` child and the golden in one); `BatchSpanTests` (hosting, no Docker): `Batch_span_links_each_message_trace`, `A_batch_of_one_has_no_links_and_a_mixed_batch_no_destination`, `Outbox_written_in_a_batch_keeps_the_batch_span` (through `OutboxWriter.TraceParentOf`, extracted for it); `TraceExportTests.Services_run_without_a_trace_backend` **for the API only**, and `TelemetrySetupTests.Every_service_uses_the_shared_telemetry_setup` (hosting: every service's `Program.cs` calls `AddRpgTelemetry` and none builds its own pipeline) | All six run the same `AddRpgTelemetry` (review, user 2026-12-12: the first build only repeated the pattern in each `Program.cs`, so the API's test did not cover the others' code); the API's test proves it, and that the endpoint is read (a broken backend sees connections). `ApiFactory` passes `OTEL_*` settings as host settings, the only ones `Program` sees before `Build()`. |
+| D7 | `#! traces` e2e checks spans of the boss battle's one trace | **`.traces` check files** read by `tools/trace_check.py`: TraceQL search by `rpg.run_id`, linked traces followed one hop, lines `<service.name> <span name> [>= <n or steps>[+k]]` (`steps` = the scenario's verified steps). `traces` requires all six services' spans, **`verified-steps >= steps`** (distinct run, epoch and step with a `verify.step` whose `rpg.result` is `verified`; review, user 2026-12-12: a total span count was met by retried and postponed attempts while a step had none) and a `godot.replay` per verified step; `traces_worker_kill` the same for the steps after the kill. `verdict.apply` is required without a count: it is one span per consumed batch | Downstream consumers batch facts of several uploads, so "one trace" is the run's set of traces plus their links. Tempo's search leaves leading zeros out of trace ids; the checker pads them. The Godot suite's e2e lint (`test_e2e_tools`) accepts `#! traces` and wants it beside a `.traces` file. |
+| D8 | O4: verify exemplars first | **Verified 2026-12-12** on the pinned `OpenTelemetry.Exporter.Prometheus.AspNetCore` 1.20.0-beta.1 and Prometheus 2.53: the OpenMetrics scrape carries `# {trace_id=…,span_id=…}`, `query_exemplars` returns them, and the trace id opens in Tempo | No fallback needed. |
+| D9 | O1: Tempo, version pinned at implement time | **2.10.11**, the latest 2.x, run as root (`user: "0"`: a fresh named volume is root-owned) | 3.x reworked Tempo's ingestion; its single-binary local setup was not tried. **Open:** evaluate Tempo 3.x (its local setup, the metrics generator O12 needs) before slice 8's load runs. |
+
+Results: see the PR body (the .NET suite, `BatchSpanTests`, `TraceTests` twice with the golden stable, `TraceExportTests`, the e2e
+`traces` and `traces_worker_kill`).
+

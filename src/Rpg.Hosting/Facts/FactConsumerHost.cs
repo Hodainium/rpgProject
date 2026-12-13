@@ -544,16 +544,41 @@ public sealed class FactConsumerHost<THandler>(IOptions<KafkaOptions> kafkaOptio
 
     private string NameOf(string topic) => _nameOf.GetValueOrDefault(topic, topic);
 
+    private Activity? StartSpan(IReadOnlyList<FactMessage> batch) => FactSpans.StartBatchSpan(settings.Source, settings.SpanName, batch);
+}
+
+/// <summary>The consumer span of a batch of facts (every <see cref="FactConsumerHost{THandler}"/>).</summary>
+public static class FactSpans
+{
     /// <summary>
-    /// The consumer span (analytics: <c>analytics.project</c>), a child of the change's trace when the (first) message carries
-    /// a <c>traceparent</c> (spec game-analytics 5.2: upload, relay, consumer in one trace).
+    /// The consumer span (analytics: <c>analytics.project</c>), a child of the change's trace when the first message carries
+    /// a <c>traceparent</c> (spec game-analytics 5.2: upload, relay, consumer in one trace), and <b>linked</b> to the trace of
+    /// every other message of the batch (spec observability O5b: a fact batched with others stays findable from its own
+    /// upload). One link per other trace; a missing or malformed header adds no link (F3).
     /// </summary>
-    private Activity? StartSpan(IReadOnlyList<FactMessage> batch)
+    public static Activity? StartBatchSpan(ActivitySource source, string name, IReadOnlyList<FactMessage> batch)
     {
         ActivityContext.TryParse(batch[0].Header(FactTopics.TraceParentHeader), null, out var parent);
-        var span = settings.Source.StartActivity(settings.SpanName, ActivityKind.Consumer, parent);
+        List<ActivityLink>? links = null;
+        HashSet<ActivityTraceId>? linked = null;
+        for (var i = 1; i < batch.Count; i++)
+        {
+            // One link per other trace: facts of one upload often share a batch (and the parent's own trace needs none).
+            if (ActivityContext.TryParse(batch[i].Header(FactTopics.TraceParentHeader), null, out var other)
+                && other.TraceId != parent.TraceId && (linked ??= []).Add(other.TraceId))
+            {
+                (links ??= []).Add(new ActivityLink(other));
+            }
+        }
+
+        var span = source.StartActivity(name, ActivityKind.Consumer, parent, links: links);
         span?.SetTag("messaging.system", "kafka");
         span?.SetTag("messaging.batch.message_count", batch.Count);
+        if (batch.Select(m => m.Name).Distinct(StringComparer.Ordinal).ToList() is [var topic])
+        {
+            span?.SetTag("messaging.destination.name", topic);
+        }
+
         return span;
     }
 }

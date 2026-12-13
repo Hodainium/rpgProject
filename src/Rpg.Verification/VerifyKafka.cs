@@ -200,7 +200,9 @@ public static class VerifyKafka
             { Rpg.Contracts.Facts.FactTopics.OccurredAtHeader,
                 Encoding.UTF8.GetBytes(result.At.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)) },
         };
-        if ((traceParent ?? Activity.Current?.Id) is { } trace)
+        // Spec observability 2.1: the span that made the result (verify.step of this attempt), else the job's own context, so
+        // Runs' verdict.apply is the child of the attempt that decided, not of an earlier, retried one.
+        if ((Activity.Current?.Id ?? traceParent) is { } trace)
         {
             headers.Add(VerifyTopics.TraceParentHeader, Encoding.UTF8.GetBytes(trace));
         }
@@ -217,9 +219,11 @@ public static class VerifyKafka
 
     /// <summary>
     /// The headers of a job message: the outbox row id, the attempt count, the reason (dead letters), the due time (retry
-    /// topics) and the current trace context.
+    /// topics) and the trace context: the current span's, else <paramref name="traceParent"/> (spec observability O5a: a retried
+    /// or dead-lettered job stays in its battle's trace even when the worker records no spans).
     /// </summary>
-    public static Headers Headers(string? messageId, int attempt, string? reason = null, DateTimeOffset? notBefore = null)
+    public static Headers Headers(string? messageId, int attempt, string? reason = null, DateTimeOffset? notBefore = null,
+        string? traceParent = null)
     {
         var headers = new Headers();
         if (messageId is not null)
@@ -239,7 +243,7 @@ public static class VerifyKafka
                 Encoding.UTF8.GetBytes(due.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)));
         }
 
-        if (Activity.Current?.Id is { } trace)
+        if ((Activity.Current?.Id ?? traceParent) is { } trace)
         {
             headers.Add(VerifyTopics.TraceParentHeader, Encoding.UTF8.GetBytes(trace));
         }

@@ -7,6 +7,7 @@
 #   +  Rpg.Challenges on :5300 with its own Postgres (challenges-postgres on :5435; spec challenges: without it its paths answer 503)
 #
 #   tools/dev_stack.sh start [--no-worker] [--no-analytics] [--no-inbox] [--no-challenges] [--observability] [--no-build]
+#     --observability: also Prometheus, Grafana and Tempo, and every service sends its traces to Tempo (spec observability)
 #   tools/dev_stack.sh stop  [--keep-infra]
 #   tools/dev_stack.sh restart [same options as start]
 #   tools/dev_stack.sh status
@@ -177,7 +178,9 @@ infra_up() {
 		fi
 	fi
 	if (( observability )); then
-		"${compose[@]}" --profile observability up -d prometheus grafana >> "$state/docker.log" 2>&1 || say "prometheus/grafana did not start, see $state/docker.log"
+		"${compose[@]}" --profile observability up -d prometheus grafana tempo >> "$state/docker.log" 2>&1 || say "prometheus/grafana/tempo did not start, see $state/docker.log"
+		# Spec observability O2: every service started below exports its spans to Tempo (unset = no export).
+		export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317
 	fi
 }
 

@@ -2,7 +2,6 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using OpenTelemetry.Metrics;
-using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Rpg.Contracts.Serialization;
 using Rpg.EconomyApi;
@@ -10,6 +9,7 @@ using Rpg.Economy;
 using Rpg.Economy.Cards;
 using Rpg.Hosting.Migrations;
 using Rpg.Hosting.Outbox;
+using Rpg.Hosting.Telemetry;
 
 // Spec economy-split E1: the Economy service on :5400. Its own database (ConnectionStrings:Economy, economy-postgres), the run fact
 // topics from Kafka, tokens from the same Keycloak realm, its caches under economy: in the shared Redis (E17). It never connects
@@ -124,29 +124,17 @@ builder.Services.Configure<HealthCheckPublisherOptions>(o =>
 });
 builder.Services.AddSingleton<IHealthCheckPublisher, EconomyHealthPublisher>();
 
-builder.Services.AddOpenTelemetry()
-    .ConfigureResource(r => r.AddService("rpg-economy"))
-    .WithMetrics(metrics => metrics
-        .AddAspNetCoreInstrumentation()
+// Spec observability: the shared setup (trace ids in logs, exemplars, OTLP to Tempo when configured) plus this service's own.
+builder.AddRpgTelemetry("rpg-economy",
+    metrics => metrics
         .AddHttpClientInstrumentation()
-        .AddMeter("System.Runtime")
         .AddMeter(EconomyMetrics.MeterName)
-        .AddMeter(FactMetrics.MeterName)   // rpg_fact_messages_published: the economy facts the sink produced
-        .AddPrometheusExporter())
-    .WithTracing(tracing =>
-    {
-        tracing
-            .AddAspNetCoreInstrumentation(o => o.Filter = ctx =>
-                !ctx.Request.Path.StartsWithSegments("/health") && !ctx.Request.Path.StartsWithSegments("/metrics"))
-            .AddHttpClientInstrumentation()
-            .AddSource(EconomyRunsOptions.Source.Name)
-            .AddSource(OutboxRelay.Source.Name)
-            .AddSource("Npgsql");
-        if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
-        {
-            tracing.AddOtlpExporter();
-        }
-    });
+        .AddMeter(FactMetrics.MeterName),   // rpg_fact_messages_published: the economy facts the sink produced
+    tracing => tracing
+        .AddHttpClientInstrumentation()
+        .AddSource(EconomyRunsOptions.Source.Name)
+        .AddSource(OutboxRelay.Source.Name)
+        .AddSource("Npgsql"));
 
 var app = builder.Build();
 

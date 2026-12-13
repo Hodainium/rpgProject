@@ -293,8 +293,11 @@ public sealed class StepConsumer(StepProcessor processor, IGodotProcess runner, 
                 return;
             }
 
+            activity?.SetTag("rpg.run_id", job.RunId.ToString("D"));
+            activity?.SetTag("rpg.epoch", job.Epoch);
             activity?.SetTag("rpg.step_no", job.StepNo);
             var attempt = VerifyKafka.Attempt(headers);
+            activity?.SetTag("rpg.attempt", attempt);
             JobDecision decision;
             try
             {
@@ -340,11 +343,12 @@ public sealed class StepConsumer(StepProcessor processor, IGodotProcess runner, 
         {
             case JobAction.Retry:
                 outgoing.Add(new OutgoingMessage(decision.Tier!.Topic, WorkerKafka.Message(key, value,
-                    VerifyKafka.Headers(messageId, decision.Attempt, notBefore: DateTimeOffset.UtcNow + decision.Tier.Delay))));
+                    VerifyKafka.Headers(messageId, decision.Attempt, notBefore: DateTimeOffset.UtcNow + decision.Tier.Delay,
+                        traceParent: traceParent))));
                 break;
             case JobAction.DeadLetter:
                 outgoing.Add(new OutgoingMessage(VerifyTopics.DeadLetter, WorkerKafka.Message(key, value,
-                    VerifyKafka.Headers(messageId, decision.Attempt, decision.Reason ?? "unknown"))));
+                    VerifyKafka.Headers(messageId, decision.Attempt, decision.Reason ?? "unknown", traceParent: traceParent))));
                 break;
         }
 
