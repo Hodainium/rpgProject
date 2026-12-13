@@ -49,7 +49,33 @@ public class TraceExportTests(StackFixture stack)
         factory.Services.GetRequiredService<TracerProvider>().ForceFlush(10_000);
         Assert.True(Volatile.Read(ref connections) > 0, "the API did not try to export: the OTLP endpoint was not configured");
         Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/api/v1/auth/config", Ct)).StatusCode);
+        Assert.Equal("1", ExportEnabled(await http.GetStringAsync("/metrics", Ct)));
         broken.Stop();
         await Task.WhenAny(accepting, Task.Delay(1000, Ct));
+    }
+
+    /// <summary>
+    /// Spec observability PR 3: <c>rpg_trace_export_enabled</c> (from the shared setup, so every service has it) says whether the
+    /// service exports; <c>TracesNotExported</c> judges only those that do. Exported, it is 1 (above); with the endpoint blank, 0.
+    /// </summary>
+    [Fact]
+    public async Task Trace_export_gauge_is_zero_without_an_endpoint()
+    {
+        await using var factory = new ApiFactory(stack.PostgresConnectionString, stack.RedisConnectionString, stack.KafkaBootstrap,
+            settings: new Dictionary<string, string?> { ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "" });
+        Assert.Equal("0", ExportEnabled(await factory.CreateClient().GetStringAsync("/metrics", Ct)));
+    }
+
+    /// <summary>The gauge's one value in a scrape (the exporter may add labels and a timestamp).</summary>
+    private static string ExportEnabled(string scrape)
+    {
+        var lines = scrape.Split('\n')
+            .Where(l => l.StartsWith("rpg_trace_export_enabled", StringComparison.Ordinal)
+                        && !l.StartsWith("rpg_trace_export_enabled_", StringComparison.Ordinal))
+            .ToList();
+        var line = Assert.Single(lines);
+        var labelsEnd = line.LastIndexOf('}');
+        var rest = labelsEnd >= 0 ? line[(labelsEnd + 1)..] : line["rpg_trace_export_enabled".Length..];
+        return rest.Trim().Split(' ')[0];
     }
 }

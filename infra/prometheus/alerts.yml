@@ -355,3 +355,16 @@ groups:
         annotations:
           summary: "{{ $labels.job }} answers more than 5% of its requests with a 5xx"
           description: "Over 5% of {{ $labels.job }}'s requests failed with a server error for 5 minutes (503 is a service it needs being down: see the Down alerts). The Overview's 5xx tile shows the trend; its traces (Tempo, status error) show which call failed."
+      # Spec observability PR 3 (D11, user 2026-12-13): OpenTelemetry .NET 1.20 counts no dropped spans, so judge from Tempo's
+      # side: a service serves requests (probes left out) while Tempo's span metrics show none of its spans. Only services that
+      # export (rpg_trace_export_enabled == 1: export is opt-in). Span metrics name the service in "service"; the scrape jobs use
+      # the same names, so label_replace joins them. Both rates over 5m, held 5m: spans flat for 10 minutes.
+      # Known false positive: Tempo receives the spans but its metrics generator or its remote write to Prometheus is broken.
+      - alert: TracesNotExported
+        expr: (sum by (job) (rate(http_server_request_duration_seconds_count{http_route!~"/health.*"}[5m])) > 0 unless on(job) sum by (job) (label_replace(rate(traces_spanmetrics_calls_total[5m]), "job", "$1", "service", "(.+)")) > 0) and on(job) max by (job) (rpg_trace_export_enabled) == 1
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.job }} serves requests but none of its spans reach Tempo"
+          description: "{{ $labels.job }} exports traces (OTEL_EXPORTER_OTLP_ENDPOINT is set) and served requests in the last 10 minutes, but Tempo's span metrics show none of its spans. Traces are missing, nothing else is (export is off the request path). Check Tempo (:3200/ready, docker compose --profile observability ps), the endpoint the service was started with, and Tempo's remote write to Prometheus (a broken metrics generator fires this too)."

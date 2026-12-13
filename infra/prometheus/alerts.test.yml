@@ -525,3 +525,67 @@ tests:
       exp_annotations:
         summary: The verifier is down (no step waiting)
         description: "Prometheus cannot scrape the verifier worker (:5100). No step waits for a verdict yet; the next upload will. Check the worker (its logs, Godot) and its token for Runs."
+# TracesNotExported (PR 3): the Inbox's spans stop reaching Tempo at minute 5 (its span metrics go flat); Challenges' never do
+# (no span-metric series at all: Tempo down from the start); the API's keep rising (healthy). Flat from minute 5, the rate over
+# 5m is zero from minute 10, held 5m: fires at 15m, not before.
+- interval: 1m
+  input_series:
+  - series: http_server_request_duration_seconds_count{job="rpg-inbox",http_route="/api/v1/inbox",http_response_status_code="200"}
+    values: 0+60x20
+  - series: rpg_trace_export_enabled{job="rpg-inbox",instance="host.docker.internal:5500"}
+    values: 1x20
+  - series: traces_spanmetrics_calls_total{service="rpg-inbox",span_name="GET /api/v1/inbox",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET",source="tempo"}
+    values: 0+60x5 300x15
+  - series: http_server_request_duration_seconds_count{job="rpg-challenges",http_route="/api/v1/challenges",http_response_status_code="200"}
+    values: 0+10x20
+  - series: rpg_trace_export_enabled{job="rpg-challenges",instance="host.docker.internal:5300"}
+    values: 1x20
+  - series: http_server_request_duration_seconds_count{job="rpg-game-server-api",http_route="/api/v1/runs/{runId}/actions",http_response_status_code="200"}
+    values: 0+100x20
+  - series: rpg_trace_export_enabled{job="rpg-game-server-api",instance="host.docker.internal:5000"}
+    values: 1x20
+  - series: traces_spanmetrics_calls_total{service="rpg-game-server-api",span_name="POST /api/v1/runs/{runId}/actions",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET",source="tempo"}
+    values: 0+100x20
+  alert_rule_test:
+  - eval_time: 12m
+    alertname: TracesNotExported
+    exp_alerts:
+    - exp_labels:
+        severity: info
+        job: rpg-challenges
+      exp_annotations:
+        summary: rpg-challenges serves requests but none of its spans reach Tempo
+        description: "rpg-challenges exports traces (OTEL_EXPORTER_OTLP_ENDPOINT is set) and served requests in the last 10 minutes, but Tempo's span metrics show none of its spans. Traces are missing, nothing else is (export is off the request path). Check Tempo (:3200/ready, docker compose --profile observability ps), the endpoint the service was started with, and Tempo's remote write to Prometheus (a broken metrics generator fires this too)."
+  - eval_time: 16m
+    alertname: TracesNotExported
+    exp_alerts:
+    - exp_labels:
+        severity: info
+        job: rpg-challenges
+      exp_annotations:
+        summary: rpg-challenges serves requests but none of its spans reach Tempo
+        description: "rpg-challenges exports traces (OTEL_EXPORTER_OTLP_ENDPOINT is set) and served requests in the last 10 minutes, but Tempo's span metrics show none of its spans. Traces are missing, nothing else is (export is off the request path). Check Tempo (:3200/ready, docker compose --profile observability ps), the endpoint the service was started with, and Tempo's remote write to Prometheus (a broken metrics generator fires this too)."
+    - exp_labels:
+        severity: info
+        job: rpg-inbox
+      exp_annotations:
+        summary: rpg-inbox serves requests but none of its spans reach Tempo
+        description: "rpg-inbox exports traces (OTEL_EXPORTER_OTLP_ENDPOINT is set) and served requests in the last 10 minutes, but Tempo's span metrics show none of its spans. Traces are missing, nothing else is (export is off the request path). Check Tempo (:3200/ready, docker compose --profile observability ps), the endpoint the service was started with, and Tempo's remote write to Prometheus (a broken metrics generator fires this too)."
+# TracesNotExported stays quiet for an idle service (export on, no requests, no spans) and for one that does not export
+# (requests, export off, no spans), and the health probes are no traffic.
+- interval: 1m
+  input_series:
+  - series: http_server_request_duration_seconds_count{job="rpg-inbox",http_route="/api/v1/inbox",http_response_status_code="200"}
+    values: 5x20
+  - series: http_server_request_duration_seconds_count{job="rpg-inbox",http_route="/health/ready",http_response_status_code="200"}
+    values: 0+12x20
+  - series: rpg_trace_export_enabled{job="rpg-inbox",instance="host.docker.internal:5500"}
+    values: 1x20
+  - series: http_server_request_duration_seconds_count{job="rpg-economy",http_route="/api/v1/economy/wallet",http_response_status_code="200"}
+    values: 0+30x20
+  - series: rpg_trace_export_enabled{job="rpg-economy",instance="host.docker.internal:5400"}
+    values: 0x20
+  alert_rule_test:
+  - eval_time: 16m
+    alertname: TracesNotExported
+    exp_alerts: []

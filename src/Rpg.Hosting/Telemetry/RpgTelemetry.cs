@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
@@ -13,7 +14,7 @@ namespace Rpg.Hosting.Telemetry;
 /// Spec observability (PR 1 review, user 2026-12-12): the one telemetry setup every service runs, so the API's "no trace
 /// backend" test (F1) covers the code all six run and they cannot drift. Shared: trace ids on console log lines (O6), the
 /// service resource, exemplars on histograms (O4), ASP.NET Core metrics and spans (the health and metrics probes left out),
-/// the runtime meter, the Prometheus scrape endpoint, and OTLP export to Tempo only when <see cref="EndpointKey"/> is set
+/// the runtime meter, the Prometheus scrape endpoint, <c>rpg_trace_export_enabled</c> (PR 3), and OTLP export to Tempo only when <see cref="EndpointKey"/> is set
 /// (O2). Each service adds its own meters, sources and instrumentation through <paramref name="metrics"/> and
 /// <paramref name="tracing"/>.
 /// </summary>
@@ -37,7 +38,9 @@ public static class RpgTelemetry
             {
                 m.SetExemplarFilter(ExemplarFilterType.TraceBased)   // O4: a histogram point links to its trace
                     .AddAspNetCoreInstrumentation()
-                    .AddMeter("System.Runtime");
+                    .AddMeter("System.Runtime")
+                    .AddMeter(TraceExportMetrics.MeterName)   // PR 3: rpg_trace_export_enabled, for TracesNotExported
+                    .AddInstrumentation(sp => new TraceExportMetrics(sp.GetRequiredService<IMeterFactory>(), export));
                 metrics(m);
                 m.AddPrometheusExporter();
             })
