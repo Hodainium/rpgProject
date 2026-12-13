@@ -449,11 +449,12 @@ placeholder rates and one pack, flagged as placeholders for 5c; both files are s
 - **Card fixtures** are built in memory (`tests/game/card_world.gd`, the same idea as `keys_world.gd`) and on the server side in
   `CardFixtures.cs`, not as a content folder: two sets (core and "descent"), characters of both kinds incl. Mythics, items of every
   rarity in the pools, a Dev item and an item in no pool, and small pool targets. No test reads the demo content.
-- **Run-end gate (client):** in server mode, while a won run waits for the verdict (`GameMain.leaving_blocked()`: mode `run`, run
-  status Won) `back_to_menu` and `save_and_quit` refuse with a message and the run menu's Save and quit is disabled; it leaves
-  only on the server's verdict (Won, which shows the end screen, or Rejected and the run is rebuilt from the rollback). Closing the
-  app is allowed; Continue after a restart returns to the same wait when the save holds the end request and is at least as far as
-  the server's log. Matched by the server (the lock in 2.3 holds and `abandon` of a Verifying run is refused with 1410).
+- **Run-end gate (client):** in server mode, while a won **or lost** run waits for the server to make it final (spec
+  `run-completion` R2; `GameMain.leaving_blocked()`: mode `run`, run status Won or Lost) `back_to_menu` and `save_and_quit` refuse
+  with "Waiting for the server…" and the run menu's Save and quit is disabled; it leaves only when the run is final (`final`
+  Verified shows the end screen; Rejected, a terminal rollback included, stops the run, run-completion R4), or rebuilt after a
+  rollback of a run still in play, or through Go offline (run-completion R9, the run saved). Closing the app is allowed; Continue
+  after a restart returns to the same wait while the save holds the finished run and is at least as far as the server's log. Matched by the server (the lock in 2.3 holds and `abandon` of a Verifying run is refused with 1410).
 - **Local mode** has no account: no wallet, no gems, no dust, no ownership, and nothing is ever stored as if owned. For testing
   and design work a **local test collection** can be configured: the console command `cards local core|all|<id> …` sets
   `GameMain.local_card_pool` and so `RunState.card_pool` for local runs only (refused in server mode). It is not synced, rewards

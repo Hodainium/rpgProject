@@ -4,13 +4,14 @@ Agreed 2026-10-14. This is the build order. Each slice gets its own `specs/<slic
 Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` → commit `spec:`.
 
 ## Next up
-The build order from here (user, 2026-11-29; reordered 2026-12-06). The table below is sorted by slice number, not by this order.
-1. **5k `run-completion`** (added 2026-12-09, user; scope cut 2026-12-12, user): every wait in a run says "Waiting for the
-   server…"; every run end, won or lost, is final on the server before its end screen and the menu; a run finished
-   offline is kept, and on the next launch New run warns that it is not completed and Continue completes it. No "Run
-   completed!" screen. Go offline on the stairs' and the end's waits saves the run and returns to the menu offline.
+The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12). The table below is sorted by slice number, not by this order.
+1. **6 `observability`**
+2. **7 `live-dashboard`**
+3. **7b `data-retention`**
+4. **8 `load-and-chaos`**
+5. **9 `ruleset-versioning`**
 
-Design for 1: `specs/run-completion.md` (draft 2026-12-12, awaiting the user's review; UI demo "Run completion UI demo (5k)"). Built and **awaiting the user's playtest**, any time alongside:
+(User, 2026-12-12, after 5k.) Design for 1: not written yet (`/spec observability`). Built and **awaiting the user's playtest**, any time alongside:
 1f4 `event-items`, 5f `upload-compression`, 5h `item-power`, 5i `level-cap`, 5j `second-pack`, 5j2 `descent-lifebinder`.
 **Claude keeps this list current:** when a slice is done, remove it; when the order changes, change it here and in the
 change log together.
@@ -76,7 +77,7 @@ change log together.
 | 5d. `event-pass` + `unique-events` | ✅ Done, both parts playtested (`event-pass` merged #83, signed off and spec synced 2026-11-22; `unique-events` merged #84, playtested 2026-11-22: a query event once per run, the normal-room fallback, drained pools give food; event rooms ~15 per run; gate measured, not tuned, `event-pass` section 8) | 2026-11-22 |
 | 5d2. `hash-id-lists` | ✅ Done, playtested 2026-11-22 (PR #86, `feat/hash-id-lists` (`specs/hash-id-lists.md`; run hash `run-v3`: the snapshot encoded one to one (`RunCanonical`, `RunHash`), so merged or split ids hash differently; H12: steps and resumes start from the verifier's own checkpoint state (`run_actions.verified_snapshot`, migration 0013); Godot 1226, .NET 625, e2e `snapshot_ids_forged`) | 2026-11-22 |
 | 5f. `upload-compression` | 🔨 Built 2026-11-22, awaiting playtest (`specs/upload-compression.md`, synced to the build; the rate-limit token taken before a body is inflated; one demo floor measured 13.9x on actions, the Descent measurement to do; Brotli Optimal on the client's uploads, measured at 47x on real 50-action batches (185 KB → 3 KB, 0.36 ms); request decompression on the server with per-endpoint limits (8 MB actions and end, 64 KB elsewhere) against zip bombs; checkpoints stay as often as today: they keep steps short and the stairs gate quick; storage is retention's job, 7b) | 2026-11-22 |
-| 5k. `run-completion` | ⬜ Not started (added 2026-12-09, user; a small UI slice, after 4e; spec to write). **The end of a run is treated like the stairs:** "Waiting for server…" until the run is completed and finalized on the server, then a **"Run completed!" screen**. A run finished offline (or when the connection drops at its end) is kept and uploaded when the game is next online, and its "Run completed!" screen then appears on the main menu. **Go offline on every server wait, except a hard block in a run** (the stairs' wait and this end-of-run wait). Was Q2 of the 2026-11-21 `player-inbox` spec | 2026-12-09 |
+| 5k. `run-completion` | ✅ Done, playtested (merged 2026-12-12: #151, and #152 the summary cache's change counter, split out; spec synced 2026-12-12). Every wait in a run says "Waiting for the server…"; every run end, won or lost, waits until the server says it is final (`RunSummaryResponse.final`) before its end screen; a run finished offline is kept, New run warns and Continue completes it; Go offline on the stairs' and the end's waits after `go_offline_after_seconds`. No "Run completed!" screen (scope cut, user 2026-12-12). Open: its Grafana panel (slice 6) and five small client tests (spec section 9) | 2026-12-12 |
 | 6. `observability` | ⬜ Not started | |
 | 7. `live-dashboard` | ⬜ Not started | |
 | 7b. `data-retention` | ⬜ Not started | |
@@ -374,6 +375,10 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   `challenge.facts`; spec section 9 lists what the build decided); 5k `run-completion` is next. Found on the way and
   fixed in #148: the service images failed to restore on GHSA-jhxf-6qff-p2jg (`Microsoft.Bcl.Cryptography` pinned to
   10.0.16, central transitive pinning on).
+- 2026-12-12: 5k `run-completion` done, playtested, and left Next up (spec #150; the build #151 and the summary cache's change
+  counter #152, split out at the user's request; spec synced: the verify wait shares the stairs' key, a lost run's cheated step
+  is a terminal rejection, two PRs). New order (user): 6 `observability`, 7 `live-dashboard`, 7b `data-retention`,
+  8 `load-and-chaos`, 9 `ruleset-versioning`.
 
 
 ## Design tuning: any time, not just in breaks
