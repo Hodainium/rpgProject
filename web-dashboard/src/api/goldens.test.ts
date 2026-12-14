@@ -2,7 +2,7 @@
 // them); each must parse with the dashboard's schema, and carry exactly the schema's fields, so a renamed, added or retyped
 // field fails one side or the other.
 import { describe, expect, it } from 'vitest';
-import type { z } from 'zod';
+import { z } from 'zod';
 import config from './goldens/dashboard-config.json';
 import feed from './goldens/feed.json';
 import leaderboard from './goldens/leaderboard.json';
@@ -47,5 +47,11 @@ describe('goldens', () => {
   it('a Grafana link that is not http(s) is refused', () => {
     expect(dashboardConfigSchema.safeParse({ ...config, grafanaUrl: 'javascript:alert(1)' }).success).toBe(false);
     expect(dashboardConfigSchema.safeParse({ ...config, grafanaUrl: null }).success).toBe(true);
+  });
+});
+
+describe('zod under the CSP', () => {
+  it('never tries eval (jitless), so the browser reports no blocked eval', () => {
+    expect(z.config().jitless).toBe(true);
   });
 });
