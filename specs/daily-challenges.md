@@ -1,6 +1,6 @@
 # Spec: daily-challenges (slice 4l): three daily challenges a day, the same for everyone, counted from verified run stats
 
-Status: **built 2026-12-13 on `feat/daily-challenges`** (uncommitted, awaiting the user's review and playtest; build notes in
+Status: **✅ done, merged 2026-12-13 (#161)** (build notes in
 section 9). Spec revised 2026-12-13 with the user's answers (section 8). The user's rule: **a daily mirrors exactly how a
 weekly works**, on what 4j already built (the same service, database, consumer, outbox, topics, proxy and inbox pipeline), and
 adds every piece a weekly has: its pool and draw, its pin table and admin path, its flag on the prompt. Extends 4j `challenges` (`specs/challenges.md`, done): a `daily` cycle and a daily
