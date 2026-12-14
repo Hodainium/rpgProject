@@ -37,10 +37,19 @@ public sealed class AuthOptions
     public bool IsTestRealm => Issuer.EndsWith("/realms/rpg-test", StringComparison.Ordinal);
 
     /// <summary>
-    /// The clients whose tokens are players' (<see cref="ServiceTokenGuard"/>): the game's <see cref="ClientId"/>, and in the
-    /// test realm also <see cref="TestToolsClientId"/>. Every other client of the realm (a service's) is no player.
+    /// Spec live-dashboard L5: further clients whose tokens are a person's on this service, besides the game's (the Analytics
+    /// service lists the dashboard's <c>rpg-dashboard</c>, signed in to by staff, not players). Empty by default, so every other
+    /// service refuses them. What a person may read is still decided by their roles.
     /// </summary>
-    public IReadOnlyList<string> PlayerClients => IsTestRealm ? [ClientId, TestToolsClientId] : [ClientId];
+    public List<string> ExtraAllowedClients { get; set; } = [];
+
+    /// <summary>
+    /// The clients whose tokens are a person's (<see cref="ServiceTokenGuard"/>): the game's <see cref="ClientId"/>, in the test
+    /// realm also <see cref="TestToolsClientId"/>, and this service's <see cref="ExtraAllowedClients"/>. Every other client of the
+    /// realm (a service's) is no person. The name predates the staff dashboard (spec economy-split).
+    /// </summary>
+    public IReadOnlyList<string> PlayerClients =>
+        [ClientId, .. IsTestRealm ? [TestToolsClientId] : Array.Empty<string>(), .. ExtraAllowedClients];
 
 
     public static readonly IReadOnlyList<string> Scopes = ["openid", "offline_access"];

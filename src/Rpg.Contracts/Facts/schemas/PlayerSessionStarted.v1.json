@@ -42,6 +42,13 @@
             "integer"
           ],
           "pattern": "^-?(?:0|[1-9]\\d*)$"
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [

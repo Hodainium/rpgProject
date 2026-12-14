@@ -119,7 +119,12 @@ public sealed record CardDusted(string CardId, string Rarity, int Dust, long Dus
 public sealed record CardCrafted(string CardId, string Rarity, int Cost, long DustAfter, long AccountVersion);
 
 /// <summary>v1. An account session started (spec account-session 2.1): every older session is fenced from now on.</summary>
-public sealed record PlayerSessionStarted(long Session);
+/// <param name="DisplayName">The player's <c>preferred_username</c> as Economy's account row holds it (spec live-dashboard L17, added
+/// 2026-12): additive and omitted when null, so a fact without it reads as before (schema v1, BACKWARD compatible); null in facts
+/// written before the change.</param>
+public sealed record PlayerSessionStarted(long Session,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? DisplayName = null);
 
 /// <summary>
 /// v1. An operator sent a player a gift (spec player-inbox 2.2); its gems are held by Economy until the player claims them (a

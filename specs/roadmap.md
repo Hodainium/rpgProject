@@ -7,9 +7,10 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12). The table below is sorted by slice number, not by this order.
 1. **4l `daily-challenges`** (spec merged #160; built 2026-12-13 on `feat/daily-challenges`, awaiting the user's review and playtest)
 2. **7 `live-dashboard`**
-3. **7b `data-retention`**
-4. **8 `load-and-chaos`**
-5. **9 `ruleset-versioning`**
+3. **7a `email-login`**
+4. **7b `data-retention`**
+5. **8 `load-and-chaos`**
+6. **9 `ruleset-versioning`**
 
 (User, 2026-12-12, after 5k.) Design for 1: `specs/observability.md`, reviewed 2026-12-12, ready for `/implement`. Built and **awaiting the user's playtest**, any time alongside:
 1f4 `event-items`, 5f `upload-compression`, 5h `item-power`, 5i `level-cap`, 5j `second-pack`, 5j2 `descent-lifebinder`.
@@ -82,6 +83,7 @@ change log together.
 | 6. `observability` | 🔨 PR 1 (traces: Tempo, the two trace fixes, `godot.replay`, trace ids in logs, exemplars, e2e `traces`) merged #155 (2026-12-13); PR 2 (the Overview and one dashboard per team, the store exporters, Tempo's service graph, five alerts, step `kind` and `error_code="2002"`, dashboards-as-code tests) built 2026-12-13 on `feat/observability-dashboards` (spec section 10); PR 3 (the `TracesNotExported` alert and the `rpg_trace_export_enabled` gauge, spec section 11) built 2026-12-13 on `feat/observability-trace-alert`. 📝 Spec reviewed (`specs/observability.md`, 2026-12-12; Tempo, console logs, dashboards per team, all three store exporters, service graph) | |
 | 6b. `keycloak-theme` | ✅ Done (merged 2026-12-13, #159; look approved by the user on the live pages) (`specs/keycloak-theme.md`; a CSS-only login theme extending `keycloak.v2` on both realms: the game's window card, blue buttons, gold links, Chakra Petch, the realms renamed "rpgDemo", the loopback page styled too, on every player-facing page; `keycloak_reimport.sh --settings`; emails and consoles not themed; look approved on the demo canvas 2026-12-13) | 2026-12-13 |
 | 7. `live-dashboard` | 📝 Spec reviewed, designs approved (`specs/live-dashboard.md`, 2026-12-13; canvas https://claude.ai/artifact/GtMQPtDPnivnRR22FAzt1a): a React/TS dashboard served by Analytics, reading only Analytics (no Runs, no Prometheus); live numbers from its projections; display names from Economy's session fact; Grafana keeps operations | 2026-12-13 |
+| 7a. `email-login` | ⬜ Not started: players sign in with their email only (`registrationEmailAsUsername`); a required nickname (existing accounts: their current username; accounts with no name get a default one) is the name shown everywhere, carried in the token and on Economy's `PlayerSessionStarted` in place of `preferred_username` | |
 | 7b. `data-retention` | ⬜ Not started | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
 | 9. `ruleset-versioning` | ⬜ Not started | |
@@ -389,6 +391,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   signals (presence, backlog, service health) stay in Grafana; display names reach Analytics on Economy's `PlayerSessionStarted`; the site is baked
   into the Analytics image (L18);
   two API replicas behind a balancer move to 8 `load-and-chaos`.
+- 2026-12-13: 7a `email-login` added right after 7 (user): the login name stops being the name on the leaderboards; email-only
+  sign-in plus a nickname that is the display name. Spec in its own branch.
 
 
 ## Design tuning: any time, not just in breaks

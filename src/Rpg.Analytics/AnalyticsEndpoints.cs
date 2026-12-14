@@ -101,7 +101,13 @@ public static class AnalyticsEndpoints
 
             await migrations.EnsureMigratedAsync(ct);
             await using var connection = await data.OpenConnectionAsync(ct);
-            await using var command = new NpgsqlCommand("SELECT * FROM review_flags($1) LIMIT $2", connection);
+            // Spec live-dashboard L10: each player's name beside the id (the join keeps the function's order explicit).
+            await using var command = new NpgsqlCommand(
+                """
+                SELECT f.player_id, f.runs, f.abandoned, f.rollbacks, f.fast_gap_actions, p.display_name
+                FROM review_flags($1) f LEFT JOIN players p USING (player_id)
+                ORDER BY f.fast_gap_actions DESC, f.rollbacks DESC, f.abandoned DESC, f.player_id LIMIT $2
+                """, connection);
             command.Parameters.Add(new NpgsqlParameter { Value = options.Value.FastGapMs });
             command.Parameters.Add(new NpgsqlParameter { Value = rows });
             var flags = new List<ReviewFlagRow>();
@@ -110,13 +116,47 @@ public static class AnalyticsEndpoints
                 while (await reader.ReadAsync(ct))
                 {
                     flags.Add(new ReviewFlagRow(reader.GetGuid(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3),
-                        reader.GetInt64(4)));
+                        reader.GetInt64(4), reader.IsDBNull(5) ? null : reader.GetString(5)));
                 }
             }
 
             // Flags are computed live, not from the views: as of now, over the last 7 days.
             var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
             return Results.Ok(new AnalyticsPage<ReviewFlagRow>(clock.GetUtcNow(), false, today.AddDays(-7), today, flags));
+        }).RequireAuthorization();
+
+        // Spec live-dashboard L7: the live counts, from one shared snapshot per process (F10).
+        app.MapGet("/api/v1/analytics/now", async (HttpContext context, NowSnapshots snapshots, AnalyticsMetrics metrics,
+            CancellationToken ct) =>
+        {
+            if (!context.User.IsAnalyticsReader())
+            {
+                return Forbidden(metrics, PlayerAuth.AnalyticsReaderRole);
+            }
+
+            return Results.Ok(await snapshots.GetAsync(ct));
+        }).RequireAuthorization();
+
+        // Spec live-dashboard L9: the newest facts across kinds, newest first; no cursor.
+        app.MapGet("/api/v1/analytics/feed", async (HttpContext context, int? limit, string? kinds, LiveFeed feed,
+            AnalyticsMetrics metrics, CancellationToken ct) =>
+        {
+            if (!context.User.IsAnalyticsReader())
+            {
+                return Forbidden(metrics, PlayerAuth.AnalyticsReaderRole);
+            }
+
+            if ((limit ?? LiveFeed.DefaultLimit) is not (>= 1 and <= LiveFeed.MaxLimit and var rows))
+            {
+                return BadRequest($"limit is 1-{LiveFeed.MaxLimit}.");
+            }
+
+            if (LiveFeed.ParseKinds(kinds) is not { } wanted)
+            {
+                return BadRequest($"kinds is a comma-separated list of {string.Join(", ", Enum.GetNames<FeedKind>())}.");
+            }
+
+            return Results.Ok(await feed.ReadAsync(rows, wanted, ct));
         }).RequireAuthorization();
 
         // Spec analytics-economy AE3: the run, economy and challenge parked tables in that order, each by its own handler (an event id

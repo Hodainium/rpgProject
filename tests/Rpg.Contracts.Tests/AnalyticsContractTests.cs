@@ -38,7 +38,7 @@ public class AnalyticsContractTests
         { "analytics-challenges.json", Page(new ChallengeStat("slime_slayer", 2, 9, 7, 1350, 1200)) },
         { "analytics-balances.json", Page(new BalanceStat("dust", 40, 5200, 90, 310, 900)) },
         { "analytics-gifts.json", Page(new GiftStat(5, 250, 3, 150, 2, 100)) },
-        { "analytics-flags.json", Page(new ReviewFlagRow(Player, 9, 3, 1, 42)) },
+        { "analytics-flags.json", Page(new ReviewFlagRow(Player, 9, 3, 1, 42, "vlad")) },
         {
             "analytics-live.json",
             new LiveTilesResponse(AsOf, [new LiveBucket(new DateTimeOffset(2026, 12, 5, 13, 0, 0, TimeSpan.Zero), 4, 1, 37, 22)])
@@ -48,7 +48,7 @@ public class AnalyticsContractTests
         {
             "analytics-leaderboard.json",
             new LeaderboardResponse("fewest-moves", "warrior",
-                [new LeaderboardEntry(1, Player, Guid.Parse("019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a02"), 212, AsOf)])
+                [new LeaderboardEntry(1, Player, Guid.Parse("019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a02"), 212, AsOf, "vlad")])
         },
         {
             "analytics-backfill.json",

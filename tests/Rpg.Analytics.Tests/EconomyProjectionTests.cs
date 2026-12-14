@@ -142,9 +142,12 @@ public sealed class EconomyProjectionTests(StackFixture stack)
             "SELECT concat_ws('|', player_id, coalesce(gems::text, ''), dust, dust_version) FROM wallet_balances"));
     }
 
-    /// <summary>AE9: a gift's gems and id are kept, never its text; a session start is acknowledged and kept nowhere.</summary>
+    /// <summary>
+    /// AE9: a gift's gems and id are kept, never its text. A session start without a name (written before live-dashboard L17) is
+    /// processed and keeps nothing.
+    /// </summary>
     [Fact]
-    public async Task GiftSent_KeepsNoText_AndPlayerSessionStarted_IsUnused()
+    public async Task GiftSent_KeepsNoText_AndASessionWithoutAName_KeepsNothing()
     {
         await using var factory = await NewAsync();
         var stream = new EconomyStream(At);
@@ -152,12 +155,13 @@ public sealed class EconomyProjectionTests(StackFixture stack)
         var giftId = Guid.NewGuid();
         stream.Gift(player, 50, giftId);
         stream.Session(player);
-        Assert.Equal([FactResults.Processed, FactResults.Unused], await ProjectAsync(factory, stream.Facts));
+        Assert.Equal([FactResults.Processed, FactResults.Processed], await ProjectAsync(factory, stream.Facts));
 
         Assert.Equal([$"{giftId}|{player}|50"], await Rows(factory, "SELECT concat_ws('|', gift_id, player_id, gems) FROM gifts_sent"));
         Assert.Equal(["gems", "gift_id", "occurred_at", "player_id"], await Rows(factory,
             "SELECT column_name::text FROM information_schema.columns WHERE table_name = 'gifts_sent'"));
-        Assert.Equal(1, await Count(factory, "SELECT count(*) FROM processed_events"));   // the session is not recorded
+        Assert.Equal(2, await Count(factory, "SELECT count(*) FROM processed_events"));
+        Assert.Equal(0, await Count(factory, "SELECT count(*) FROM players"));            // no name, nothing kept
         Assert.Equal(0, await Count(factory, "SELECT count(*) FROM wallet_balances"));    // a gift changes no wallet
     }
 

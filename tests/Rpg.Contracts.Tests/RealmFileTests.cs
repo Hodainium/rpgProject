@@ -88,7 +88,7 @@ public class RealmFileTests
     public void PlayerRealm_HasNothingFromTheTestRealm()
     {
         var player = Realm("rpg");
-        Assert.Equal(["rpg-game", "rpg-verifier", "rpg-runs", "rpg-economy"],   // the service clients: spec economy-split E11
+        Assert.Equal(["rpg-game", "rpg-dashboard", "rpg-verifier", "rpg-runs", "rpg-economy"],   // the service clients: spec economy-split E11
             player["clients"]!.AsArray().Select(c => (string)c!["clientId"]!));
         Assert.All(player["users"]!.AsArray(), u => Assert.NotNull((string?)u!["serviceAccountClientId"]));
         var text = player.ToJsonString();
@@ -214,6 +214,35 @@ public class RealmFileTests
         Assert.False(realm.ContainsKey("emailTheme"));
         Assert.False(realm.ContainsKey("accountTheme"));
         Assert.False(realm.ContainsKey("adminTheme"));
+    }
+
+    /// <summary>
+    /// Spec live-dashboard L5, 6.1: the dashboard's public client in both realms, the same in each: Authorization Code with PKCE
+    /// S256 only, the two dashboard origins (served by Analytics, and Vite dev) as redirect URIs and web origins, and the
+    /// rpg-api audience and roles mappers of the game's client.
+    /// </summary>
+    [Theory]
+    [InlineData("rpg")]
+    [InlineData("rpg-test")]
+    public void Realm_HasTheDashboardClient(string name)
+    {
+        var dashboard = Client(Realm(name), "rpg-dashboard");
+        Assert.True((bool)dashboard["publicClient"]!);
+        Assert.True((bool)dashboard["standardFlowEnabled"]!);
+        Assert.False((bool?)dashboard["directAccessGrantsEnabled"] ?? false);
+        Assert.False((bool?)dashboard["implicitFlowEnabled"] ?? false);
+        Assert.False((bool?)dashboard["serviceAccountsEnabled"] ?? false);
+        Assert.Equal("S256", (string?)dashboard["attributes"]?["pkce.code.challenge.method"]);
+        Assert.Equal(["http://127.0.0.1:5200/*", "http://127.0.0.1:5173/*"],
+            dashboard["redirectUris"]!.AsArray().Select(n => (string)n!));
+        Assert.Equal(["http://127.0.0.1:5200", "http://127.0.0.1:5173"], dashboard["webOrigins"]!.AsArray().Select(n => (string)n!));
+        var mappers = dashboard["protocolMappers"]!.AsArray().Select(m => m!.AsObject()).ToList();
+        Assert.Contains(mappers, m => (string?)m["protocolMapper"] == "oidc-audience-mapper"
+                                      && (string?)m["config"]!["included.custom.audience"] == "rpg-api");
+        Assert.Contains(mappers, m => (string?)m["protocolMapper"] == "oidc-usermodel-realm-role-mapper"
+                                      && (string?)m["config"]!["claim.name"] == "roles");
+        Assert.True(JsonNode.DeepEquals(dashboard, Client(Realm(name == "rpg" ? "rpg-test" : "rpg"), "rpg-dashboard")),
+            "the rpg-dashboard client differs between the realms");
     }
 
     private static JsonObject Client(JsonObject realm, string clientId) =>

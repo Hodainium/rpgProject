@@ -41,11 +41,11 @@ public sealed class EconomyConsumerTests(StackFixture stack)
         stream.Grant(player, "slime_slayer", 1, 100);
         await Topics.ProduceAsync(stack.KafkaBootstrap, factory.Prefix, stream.Facts);
 
-        await Eventually.TrueAsync(async () => await Count(factory, "SELECT count(*) FROM processed_events") == 5,
-            "five facts are projected (the session is unused)");
+        await Eventually.TrueAsync(async () => await Count(factory, "SELECT count(*) FROM processed_events") == 6,
+            "six facts are projected (the session without a name keeps nothing, live-dashboard L17)");
         Assert.Equal(1, await Count(factory, "SELECT count(*) FROM challenge_completions"));
         Assert.Equal(2, await Count(factory, "SELECT count(*) FROM pack_cards"));
-        Assert.Equal(["challenge.facts|1", "economy.facts|4"], await ViewSnapshot.RowsAsync(factory.Data,
+        Assert.Equal(["challenge.facts|1", "economy.facts|5"], await ViewSnapshot.RowsAsync(factory.Data,
             "SELECT concat_ws('|', topic, count(*)) FROM processed_events GROUP BY topic"));
         Assert.Equal($"{stream.Gems(player)}|{stream.Dust(player)}", (await ViewSnapshot.RowsAsync(factory.Data,
             "SELECT concat_ws('|', gems, dust) FROM wallet_balances")).Single());
