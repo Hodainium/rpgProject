@@ -6,8 +6,10 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 ## Next up
 The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12). The table below is sorted by slice number, not by this order.
 1. **7b `data-retention`** (next)
-2. **8 `load-and-chaos`**
-3. **9 `ruleset-versioning`**
+2. **7c `data-lake`**
+3. **8 `load-and-chaos`**
+4. **9 `ruleset-versioning`**
+5. **10 `cleanup`**
 
 Done since the last reorder: 4l `daily-challenges` (#161) and 7 `live-dashboard` (#163, #164, follow-ups #165-#169).
 Withdrawn: 7a `email-login` (2026-12-14, `specs/email-login.md` section W).
@@ -84,9 +86,11 @@ change log together.
 | 6b. `keycloak-theme` | ✅ Done (merged 2026-12-13, #159; look approved by the user on the live pages) (`specs/keycloak-theme.md`; a CSS-only login theme extending `keycloak.v2` on both realms: the game's window card, blue buttons, gold links, Chakra Petch, the realms renamed "rpgDemo", the loopback page styled too, on every player-facing page; `keycloak_reimport.sh --settings`; emails and consoles not themed; look approved on the demo canvas 2026-12-13) | 2026-12-13 |
 | 7. `live-dashboard` | ✅ Done (merged 2026-12-14; `specs/live-dashboard.md`; designs on https://claude.ai/artifact/GtMQPtDPnivnRR22FAzt1a; used by the user on the live stack): PR 1 #163 (Analytics `/now`, `/feed`, display names, the `rpg-dashboard` client); PR 2 #164 (the React app in `web-dashboard/`, served by Analytics and baked into its image; `tools/dashboard.sh`, `dev_stack.sh --dashboard`, the image check, the `dashboard` e2e scenario). Follow-ups from the user's use: #165 `dev_stack.sh --realm rpg`, #166 a sign-in callback from another tab, #167 rest-stop choices labelled `rest-stop`, #168 zod jitless (no CSP eval report), #169 the banner names a browser blocker | 2026-12-14 |
 | 7a. `email-login` | ❌ Withdrawn (user, 2026-12-14; spec #171, `specs/email-login.md` section W): built and reviewed on a local branch, dropped before any PR. Players keep their unique public username (sign-in by username or email, brute-force protection on); a display name with a tag needed custom code in Keycloak (internal SPIs) for a name only staff see. Private logins come back with a Profile service once players see each other's names | 2026-12-14 |
-| 7b. `data-retention` | ⬜ Not started | |
+| 7b. `data-retention` | 📝 Spec written (`specs/data-retention.md`, reviewed 2026-12-14; two PRs) | 2026-12-14 |
+| 7c. `data-lake` | ⬜ Not started | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
 | 9. `ruleset-versioning` | ⬜ Not started | |
+| 10. `cleanup` | ⬜ Not started (collecting notes) | |
 
 Statuses: ⬜ Not started · ⏭️ Next · 📝 Spec written · 🔨 Implementing · ✅ Done (acceptance scenarios pass).
 **Claude keeps this table current:** update it whenever `/spec`, `/implement` or `/sync-spec` moves a slice, and
@@ -395,6 +399,10 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   sign-in plus a nickname that is the display name. Spec in its own branch.
 - 2026-12-14: 7a `email-login` withdrawn (user) after it was built and reviewed: the tag needed a Keycloak extension on
   internal SPIs; the unique public username stays (brute-force protection on). Next is 7b `data-retention`.
+- 2026-12-14: slice 7c `data-lake` added after 7b (user, `data-retention` DR10): object storage as the fact archive, so the
+  fact topics can get a finite retention once the lake holds everything.
+- 2026-12-14: slice 10 `cleanup` added after 9 (user): one place that collects outstanding cleanups; the first note comes
+  from the `data-retention` review (Analytics' receipts table).
 
 
 ## Design tuning: any time, not just in breaks
@@ -1092,6 +1100,15 @@ table, including that a purge never touches a row a verifier or the relay can st
 **Also (spec `challenges` 12, 2026-12-09):** the services' processed-events tables (`challenge_processed_events`, Economy's and
 the Inbox's) and the Challenges outbox grow too; the same rule applies.
 
+### 7c. `data-lake`
+Added 2026-12-14 (user, during the `data-retention` review, its DR10): a local data lake, so the fact topics can expire
+like most companies' do. Object storage (MinIO in compose, S3 in the cloud), a sink that copies every fact
+(`run.actions`, `run.facts`, `run.verified`, `economy.facts`, `challenge.facts`) into files by topic and day, a way to
+read it (replay into a consumer for a rebuild; a query engine such as DuckDB to look), and then a finite retention on
+the topics. **Rule:** no topic gets a retention before the lake holds all of it and a rebuild of Analytics from the lake
+is proven. Open for its spec: the sink (Kafka Connect's S3 sink or Redpanda Connect, licences checked), the file format
+(Parquet or JSON), the topics' new retention.
+
 ### 8. `load-and-chaos`
 Locust profiles (`/stress`); scripted chaos runs for scenarios 2, 3, 4; **scenario 7** (spike → backpressure →
 recovery in Grafana). This is the demo. Locust also trips the 2b rate limiter, and a slow verifier pool shows up as
@@ -1140,3 +1157,13 @@ RabbitMQ and on Kafka, measured 2026-11-30 (spec `kafka-jobs` 5.4). Locust and t
 Multiple verifier versions; jobs routed by `ruleset_version`. **Scenario 6** (ruleset changes while a battle is open).
 
 > 🎨 Suggested design break 4, polish: UI, audio, balance pass. Safe to rebalance freely once slice 9 lands.
+
+### 10. `cleanup`
+Added 2026-12-14 (user, during the `data-retention` review): one slice that collects outstanding cleanups, simplifications
+that work today and change nothing for the player, so they are not lost and not done in the middle of another slice.
+Add a note here whenever one comes up; the slice's spec takes them all.
+- **Review the "Open issues" section** (above, after the slice table) when this slice is specced: take in the ones
+  still open, and leave the rest parked there.
+- **Analytics' receipts table** (from `data-retention`, 2026-12-14): Analytics' tables already refuse a duplicate fact by
+  their natural key (spec `game-analytics` G6), and the saved positions (`data-retention` DR6) cover Kafka's redeliveries,
+  so `processed_events` (and its retention rule) could go, with a test per table that a duplicate is dropped.
