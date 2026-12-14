@@ -40,12 +40,20 @@ export function safeReturnPath(value: unknown): string {
 export const signInMarker = 'rpg-dashboard:sign-in-at';
 export const signInLoopWindowMs = 60_000;
 
+/** When this tab last restarted a sign-in after a callback it could not finish (see startSession). */
+export const callbackRetryMarker = 'rpg-dashboard:callback-retry-at';
+
+/** False while <key> was recorded less than a minute ago in this tab; otherwise records now and returns true. */
+function oncePerWindow(key: string, now: number, storage: Storage): boolean {
+  const last = Number(storage.getItem(key) ?? 0);
+  if (now - last < signInLoopWindowMs) return false;
+  storage.setItem(key, String(now));
+  return true;
+}
+
 /** False while a sign-in started less than a minute ago in this tab; otherwise records this one and returns true. */
 export function mayRedirectToSignIn(now = Date.now(), storage: Storage = window.sessionStorage): boolean {
-  const last = Number(storage.getItem(signInMarker) ?? 0);
-  if (now - last < signInLoopWindowMs) return false;
-  storage.setItem(signInMarker, String(now));
-  return true;
+  return oncePerWindow(signInMarker, now, storage);
 }
 
 export interface Session extends TokenSource {
@@ -122,7 +130,22 @@ export function createManager(config: DashboardConfig): UserManager {
 export async function startSession(config: DashboardConfig): Promise<Session | null> {
   const manager = createManager(config);
   if (location.pathname === callbackPath) {
-    const user = await manager.signinRedirectCallback();
+    const query = new URLSearchParams(location.search);
+    const refused = query.get('error');
+    if (refused) throw new Error(query.get('error_description') ?? refused);   // Keycloak's own answer: show it, never retry
+    let user: User;
+    try {
+      user = await manager.signinRedirectCallback();
+    } catch (error) {
+      // A callback this tab did not start: its state is in another tab's sessionStorage ("No matching state found in
+      // storage"). It happens when a new account's verification link (Mailpit opens it in a new tab) finishes the sign-in
+      // there, and on a reload of /callback or Back onto it. Start a fresh sign-in, once a minute per tab: Keycloak's session
+      // makes it silent. The page the old sign-in started on is not known here, so it lands on Live.
+      if (!oncePerWindow(callbackRetryMarker, Date.now(), window.sessionStorage)) throw error;
+      window.sessionStorage.setItem(signInMarker, String(Date.now()));
+      await manager.signinRedirect({ state: { returnTo: '/' } });
+      return null;
+    }
     history.replaceState(null, '', safeReturnPath((user.state as { returnTo?: unknown } | undefined)?.returnTo));
     return new OidcSession(manager, user);
   }

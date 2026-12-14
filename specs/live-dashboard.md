@@ -427,7 +427,9 @@ Details the sections above leave open, as built:
 - **Sign-in:** a reload or a new tab starts a redirect through Keycloak (silent while its session lives); renewals use the refresh
   token (`automaticSilentRenew`); the one-redirect PKCE state is in `sessionStorage`, the tokens only in memory. After sign-in the
   page returns to the path it started from (only a path of this site: no open redirect). The roles shown are read from the access
-  token's `roles` claim, for the UI only.
+  token's `roles` claim, for the UI only. A callback this tab did not start (a new account's verification link, which Mailpit opens in a new tab; a
+  reload of `/callback`) starts one fresh sign-in, at most once a minute per tab, and lands on Live (fix, 2026-12-14); an `error` Keycloak
+  sends back is shown, never retried.
 - **Polling and errors:** a failed fetch (no answer, or 5xx) is retried with 1 s, 2 s, 4 s, ... at most 60 s between tries, while the
   tab is visible, and the page keeps its data with the "Analytics unreachable, retrying" banner; a 4xx is not retried; an answer
   that does not parse is an error on the page (L15), never an empty table.
