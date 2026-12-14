@@ -1,9 +1,45 @@
 # Spec: email-login (slice 7a): sign in with an email, shown as Steve#86B49B
 
-Status: **✅ Spec approved by the user 2026-12-14 (section 7); not built.** Slice 7a, right after 7 `live-dashboard`
-(user, 2026-12-13). Two players may share a display name; a tag tells them apart (user, 2026-12-14). Decided with the user on
-2026-12-14: **the tag is the hex tag** (L10's `#86B49B`, from the account id), **made unique per display name**, and **auth
-assigns it**: a Keycloak extension, never Analytics or Economy. Every other service only copies it from the token.
+Status: **❌ Withdrawn by the user 2026-12-14, after it was built and reviewed, before any PR** (section W). The design
+below is kept as it was approved (2026-12-14), as the record of what was considered. Slice 7a, right after 7 `live-dashboard`.
+
+## W. Withdrawn (user, 2026-12-14)
+
+**Decision: players keep signing in with their unique, public username** (or their email: `loginWithEmailAllowed` stays on),
+and the username stays the name shown everywhere. The accepted risk: anyone who sees a username knows half of that player's
+login. It is mitigated by Keycloak's brute-force protection (`bruteForceProtected: true` in both realms), as on platforms
+that show login names publicly. Usernames are unique and cannot be changed (`editUsernameAllowed: false`), so no tag is needed.
+
+**What happened.** The slice below was built in full on a local branch: the Keycloak extension `rpg-name-tags`, the realm
+changes, the migration tool, the copies in Economy and Analytics, the dashboard, the game's save key. It went through
+`code-review` (three rounds) and `security-review`, with every suite passing. Before the PR, the user asked whether a
+senior engineer would accept custom code in the identity provider. The answer was no, for a cosmetic tag:
+- Three of the extension's four extension points are internal Keycloak SPIs (Keycloak warns at every start,
+  KC-SERVICES0047): every Keycloak upgrade becomes a Java rebuild and retest, and may break.
+- Our code runs in every sign-in. Review round 2 found that it opened a second database connection per sign-in, a
+  pool-exhaustion risk under load. That is exactly the class of risk a reviewer objects to in an identity provider.
+- It adds a Java toolchain and a second build to the stack.
+
+**Alternatives weighed the same day, and why each was dropped:**
+| Option | Why not |
+|---|---|
+| Economy assigns the tag (a unique index on its `accounts`) | Economy must not own identity; it only keeps copies of the token's name. |
+| A new Profile service owns handles and tags | The textbook answer, but a whole service, database and fact stream for a tag only the staff dashboard shows. The step to take once players see or type each other's names (a friends list, chat, search). |
+| A tag derived from the account id, with no owner (8-12 hex of SHA-256) | Stateless and simple, but never guaranteed unique: a bounded-length function of a 128-bit id must collide (pigeonhole), and adding inputs (the name) does not change the odds. |
+| Display names plus the GUID to tell same-named players apart | Sound, but it leads back to where the project already was: unique usernames already tell every player apart. |
+
+**Why going back is enough here:** the game shows no player names (Q2); names appear only on the staff dashboard, where the
+account id is always at hand. The private-login goal of 7a is a later slice, worth doing once names reach other players. It
+would come with a Profile service (option 2 above), not with code inside Keycloak.
+
+**Lessons recorded:** test a design against "keep the identity provider stock" before building on internal SPIs; ask
+early who actually sees the thing being designed (here only staff); prefer the option that adds no state when the
+benefit is cosmetic.
+
+**Where the build is:** archive commit `f93082c` on the local branch `feat/email-login` (never pushed, never to be
+merged). The local stack was restored the same day: Keycloak recreated without the extension, the `rpg-test` realm
+re-imported from its file, the extension's two tables dropped from Keycloak's database. None of the slice's migrations had
+reached the local Economy, Analytics or Challenges databases.
 
 ## 0. Decisions
 
