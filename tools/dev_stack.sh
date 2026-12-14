@@ -7,13 +7,19 @@
 #   +  Rpg.Challenges on :5300 with its own Postgres (challenges-postgres on :5435; spec challenges: without it its paths answer 503)
 #
 #   tools/dev_stack.sh start [--no-worker] [--no-analytics] [--no-inbox] [--no-challenges] [--observability] [--no-build]
-#                            [--dashboard | --dashboard-dev]
+#                            [--dashboard | --dashboard-dev] [--realm rpg-test|rpg]
 #     --observability: also Prometheus, Grafana, Tempo and the store exporters, and every service sends its traces to Tempo
 #       (spec observability)
 #     --dashboard: builds the web dashboard once (tools/dashboard.sh build) and Analytics serves web-dashboard/dist on
 #       http://127.0.0.1:5200/ (spec live-dashboard L16, L18); a later tools/dashboard.sh build goes live without a restart.
 #       Sign in with a rpg-test account that tools/dashboard_user.sh gave the roles (Development trusts rpg-test).
 #     --dashboard-dev: the same, plus the Vite dev server with live reload on http://127.0.0.1:5173
+#     --realm rpg: every service trusts the player realm rpg (the production shape) instead of rpg-test (the default; spec
+#       player-auth A3). Sign in and register through the real login page (mail in Mailpit, http://127.0.0.1:8025); admin
+#       and staff roles: tools/dashboard_user.sh <name> --realm rpg. The service clients' secrets, which Keycloak generated
+#       when it imported rpg, are read through its admin API at each start and passed only in the services' environment.
+#       Tools that make test accounts (the game's debug sign-in, e2e, the test suites) need rpg-test. Changing the realm
+#       restarts the running services. Data is shared with rpg-test unless DEV_STACK_DB names other databases.
 #   tools/dev_stack.sh stop  [--keep-infra]
 #   tools/dev_stack.sh restart [same options as start]
 #   tools/dev_stack.sh status
@@ -58,8 +64,14 @@ inbox_url="http://127.0.0.1:5500"
 inbox_dir="$root/src/Rpg.Inbox/bin/Debug/net10.0"
 challenges_url="http://127.0.0.1:5300"
 challenges_dir="$root/src/Rpg.Challenges/bin/Debug/net10.0"
-# Spec economy-split E11: the service clients' secrets in the test realm the Development services trust (fixed, non-production).
-token_endpoint="http://127.0.0.1:8080/realms/rpg-test/protocol/openid-connect/token"
+keycloak_url="http://127.0.0.1:8080"
+# The realm every service trusts (--realm; spec player-auth A3), its issuer and token endpoint, set after the options are read.
+realm=rpg-test issuer="" token_endpoint=""
+# Spec economy-split E11: the service clients' secrets. rpg-test's are fixed, non-production values; rpg's are read from
+# Keycloak at start (read_realm_secrets).
+runs_secret=rpg-runs-secret-not-for-production
+verifier_secret=rpg-verifier-secret-not-for-production
+economy_secret=rpg-economy-secret-not-for-production
 
 win() { cygpath -m "$1" 2> /dev/null || echo "$1"; }  # Windows form of a path (env values are not converted by Git Bash)
 say() { echo "dev_stack: $*"; }
@@ -222,10 +234,10 @@ build() {
 }
 
 start_api() {
-	local db=${DEV_STACK_DB:-default}
+	local db=${DEV_STACK_DB:-default}@$realm   # what it runs on: a change of database or realm restarts it
 	if alive "$state/api.pid" && healthy "$api_url/health/live"; then
 		if [[ $(cat "$state/api.db" 2> /dev/null) == "$db" ]]; then say "the server is already running"; return 0; fi
-		say "the server runs on another database: restarting it on $db"
+		say "the server runs on another database or realm: restarting it on $db"
 	fi
 	stop_one api
 	healthy "$api_url/health/live" && die "something else already answers on $api_url (another server?): stop it first"
@@ -233,7 +245,7 @@ start_api() {
 	# The same environment as launchSettings.json's http profile, with absolute seed-file paths (the secrets are user-secrets).
 	(
 		export ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=$api_url" ${DEV_STACK_DB:+"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$DEV_STACK_DB;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"} ${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} \
-			"Economy__BaseUrl=$economy_url" "Economy__TokenEndpoint=$token_endpoint" Economy__ClientSecret=rpg-runs-secret-not-for-production
+			"Auth__Authority=$issuer" "Economy__BaseUrl=$economy_url" "Economy__TokenEndpoint=$token_endpoint" "Economy__ClientSecret=$runs_secret"
 		spawn api "$server_dir" dotnet Rpg.GameServerApi.dll
 	)
 	echo "$db" > "$state/api.db"
@@ -243,10 +255,10 @@ start_api() {
 }
 
 start_worker() {
-	local db=${DEV_STACK_DB:-default}
+	local db=${DEV_STACK_DB:-default}@$realm   # what it runs on: a change of database or realm restarts it
 	if alive "$state/$worker_name.pid" && healthy "$worker_url/health/ready"; then
 		if [[ $(cat "$state/$worker_name.db" 2> /dev/null) == "$db" ]]; then say "the $worker_name is already running"; return 0; fi
-		say "the $worker_name runs on another database: restarting it on $db"
+		say "the $worker_name runs on another database or realm: restarting it on $db"
 	fi
 	stop_one "$worker_name"
 	[[ -x $godot ]] || die "godot not found at $godot (set GODOT to its console exe)"
@@ -256,7 +268,7 @@ start_worker() {
 	# the real headless Godot on the real content (ContentRoot empty).
 	# A fixed static member id (spec kafka-jobs K7): a restarted worker takes its partitions back at once.
 	(
-		export "Runs__BaseUrl=$api_url" "Runs__TokenEndpoint=$token_endpoint" 			Runs__ClientSecret=rpg-verifier-secret-not-for-production 			"Kafka__BootstrapServers=127.0.0.1:19092" "Verifier__InstanceId=${WORKER_INSTANCE:-dev-$worker_name}" ${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} 			"Urls=$worker_url" "Verifier__GodotPath=$(win "$godot")" "Verifier__ProjectPath=$(win "$root/client-godot")" 			Verifier__ContentRoot= Verifier__Segment__Concurrency=2
+		export "Runs__BaseUrl=$api_url" "Runs__TokenEndpoint=$token_endpoint" 			"Runs__ClientSecret=$verifier_secret" 			"Kafka__BootstrapServers=127.0.0.1:19092" "Verifier__InstanceId=${WORKER_INSTANCE:-dev-$worker_name}" ${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} 			"Urls=$worker_url" "Verifier__GodotPath=$(win "$godot")" "Verifier__ProjectPath=$(win "$root/client-godot")" 			Verifier__ContentRoot= Verifier__Segment__Concurrency=2
 		spawn "$worker_name" "$worker_dir" dotnet Rpg.VerifierWorker.dll
 	)
 	echo "$db" > "$state/$worker_name.db"
@@ -266,7 +278,7 @@ start_worker() {
 }
 
 start_analytics() {
-	local db=${DEV_STACK_DB:-default}
+	local db=${DEV_STACK_DB:-default}@$realm   # what it runs on: a change of database or realm restarts it
 	# DEV_STACK_DB gets its own analytics database too (rpg_analytics_<name>), as it gets its own Runs database and topic
 	# prefix: a load test's runs never mix into the default dashboard.
 	local analytics_db=rpg_analytics${DEV_STACK_DB:+_$DEV_STACK_DB}
@@ -275,7 +287,7 @@ start_analytics() {
 		if [[ $(cat "$state/analytics.db" 2> /dev/null) == "$db" && $(cat "$state/analytics.site" 2> /dev/null) == "$site" ]]; then
 			say "analytics is already running"; return 0
 		fi
-		say "analytics reads another topic prefix or serves the dashboard differently: restarting it on $db (dashboard $site)"
+		say "analytics reads another topic prefix or realm, or serves the dashboard differently: restarting it on $db (dashboard $site)"
 	fi
 	[[ -f $analytics_dir/Rpg.Analytics.dll ]] || { say "Rpg.Analytics is not built (start without --no-build to build it): analytics is skipped"; return 0; }
 	stop_one analytics
@@ -290,7 +302,7 @@ start_analytics() {
 	: > "$state/analytics.log"
 	# Its own database (analytics-postgres); the same broker and Keycloak realm as the server; DEV_STACK_DB's topic prefix.
 	(
-		export ASPNETCORE_ENVIRONMENT=Development "Urls=$analytics_url" \
+		export ASPNETCORE_ENVIRONMENT=Development "Urls=$analytics_url" "Auth__Authority=$issuer" \
 			"ConnectionStrings__Analytics=Host=127.0.0.1;Port=5433;Database=$analytics_db;Username=analytics;Password=$ANALYTICS_POSTGRES_PASSWORD" \
 			${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} ${DEV_STACK_DB:+"Analytics__RedisKeyPrefix=$DEV_STACK_DB.analytics:"}
 		# Spec live-dashboard L3: the site from disk (no restart for a rebuild); without --dashboard, none (the API as before).
@@ -302,7 +314,7 @@ start_analytics() {
 	say "starting analytics on $analytics_db"
 	wait_for "analytics" "$analytics_url/health/ready" 90 || { tail -5 "$state/analytics.err.log" 2> /dev/null; return 1; }
 	say "analytics is up: $analytics_url"
-	(( dashboard )) && say "the dashboard: $analytics_url/ (sign in with a rpg-test account; roles: tools/dashboard_user.sh <name>)"
+	(( dashboard )) && say "the dashboard: $analytics_url/ (sign in with a $realm account; roles: tools/dashboard_user.sh <name> --realm $realm)"
 	return 0
 }
 
@@ -322,12 +334,12 @@ start_dashboard_dev() {  # the Vite dev server (live reload), forwarding /api/v1
 }
 
 start_economy() {
-	local db=${DEV_STACK_DB:-default}
+	local db=${DEV_STACK_DB:-default}@$realm   # what it runs on: a change of database or realm restarts it
 	# DEV_STACK_DB gets its own economy database too (rpg_economy_<name>), as it gets its own Runs database and topic prefix.
 	local economy_db=rpg_economy${DEV_STACK_DB:+_$DEV_STACK_DB}
 	if alive "$state/economy.pid" && healthy "$economy_url/health/live"; then
 		if [[ $(cat "$state/economy.db" 2> /dev/null) == "$db" ]]; then say "economy is already running"; return 0; fi
-		say "economy runs on another database: restarting it on $db"
+		say "economy runs on another database or realm: restarting it on $db"
 	fi
 	stop_one economy
 	healthy "$economy_url/health/live" && die "something else already answers on $economy_url (the compose economy container?): stop it first"
@@ -348,7 +360,7 @@ start_economy() {
 			"Economy__SeedFile=$(win "$root/infra/economy/reward_rules.json")" \
 			"Cards__CatalogFile=$(win "$root/infra/economy/card_catalog.json")" "Cards__SeedFile=$(win "$root/infra/economy/card_economy.json")" \
 			"Runs__BaseUrl=$api_url" "Runs__TokenEndpoint=$token_endpoint" Runs__ClientId=rpg-economy \
-			Runs__ClientSecret=rpg-economy-secret-not-for-production
+			"Runs__ClientSecret=$economy_secret" "Auth__Authority=$issuer"
 		spawn economy "$economy_dir" dotnet Rpg.EconomyApi.dll
 	)
 	echo "$db" > "$state/economy.db"
@@ -358,12 +370,12 @@ start_economy() {
 }
 
 start_inbox() {
-	local db=${DEV_STACK_DB:-default}
+	local db=${DEV_STACK_DB:-default}@$realm   # what it runs on: a change of database or realm restarts it
 	# DEV_STACK_DB gets its own inbox database too (rpg_inbox_<name>), as it gets its own topic prefix.
 	local inbox_db=rpg_inbox${DEV_STACK_DB:+_$DEV_STACK_DB}
 	if alive "$state/inbox.pid" && healthy "$inbox_url/health/live"; then
 		if [[ $(cat "$state/inbox.db" 2> /dev/null) == "$db" ]]; then say "inbox is already running"; return 0; fi
-		say "inbox reads another topic prefix: restarting it on $db"
+		say "inbox reads another topic prefix or realm: restarting it on $db"
 	fi
 	[[ -f $inbox_dir/Rpg.Inbox.dll ]] || { say "Rpg.Inbox is not built (start without --no-build to build it): the inbox is skipped"; return 0; }
 	stop_one inbox
@@ -378,7 +390,7 @@ start_inbox() {
 	: > "$state/inbox.log"
 	# Its own database (inbox-postgres); the same broker and Keycloak realm as the server; DEV_STACK_DB's topic prefix.
 	(
-		export ASPNETCORE_ENVIRONMENT=Development "Urls=$inbox_url" \
+		export ASPNETCORE_ENVIRONMENT=Development "Urls=$inbox_url" "Auth__Authority=$issuer" \
 			"ConnectionStrings__Inbox=Host=127.0.0.1;Port=5436;Database=$inbox_db;Username=inbox;Password=$INBOX_POSTGRES_PASSWORD" \
 			${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."}
 		spawn inbox "$inbox_dir" dotnet Rpg.Inbox.dll
@@ -390,12 +402,12 @@ start_inbox() {
 }
 
 start_challenges() {
-	local db=${DEV_STACK_DB:-default}
+	local db=${DEV_STACK_DB:-default}@$realm   # what it runs on: a change of database or realm restarts it
 	# DEV_STACK_DB gets its own challenges database too (rpg_challenges_<name>), as it gets its own topic prefix.
 	local challenges_db=rpg_challenges${DEV_STACK_DB:+_$DEV_STACK_DB}
 	if alive "$state/challenges.pid" && healthy "$challenges_url/health/live"; then
 		if [[ $(cat "$state/challenges.db" 2> /dev/null) == "$db" ]]; then say "challenges is already running"; return 0; fi
-		say "challenges reads another topic prefix: restarting it on $db"
+		say "challenges reads another topic prefix or realm: restarting it on $db"
 	fi
 	[[ -f $challenges_dir/Rpg.Challenges.dll ]] || { say "Rpg.Challenges is not built (start without --no-build to build it): challenges are skipped"; return 0; }
 	stop_one challenges
@@ -412,7 +424,7 @@ start_challenges() {
 	: > "$state/challenges.log"
 	# Its own database (challenges-postgres); the same broker and Keycloak realm as the server; absolute seed paths.
 	(
-		export ASPNETCORE_ENVIRONMENT=Development "Urls=$challenges_url" \
+		export ASPNETCORE_ENVIRONMENT=Development "Urls=$challenges_url" "Auth__Authority=$issuer" \
 			"ConnectionStrings__Challenges=Host=127.0.0.1;Port=5435;Database=$challenges_db;Username=challenges;Password=$CHALLENGES_POSTGRES_PASSWORD" \
 			"Challenges__SeedCatalog=$(win "$root/infra/challenges/challenge_catalog.json")" \
 			"Challenges__SeedRewardRules=$(win "$root/infra/challenges/reward_rules.json")" \
@@ -425,8 +437,42 @@ start_challenges() {
 	say "challenges is up: $challenges_url"
 }
 
+read_realm_secrets() {  # --realm rpg: the service clients' secrets Keycloak generated at import (never printed or stored)
+	[[ $realm == rpg ]] || return 0
+	[[ -n ${KEYCLOAK_ADMIN:-} && -n ${KEYCLOAK_ADMIN_PASSWORD:-} ]] || die "KEYCLOAK_ADMIN and KEYCLOAK_ADMIN_PASSWORD are not in infra/.env (see .env.example)"
+	local secrets
+	# Everything through python's environment, nothing in a process's arguments (a process list would show them).
+	{ _xtrace=$-; set +x; } 2> /dev/null
+	secrets=$(KC_URL=$keycloak_url KC_REALM=$realm python -I -c '
+import json, os, sys, urllib.parse, urllib.request
+base, realm = os.environ["KC_URL"], os.environ["KC_REALM"]
+form = urllib.parse.urlencode({"grant_type": "password", "client_id": "admin-cli",
+                               "username": os.environ["KEYCLOAK_ADMIN"], "password": os.environ["KEYCLOAK_ADMIN_PASSWORD"]}).encode()
+try:
+    token = json.load(urllib.request.urlopen(f"{base}/realms/master/protocol/openid-connect/token", form, timeout=20))["access_token"]
+except Exception as error:
+    sys.exit(f"cannot sign in to the admin API on {base}: {error}")
+def get(path):
+    request = urllib.request.Request(f"{base}/admin/realms/{realm}{path}", headers={"Authorization": f"Bearer {token}"})
+    return json.load(urllib.request.urlopen(request, timeout=20))
+for client in ("rpg-runs", "rpg-verifier", "rpg-economy"):
+    found = get("/clients?" + urllib.parse.urlencode({"clientId": client}))
+    if not found:
+        sys.exit(f"realm {realm} has no client {client} (tools/keycloak_reimport.sh --add-missing?)")
+    client_id = found[0]["id"]
+    value = get(f"/clients/{client_id}/client-secret").get("value")
+    if not value:
+        sys.exit(f"client {client} of realm {realm} has no secret yet")
+    print(value)
+') || { [[ $_xtrace == *x* ]] && set -x; die "could not read the service clients' secrets of realm $realm from Keycloak's admin API"; }
+	{ read -r runs_secret; read -r verifier_secret; read -r economy_secret; } <<< "$secrets"
+	[[ $_xtrace == *x* ]] && set -x
+	say "realm $realm: the services trust $issuer (the service clients' secrets read from Keycloak)"
+}
+
 do_start() {
 	infra_up
+	read_realm_secrets
 	ensure_db
 	(( no_build )) || build
 	start_api || exit 1        # first: it creates the topics (a new DEV_STACK_DB prefix's too) Economy's consumers read
@@ -510,6 +556,7 @@ do_status() {
 	else
 		echo "docker   not running"
 	fi
+	[[ -f $state/api.db ]] && echo "realm    ${state:+$(tr -d '\r\n' < "$state/api.db" | sed 's/.*@//')} (the server's, at its last start)"
 	echo "logs     $state/"
 }
 
@@ -523,8 +570,12 @@ do_logs() {
 command=${1:-}
 shift || true
 want_worker=1 want_analytics=1 want_inbox=1 want_challenges=1 no_build=0 keep_infra=0 observability=0 dashboard=0 dashboard_dev=0
+expect_realm=0
 for arg in "$@"; do
+	if (( expect_realm )); then realm=$arg; expect_realm=0; continue; fi
 	case $arg in
+		--realm) expect_realm=1 ;;
+		--realm=*) realm=${arg#--realm=} ;;
 		--no-worker) want_worker=0 ;;
 		--no-analytics) want_analytics=0 ;;
 		--no-inbox) want_inbox=0 ;;
@@ -538,6 +589,10 @@ for arg in "$@"; do
 		*) die "unknown option $arg" ;;
 	esac
 done
+(( expect_realm )) && die "--realm needs a value: rpg-test or rpg"
+[[ $realm == rpg-test || $realm == rpg ]] || die "--realm is rpg-test or rpg, not $realm"
+issuer="$keycloak_url/realms/$realm"
+token_endpoint="$issuer/protocol/openid-connect/token"
 mkdir -p "$state"
 case $command in
 	start | restart)
@@ -549,5 +604,5 @@ case $command in
 	stop) do_stop ;;
 	status) do_status ;;
 	logs) do_logs "${log_which:-api}" ;;
-	*) sed -n 2,20p "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+	*) sed -n 2,26p "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
