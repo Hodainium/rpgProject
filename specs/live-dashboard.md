@@ -1,6 +1,6 @@
 # Spec: live-dashboard (slice 7): a web dashboard for what players are doing now and over time
 
-Status: **📝 draft 2026-12-13, revised three times the same day after the user's review**: (1) the dashboard never touches the
+Status: **✅ done, merged 2026-12-14 (#163, #164; follow-ups #165-#169)**. Spec history: **📝 draft 2026-12-13, revised three times the same day after the user's review**: (1) the dashboard never touches the
 Runs server; (2) it reads **only Analytics' own data**, no Prometheus: live numbers come from Analytics' projections and
 operations stay in Grafana (L1, L7); (3) **Analytics serves the dashboard itself**, so there is one origin and no nginx
 and no CORS (L3); then display names (L17) and the Flags page added; then the site baked
