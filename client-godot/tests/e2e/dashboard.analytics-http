@@ -1,0 +1,15 @@
+# Spec live-dashboard 6.5: each line "<path> :: <expression>" (r: the answer, me: the player's account id), retried for 90 s.
+# /now (L7): the player active, the open knight run in progress, the medic's battles counted, as received.
+/api/v1/analytics/now :: r['activePlayers'] >= 1 and r['runsInProgress'] >= 1 and r['battlesLast5Min'] >= 1 and r['latestFactAt'] is not None
+# /feed (L9): both starts, the battles and the medic's end, all the player's; newest first.
+/api/v1/analytics/feed?limit=200 :: sum(1 for i in r['items'] if i['playerId'] == me and i['kind'] == 'RunStarted') == 2
+/api/v1/analytics/feed?limit=200 :: any(i['playerId'] == me and i['kind'] == 'Battle' and i['encounterId'] for i in r['items'])
+/api/v1/analytics/feed?limit=200 :: any(i['playerId'] == me and i['kind'] == 'RunEnded' and i['status'] == 'Lost' for i in r['items'])
+/api/v1/analytics/feed?limit=200 :: [i['at'] for i in r['items']] == sorted([i['at'] for i in r['items']], reverse=True)
+/api/v1/analytics/feed?kinds=RunEnded :: all(i['kind'] == 'RunEnded' for i in r['items']) and len(r['items']) >= 1
+# L17: the player's name, from Economy's session fact.
+/api/v1/analytics/feed?limit=200 :: any(i['playerId'] == me and i['displayName'] == 'e2e-dashboard' for i in r['items'])
+# F1: the server is stopped; Analytics still answers and the newest fact stops moving.
+/api/v1/analytics/now :: keep('latest', r['latestFactAt'])
+@wait 8
+/api/v1/analytics/now :: r['latestFactAt'] == kept['latest']

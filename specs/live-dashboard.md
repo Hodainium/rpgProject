@@ -6,7 +6,7 @@ operations stay in Grafana (L1, L7); (3) **Analytics serves the dashboard itself
 and no CORS (L3); then display names (L17) and the Flags page added; then the site baked
 into the Analytics image, with its settings read at start (L18). **Designs approved by the user (2026-12-13)** on the
 design canvas: https://claude.ai/artifact/GtMQPtDPnivnRR22FAzt1a. The Flags page's highlights decided (user, 2026-12-13,
-L12). **PR 1 built 2026-12-13** (`feat/live-dashboard-analytics`, section 9); PR 2 (the web app) open. Roadmap slice 7. Reworks the roadmap's slice 7 text, which
+L12). **PR 1 built 2026-12-13** (`feat/live-dashboard-analytics`, section 9, merged #163); **PR 2 built 2026-12-13** (`feat/live-dashboard-web`, section 10). Roadmap slice 7. Reworks the roadmap's slice 7 text, which
 predates the service split (see "What changed since the roadmap text" below). Builds on 4b `game-analytics` (the read
 API, the live tiles, the leaderboards, and its reason to exist: reporting reads never load the Runs server or its
 database, G1/G2), 4k `analytics-economy` (the economy areas), 4f `player-auth` (Keycloak, the `analytics-reader` and
@@ -50,7 +50,7 @@ What changed since the roadmap text:
 | L3 | Who serves the dashboard | **Analytics serves it** (the backend-for-frontend pattern): ASP.NET Core's static files and a fallback to `index.html` for page paths, from the folder `Analytics:DashboardPath` (`web-dashboard/dist`; empty or missing → no site, the API as today). The page and `/api/v1/analytics/*` share one origin (`http://127.0.0.1:5200`), so **no CORS, no proxy, no new container**. The page files are anonymous (sign-in happens in the page); every API route keeps its role check; the fallback never answers under `/api/`, `/health/` or `/metrics`. `index.html` carries a strict Content-Security-Policy (scripts and connections only from its own origin and Keycloak). **Dev only:** `vite dev` on `127.0.0.1:5173` with live reload, proxying `/api/v1/analytics/` to :5200. **The dashboard sends no request to the Runs API, Prometheus or any other service**; only Keycloak sees the browser's origin (its token endpoint), through `webOrigins` on the new client | The dashboard is the Analytics team's product view and talks to nothing else, so it ships from the service that owns it: one deploy, one origin. In a production setup with a shared ingress or API gateway, path routing on one host would do the same job; we have no such platform layer, and a dashboard-only nginx would be infrastructure for one page. Analytics exists so that reporting never loads the game server (4b G1/G2): the dashboard stays up when Runs, Kafka or the observability stack is down. **How the site is shipped: L18.** No upload endpoint: a route that replaces the JavaScript staff run with admin tokens would be a deployment pipeline with a stored-XSS risk, and each replica has its own disk. Trade-off: if Analytics is down the page cannot load either (F2)
 | L4 | Other services | **Untouched, but for one field.** No proxy, no endpoint, no presence change in Runs; no change in Inbox, Challenges, the verifier or the observability stack. Economy adds the player's display name to a fact it already publishes (L17) | Everything else the dashboard needs is already in Analytics as facts |
 | L5 | Sign-in | **A new public client `rpg-dashboard`** in both realms: Authorization Code + PKCE (S256), redirect URIs `http://127.0.0.1:5200/*` (served by Analytics) and `http://127.0.0.1:5173/*` (Vite dev), `webOrigins` the same two, the `rpg-api` audience and `roles` mappers as on `rpg-game`, refresh-token rotation on. **Tokens in memory only** (oidc-client-ts `InMemoryWebStorage`); a reload signs in again silently while the Keycloak session lives. The dashboard needs **`analytics-reader` or `ops-admin`**; a signed-in account without either sees one "No access" page. The login pages wear the 6b theme already | Same realm, own client: player-auth section 9 expected exactly this. Memory-only tokens keep them out of `localStorage` (XSS). PKCE is the standard for a browser app. Analytics already validates these tokens (the shared `PlayerAuth`) |
-| L6 | A staff account | **`tools/dashboard_user.sh <username or email>`** (dev only): gives an **existing** account in realm `rpg` `analytics-reader` (and `ops-admin` with `--ops`) through Keycloak's admin REST API, after asking; it never creates an account or touches a password. With no such account it opens the realm's sign-in page, where the account is registered the normal way (as built, user 2026-12-13; section 9). Tests use `rpg-test` accounts with those roles (`TestAccounts`) | No staff user exists; granting a role by hand in the admin console after each realm re-import is easy to forget. A script, not a realm-file user, because realm files hold no secrets |
+| L6 | A staff account | **`tools/dashboard_user.sh <username or email>`** (dev only): gives an **existing** account in the local realm `rpg-test` (`--realm rpg` for the other; default changed in PR 2, user 2026-12-14: Development trusts `rpg-test`, A3 of `player-auth`; in production an operator grants the roles in Keycloak's admin console) `analytics-reader` (and `ops-admin` with `--ops`) through Keycloak's admin REST API, after asking; it never creates an account or touches a password. With no such account it opens the realm's sign-in page, where the account is registered the normal way (as built, user 2026-12-13; section 9). Tests use `rpg-test` accounts with those roles (`TestAccounts`) | No staff user exists; granting a role by hand in the admin console after each realm re-import is easy to forget. A script, not a realm-file user, because realm files hold no secrets |
 | L7 | The live numbers | **New Analytics endpoint `GET /api/v1/analytics/now`** (`analytics-reader` or `ops-admin`): four counts from the **projection tables**, as received (not yet verified): **active players** (distinct players with an action received or a run started in the last 5 min), **runs in progress** (status `Active` with an action received or a start in the last 15 min, so a run left open for days does not count), **battles** in the last 5 min, **rollbacks** in the last hour (and how many terminal); plus **`LatestFactAt`**, the newest action's receipt time, so the page can say how fresh the data is. **One snapshot per Analytics process at most every 5 s**, shared by every caller | Analytics owns these facts; indexed counts on its own Postgres cost little and need no other service. "Active" (did something) is a product measure; "online" (has the game open) is presence, which stays Runs' and Grafana's. `LatestFactAt` makes a stalled pipeline visible without reading another system |
 | L8 | What the live numbers cannot show | **Accepted:** players idling in a menu (no actions) are not "active"; a battle in progress is invisible until its upload arrives; offline play shows up when it uploads. The tiles say "last 5 min, as received" and the exact presence numbers stay on Grafana's Overview | The game is offline-first: a battle is a fact only once it is uploaded. Showing presence here would mean reading Runs' Redis keys or Prometheus, the cross-team coupling this revision removes |
 | L9 | Live feed | **New Analytics endpoint `GET /api/v1/analytics/feed?limit=50&kinds=`** (`analytics-reader` or `ops-admin`), read from the **projection tables** (not the 60 s views): runs started, runs ended (Won, Lost, Abandoned, Rejected), battles (encounter, claimed outcome, verified yet), rollbacks (reason, terminal), packs opened (pack, best rarity), challenge tiers completed. **No cursor:** each poll returns the newest N by occurrence time; the browser merges by item id and keeps the newest 200 | Facts arrive out of order across partitions (game-analytics G6): a time or offset cursor would skip a fact that lands late with an older timestamp. "Newest N, merge by id" is stateless, idempotent, and any replica serves it. Freshness is the consumer's lag, seconds |
@@ -400,3 +400,56 @@ Details the sections above leave open, as built:
   the password. If not found, it opens `/realms/<realm>/account/` in the browser, where "Register" makes the account the normal
   way (the verification email lands in Mailpit), and exits 3; run it again afterwards. Takes `--realm rpg-test` too (default
   `rpg`); without `--ops` an account that holds `ops-admin` loses it. `infra/.env` gives only the Keycloak admin login.
+
+## 10. As built (PR 2, 2026-12-13)
+
+Where things are: the app in `web-dashboard/` (map in `specs/design/system-map.md`); the serving in
+`src/Rpg.Analytics/DashboardSite.cs` (wired in `Program.cs`, options in `AnalyticsOptions.cs`); `tools/dashboard.sh`,
+`tools/dev_stack.sh start --dashboard | --dashboard-dev`, `tools/analytics_image_check.sh`, the Node stage of
+`infra/analytics/Dockerfile` and `.dockerignore`; the e2e scenario `client-godot/tests/e2e/dashboard.txt` with its
+`dashboard.analytics-http` and `tools/e2e_analytics_http.py`. Tests: `tests/Rpg.Analytics.Tests/DashboardSiteTests.cs`,
+`RepoDocsTests` (the `CLAUDE.md` rows, the dev proxy), the Vitest suite (`web-dashboard/src/**/*.test.ts(x)`).
+
+Details the sections above leave open, as built:
+- **Versions** (pinned exactly, 2026-12-13): React 19.3, TanStack Query 5.108, zod 4.6, oidc-client-ts 3.5, Recharts 3.11, Vite 8.4,
+  Vitest 5.1, TypeScript 7.0, MSW 3.0. **React Router 7** and **jsdom 29**, not the newest majors: those need Node 22.22, the dev
+  machine has 22.14 (`engines`: `>=22.12 <23`).
+- **Fonts:** Chakra Petch is bundled from the 6b theme (OFL, its licence in `public/licenses/`). **Inter is not**: the canvas loaded it
+  from Google Fonts, which L3's CSP forbids; the body uses the system UI font (Segoe UI on Windows).
+- **The page's CSP:** `default-src 'none'`; scripts, fonts and images from its own origin; `style-src 'self' 'unsafe-inline'` (React's
+  and the chart's style attributes); `connect-src` and `form-action` its own origin and Keycloak's (from `DashboardConfig.Authority`);
+  `frame-ancestors 'none'`, `base-uri 'none'`. Also `nosniff` and `Referrer-Policy: no-referrer`. `index.html` is `no-cache`;
+  `/assets/*` (hashed) a year and `immutable`; other files `no-cache`.
+- **The fallback** answers GET and HEAD only (a POST to an API route stays 405), page paths without a file extension only (a missing
+  `/assets/x.js` is a 404, never the page), and answers an unknown `/api/`, `/health/` or `/metrics` path with a 404 problem.
+  `DashboardPath` set but not a folder: no site, and a warning at start. The Grafana link and the authority must be absolute http(s)
+  URLs (checked at start and by the page's zod schema: the link lands in an `href`).
+- **Sign-in:** a reload or a new tab starts a redirect through Keycloak (silent while its session lives); renewals use the refresh
+  token (`automaticSilentRenew`); the one-redirect PKCE state is in `sessionStorage`, the tokens only in memory. After sign-in the
+  page returns to the path it started from (only a path of this site: no open redirect). The roles shown are read from the access
+  token's `roles` claim, for the UI only.
+- **Polling and errors:** a failed fetch (no answer, or 5xx) is retried with 1 s, 2 s, 4 s, ... at most 60 s between tries, while the
+  tab is visible, and the page keeps its data with the "Analytics unreachable, retrying" banner; a 4xx is not retried; an answer
+  that does not parse is an error on the page (L15), never an empty table.
+- **Live page:** the four numbers as the canvas; "newest data hh:mm:ss (n s ago)"; the 24-hour chart is four small bar series
+  (Recharts), verified only, UTC hours, with the hours the API leaves out drawn as zeros. The feed shows ids and floors as stored
+  (floors 0-based, as the facts carry them); a rollback's reason `ReplayMismatch` reads "Replay mismatch (2002)".
+- **Players and Economy:** at most 100 rows per area (the API's order), the window ends today (UTC). Win rate: wins over ended runs
+  (characters), over runs (parties, which carry no ended count). Balances say the window does not apply.
+- **Leaderboards:** the API gives no `asOf` for a board, so the page shows when it read it. The scope list is every character in
+  the characters area over the last 366 days (the boards' scopes are characters that were ever in a party).
+- **Flags:** up to 200 rows; the thresholds of L12 in `src/lib/flags.ts`.
+- **Tests that guard the "only Analytics" rule:** MSW's server ends with a catch-all handler that records any request no test
+  expected, and every test fails on one (MSW 3 has no `onUnhandledRequest` option); `getJson` refuses a path outside
+  `/api/v1/analytics/`.
+- **`dev_stack.sh --dashboard`** builds the site (skipped with `--no-build` when a build exists) and starts Analytics with
+  `Analytics__DashboardPath` on `web-dashboard/dist`; `--dashboard-dev` also runs Vite on :5173. Development Analytics trusts
+  **`rpg-test`** (`player-auth` A3), so a host run signs in there, not at `rpg` as L18 said; `tools/dashboard_user.sh` now
+  gives the roles in `rpg-test` by default (user, 2026-12-14; `--realm rpg` for the other).
+- **The image check** (6.5b) runs the image on its own (port 5290) with the compose service's realm and no database, broker or Redis:
+  none of its checks needs them, and it never touches a running stack.
+- **The e2e scenario** (6.5) signs in with a Python helper that walks Keycloak's login form for `rpg-dashboard` with PKCE (not the
+  C# `TestBrowser`, which lives in a test project); its checks are a new per-scenario file `.analytics-http`. The open knight run
+  stands in for "the run in progress", since the checks run after the script; it also checks the player's name from Economy's
+  session fact (L17).
+

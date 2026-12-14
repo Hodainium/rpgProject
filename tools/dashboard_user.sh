@@ -5,15 +5,16 @@
 #   - the account exists: it shows the account and the change, and asks before changing anything (--yes skips the question);
 #   - it does not: it opens the realm's sign-in page in the browser, where "Register" makes the account the normal way (the
 #     verification email lands in Mailpit, http://127.0.0.1:8025); then run it again.
-#   tools/dashboard_user.sh <username or email> [--ops] [--yes] [--realm rpg|rpg-test]    (default realm: rpg)
+#   tools/dashboard_user.sh <username or email> [--ops] [--yes] [--realm rpg-test|rpg]    (default realm: rpg-test,
+#   the one the local stack trusts in Development; production grants the roles in Keycloak's admin console)
 # Exit 0: done or nothing to change; 3: no such account (the page was opened); 4: not confirmed; 1: an error.
 # Run it again after a realm reimport (tools/keycloak_reimport.sh deletes the realm's accounts). Reads only the Keycloak admin
 # login from infra/.env (KEYCLOAK_ADMIN, KEYCLOAK_ADMIN_PASSWORD); never prints a secret.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 base=http://127.0.0.1:8080
-usage() { echo "usage: tools/dashboard_user.sh <username or email> [--ops] [--yes] [--realm rpg|rpg-test]" >&2; exit 2; }
-user=""; ops=0; yes=0; realm=rpg
+usage() { echo "usage: tools/dashboard_user.sh <username or email> [--ops] [--yes] [--realm rpg-test|rpg]" >&2; exit 2; }
+user=""; ops=0; yes=0; realm=rpg-test
 while (( $# )); do
 	case $1 in
 		--ops) ops=1; shift ;;

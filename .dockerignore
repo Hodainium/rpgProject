@@ -5,7 +5,9 @@ build
 TestResults
 tests
 load-test
-web-dashboard
+# Spec live-dashboard L18: the Analytics image builds the site from its sources, never from a local install or build.
+web-dashboard/node_modules
+web-dashboard/dist
 specs
 client-godot/.godot
 client-godot/.mono

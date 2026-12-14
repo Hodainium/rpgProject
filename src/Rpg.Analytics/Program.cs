@@ -31,6 +31,7 @@ builder.Services.AddOptions<AnalyticsOptions>().BindConfiguration(AnalyticsOptio
                    && o.NowSnapshotTtl >= TimeSpan.Zero && o.ActiveWindow > TimeSpan.Zero && o.RunInProgressWindow > TimeSpan.Zero
                    && o.RollbackWindow > TimeSpan.Zero,
         "Analytics: MaxAttempts, MaxBatch and LeaderboardSize at least 1, RefreshInterval and LeaderboardTtl positive, FastGapMs not negative, RedisKeyPrefix set, NowSnapshotTtl not negative, the /now windows positive.")
+    .Validate(o => o.Dashboard.Problem() is null, "Analytics:Dashboard: Authority and GrafanaUrl absolute http(s) URLs (or empty), ClientId set.")
     .ValidateOnStart();
 
 builder.Services.AddSingleton<AnalyticsMetrics>();
@@ -98,9 +99,11 @@ builder.AddRpgTelemetry("rpg-analytics",
 
 var app = builder.Build();
 app.Services.GetRequiredService<AnalyticsMetrics>();
+var dashboard = DashboardSite.Resolve(app);   // spec live-dashboard L3: null without Analytics:DashboardPath
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
+app.UseDashboardFiles(dashboard);   // anonymous files, never under /api, /health or /metrics
 app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -109,6 +112,7 @@ app.UseServiceTokenGuard();   // spec player-auth A6: a service client's token (
 app.MapAnalyticsHealth();
 app.MapPrometheusScrapingEndpoint().DisableHttpMetrics();
 app.MapAnalyticsEndpoints();
+app.MapDashboardSite(dashboard);   // dashboard-config and the page fallback, after every API route (F14)
 
 app.Run();
 

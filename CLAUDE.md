@@ -37,7 +37,7 @@ here it affects, and keep this file under 24 KB (checked by `RepoDocsTests` in `
 | `src/Rpg.VerifierWorker/` | The verifier worker on :5100, stateless (spec `economy-split` PR 2): `StepConsumer` on Kafka `verify.steps` and `RetryRelay` for the retry topics (spec `kafka-jobs`), each step's input from Runs' internal endpoint (Keycloak client `rpg-verifier`), headless Godot per step (`GodotStepRunner`), one Kafka transaction per job (its verdict on `verify.verdicts`, which Runs applies, and its offset); `infra/verifier/Dockerfile`. **Not yet: routing by ruleset version (slice 9).** |
 | `tests/` | `Rpg.Contracts.Tests` (goldens, purity guards, `RepoDocsTests`), `Rpg.GameServerApi.Tests` (Testcontainers, **Docker required**), `Rpg.VerifierWorker.Tests`, `Rpg.Client.Tests`, `Rpg.Analytics.Tests`, `Rpg.EconomyApi.Tests`, `Rpg.Inbox.Tests`, `Rpg.Challenges.Tests`. |
 | `load-test/` | **Empty.** |
-| `web-dashboard/` | Only `src/api/goldens/` so far: the JSON contract goldens shared with the C# records (spec `live-dashboard` L15); the React app is its PR 2. |
+| `web-dashboard/` | The staff dashboard (spec `live-dashboard`, slice 7): React/TS + Vite, served by `Rpg.Analytics` from `web-dashboard/dist` (host) or baked into its image, reading only Analytics; sign-in at Keycloak client `rpg-dashboard`; five pages (Live, Players, Economy, Leaderboards, Flags); zod schemas over the JSON goldens in `src/api/goldens/` (L15); Vitest suite. `tools/dashboard.sh {install,test,build,dev}`. |
 | `specs/` | Slice specs; `specs/roadmap.md` (**build order and status: read it to know what's next**); `specs/design/` (design intent: game design, combat design, run authority decisions, target architecture, the Kafka decision, the system map). |
 | `tools/` | Watched runs (`watch.sh`), the local backend (`dev_stack.sh`), the suites (`godot_tests.sh`, `dotnet_test.sh`), exports (`export.sh`, `build_tools/*.bat`), e2e (`e2e.sh`), the Linux verifier image check, audio import, the release check. Details: `specs/dev-tools.md` and the system map. |
 | `infra/docker-compose.yml` | Postgres, Redis, Redpanda (Kafka API), Keycloak (realms `rpg`, `rpg-test`; spec `player-auth`; the game's CSS-only login theme `keycloak/themes/rpg`, spec `keycloak-theme`) on its own Postgres, Mailpit; Prometheus (exemplars on, Tempo's span metrics by remote write; alerts tested by promtool), Grafana (the Overview and one dashboard per team, checked by `DashboardTests`), Redpanda Console, Tempo (traces and the service graph) and the Postgres and Redis exporters (spec `observability`) under `observability`; the verifier under `workers`; `analytics-postgres` and the Analytics service under `analytics`; `economy-postgres` and the Economy service under `economy`; `inbox-postgres` and the Inbox service under `inbox`; `challenges-postgres` and the Challenges service under `challenges`. |
@@ -81,9 +81,9 @@ Do not describe or code against components listed as empty as though they exist.
   leaves, on a mentor's advice). Postgres decides and is the event store; Kafka is the event bus; sync HTTP for questions.
   Design: `specs/design/target-architecture.md`; why: `specs/design/kafka-decision.md`.
 - **Prometheus/Grafana + OpenTelemetry .NET**: operational metrics and traces (latency, queue age, rejections).
-  **`web-dashboard`**: React/TS, polling the API (no push channel; SignalR dropped, user 2026-11-28): live monitoring (players online, players
-  in a battle, service health) **and** player analytics (most played characters and parties, most used moves, items
-  picked up, event decisions, packs opened, dust flows). **`load-test`**: Locust.
+  **`web-dashboard`** (built, slice 7): React/TS, polling Analytics only (no push channel; SignalR dropped, user 2026-11-28): who is
+  active now and a live feed **and** player analytics (most played characters and parties, most used moves, items picked up,
+  event decisions, packs opened, dust flows); presence and service health stay in Grafana (spec `live-dashboard` L1). **`load-test`**: Locust.
 
 ## Battle workflow decisions (2026-10-14)
 - **Single combat implementation:** GodotGAS (GDScript) in `client-godot/` is the only combat logic. Never

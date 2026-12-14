@@ -27,6 +27,9 @@
 # replaced by that select's one value from the scenario's Economy database, read again on every retry) are checked after the
 # script, and the scenario's facts on
 # run.actions, run.facts and run.verified are written to facts.jsonl (the golden stream's capture).
+# Spec live-dashboard 6.5: its .analytics-http lines ("<path> :: <python expression>", or "@wait <s>") are checked after the script
+# against the scenario's Analytics over HTTP, signed in as the dashboard is (PKCE at the rpg-dashboard client, as the scenario's
+# player, whose ops-admin role reads every dashboard route): tools/e2e_analytics_http.py, each line retried for 90 s.
 # Spec economy-split PR 4b: every scenario also runs Rpg.EconomyApi (its own database e2e_<stamp>_<scenario> on economy-postgres,
 # port 5400 + index, the scenario's topic prefix and Redis index; the seed reward rules, and with "#! cards" the demo catalog);
 # the server forwards the economy paths to it and asks it at every run start. "#! env K=V" lines go to both (settlement and
@@ -103,6 +106,9 @@ validate() {  # <scenario>
 			line=${line%$'\r'}
 			[[ -z $line || $line =~ ^[A-Za-z]+\ [0-9]+$ ]] || { echo "e2e.sh: $name.economy-facts: lines are '<FactType> <count>': $line"; problems=$((problems + 1)); }
 		done < "$scenarios_dir/$name.economy-facts"
+	fi
+	if [[ -f $scenarios_dir/$name.analytics-http ]] && ! grep -qE '^#! analytics' "$file"; then
+		echo "e2e.sh: $name: has .analytics-http but no '#! analytics' line"; problems=$((problems + 1))
 	fi
 	if [[ -f $scenarios_dir/$name.analytics-sql ]] && ! grep -qE '^#! analytics' "$file"; then
 		echo "e2e.sh: $name: has .analytics-sql but no '#! analytics' line"; problems=$((problems + 1))
@@ -722,6 +728,13 @@ run_scenario() {  # <name> <index 1-15>
 					echo "$value | $line" >> "$dir/analytics-sql.txt"
 					[[ $value == t ]] || failures+=("analytics sql: $line → $value")
 				done < "$scenarios_dir/$name.analytics-sql"
+			fi
+			if (( analytics )) && [[ -f $scenarios_dir/$name.analytics-http ]]; then   # spec live-dashboard 6.5: as the dashboard reads it
+				# The scenario's player signs in with the test realm's fixed password (TestAccounts.DevPassword, rpg-test only).
+				python -I "$root/tools/e2e_analytics_http.py" --base "http://127.0.0.1:$aport" --realm "$authority" --user "e2e-$name" \
+					--password "rpg-test-password-not-for-production" --checks "$(win "$scenarios_dir/$name.analytics-http")" \
+					> "$dir/analytics-http.txt" 2>&1 \
+					|| failures+=("analytics http: $(grep -E '^FAIL' "$dir/analytics-http.txt" | head -3 | tr '\n' ' ')")
 			fi
 			if (( traces )) && [[ -f $scenarios_dir/$name.traces ]]; then   # spec observability 6.3: the run's spans in Tempo
 				local runs steps trace_until=$((SECONDS + 90)) trace_code

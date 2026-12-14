@@ -7,8 +7,13 @@
 #   +  Rpg.Challenges on :5300 with its own Postgres (challenges-postgres on :5435; spec challenges: without it its paths answer 503)
 #
 #   tools/dev_stack.sh start [--no-worker] [--no-analytics] [--no-inbox] [--no-challenges] [--observability] [--no-build]
+#                            [--dashboard | --dashboard-dev]
 #     --observability: also Prometheus, Grafana, Tempo and the store exporters, and every service sends its traces to Tempo
 #       (spec observability)
+#     --dashboard: builds the web dashboard once (tools/dashboard.sh build) and Analytics serves web-dashboard/dist on
+#       http://127.0.0.1:5200/ (spec live-dashboard L16, L18); a later tools/dashboard.sh build goes live without a restart.
+#       Sign in with a rpg-test account that tools/dashboard_user.sh gave the roles (Development trusts rpg-test).
+#     --dashboard-dev: the same, plus the Vite dev server with live reload on http://127.0.0.1:5173
 #   tools/dev_stack.sh stop  [--keep-infra]
 #   tools/dev_stack.sh restart [same options as start]
 #   tools/dev_stack.sh status
@@ -45,6 +50,8 @@ server_dir="$root/src/Rpg.GameServerApi/bin/Debug/net10.0"
 worker_dir="$root/src/Rpg.VerifierWorker/bin/Debug/net10.0"
 analytics_url="http://127.0.0.1:5200"
 analytics_dir="$root/src/Rpg.Analytics/bin/Debug/net10.0"
+dashboard_dist="$root/web-dashboard/dist"   # spec live-dashboard L18: what a host-run Analytics serves with --dashboard
+dashboard_dev_url="http://127.0.0.1:5173"
 economy_url="http://127.0.0.1:5400"
 economy_dir="$root/src/Rpg.EconomyApi/bin/Debug/net10.0"
 inbox_url="http://127.0.0.1:5500"
@@ -263,9 +270,12 @@ start_analytics() {
 	# DEV_STACK_DB gets its own analytics database too (rpg_analytics_<name>), as it gets its own Runs database and topic
 	# prefix: a load test's runs never mix into the default dashboard.
 	local analytics_db=rpg_analytics${DEV_STACK_DB:+_$DEV_STACK_DB}
+	local site=off; (( dashboard )) && site=on
 	if alive "$state/analytics.pid" && healthy "$analytics_url/health/live"; then
-		if [[ $(cat "$state/analytics.db" 2> /dev/null) == "$db" ]]; then say "analytics is already running"; return 0; fi
-		say "analytics reads another topic prefix: restarting it on $db"
+		if [[ $(cat "$state/analytics.db" 2> /dev/null) == "$db" && $(cat "$state/analytics.site" 2> /dev/null) == "$site" ]]; then
+			say "analytics is already running"; return 0
+		fi
+		say "analytics reads another topic prefix or serves the dashboard differently: restarting it on $db (dashboard $site)"
 	fi
 	[[ -f $analytics_dir/Rpg.Analytics.dll ]] || { say "Rpg.Analytics is not built (start without --no-build to build it): analytics is skipped"; return 0; }
 	stop_one analytics
@@ -283,12 +293,32 @@ start_analytics() {
 		export ASPNETCORE_ENVIRONMENT=Development "Urls=$analytics_url" \
 			"ConnectionStrings__Analytics=Host=127.0.0.1;Port=5433;Database=$analytics_db;Username=analytics;Password=$ANALYTICS_POSTGRES_PASSWORD" \
 			${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} ${DEV_STACK_DB:+"Analytics__RedisKeyPrefix=$DEV_STACK_DB.analytics:"}
+		# Spec live-dashboard L3: the site from disk (no restart for a rebuild); without --dashboard, none (the API as before).
+		(( dashboard )) && export "Analytics__DashboardPath=$(win "$dashboard_dist")"
 		spawn analytics "$analytics_dir" dotnet Rpg.Analytics.dll
 	)
 	echo "$db" > "$state/analytics.db"
+	echo "$site" > "$state/analytics.site"
 	say "starting analytics on $analytics_db"
 	wait_for "analytics" "$analytics_url/health/ready" 90 || { tail -5 "$state/analytics.err.log" 2> /dev/null; return 1; }
 	say "analytics is up: $analytics_url"
+	(( dashboard )) && say "the dashboard: $analytics_url/ (sign in with a rpg-test account; roles: tools/dashboard_user.sh <name>)"
+	return 0
+}
+
+build_dashboard() {  # spec live-dashboard L16: once per start; with --no-build only when there is no build yet
+	if (( no_build )) && [[ -f $dashboard_dist/index.html ]]; then return 0; fi
+	say "building the web dashboard"
+	"$root/tools/dashboard.sh" build > "$state/build-dashboard.log" 2>&1 || { tail -15 "$state/build-dashboard.log"; die "the dashboard build failed, see $state/build-dashboard.log"; }
+}
+
+start_dashboard_dev() {  # the Vite dev server (live reload), forwarding /api/v1/analytics/ to :5200
+	if alive "$state/dashboard-dev.pid" && healthy "$dashboard_dev_url/"; then say "the dashboard dev server is already running"; return 0; fi
+	stop_one dashboard-dev
+	healthy "$dashboard_dev_url/" && die "something else already answers on $dashboard_dev_url: stop it first"
+	spawn dashboard-dev "$root/web-dashboard" npm.cmd "run dev"
+	wait_for "the dashboard dev server" "$dashboard_dev_url/" 60 || return 1
+	say "the dashboard dev server is up: $dashboard_dev_url/ (live reload)"
 }
 
 start_economy() {
@@ -404,7 +434,12 @@ do_start() {
 	(( want_challenges )) && { start_challenges || exit 1; }   # after the API (run.verified); creates challenge.facts
 	(( want_inbox )) && { start_inbox || exit 1; }   # after Economy: it reads economy.facts, which Economy creates
 	(( want_worker )) && { start_worker || exit 1; }
+	if (( dashboard )); then
+		(( want_analytics )) || die "--dashboard needs Analytics (it serves the dashboard): drop --no-analytics"
+		build_dashboard
+	fi
 	(( want_analytics )) && { start_analytics || exit 1; }
+	(( dashboard_dev )) && { start_dashboard_dev || exit 1; }
 	echo
 	say "everything is up. Play in server mode (the game's Settings url is $api_url)."
 	say "status: tools/dev_stack.sh status   logs: tools/dev_stack.sh logs   stop: tools/dev_stack.sh stop"
@@ -413,6 +448,7 @@ do_start() {
 do_stop() {
 	stop_one worker2   # profile C2's second worker, if one ran
 	stop_one worker
+	stop_one dashboard-dev
 	stop_one analytics
 	stop_one api
 	stop_one economy
@@ -445,6 +481,9 @@ do_status() {
 		echo "analytics $analytics_url  pid $(tr -d '\r\n' < "$state/analytics.pid")  $line"
 	else
 		echo "analytics $analytics_url  DOWN"
+	fi
+	if alive "$state/dashboard-dev.pid"; then
+		echo "dashboard dev $dashboard_dev_url  pid $(tr -d '\r\n' < "$state/dashboard-dev.pid")"
 	fi
 	if alive "$state/economy.pid"; then
 		healthy "$economy_url/health/ready" && line="up, ready" || line="running, not ready"
@@ -483,7 +522,7 @@ do_logs() {
 # --- Main ------------------------------------------------------------------------------------------------------------
 command=${1:-}
 shift || true
-want_worker=1 want_analytics=1 want_inbox=1 want_challenges=1 no_build=0 keep_infra=0 observability=0
+want_worker=1 want_analytics=1 want_inbox=1 want_challenges=1 no_build=0 keep_infra=0 observability=0 dashboard=0 dashboard_dev=0
 for arg in "$@"; do
 	case $arg in
 		--no-worker) want_worker=0 ;;
@@ -493,6 +532,8 @@ for arg in "$@"; do
 		--no-build) no_build=1 ;;
 		--keep-infra) keep_infra=1 ;;
 		--observability) observability=1 ;;
+		--dashboard) dashboard=1 ;;
+		--dashboard-dev) dashboard=1; dashboard_dev=1 ;;
 		api | worker | analytics | economy | inbox | challenges) log_which=$arg ;;
 		*) die "unknown option $arg" ;;
 	esac
@@ -508,5 +549,5 @@ case $command in
 	stop) do_stop ;;
 	status) do_status ;;
 	logs) do_logs "${log_which:-api}" ;;
-	*) sed -n 2,14p "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+	*) sed -n 2,20p "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

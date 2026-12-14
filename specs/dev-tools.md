@@ -756,7 +756,9 @@ profile `analytics`; `ANALYTICS_POSTGRES_PASSWORD` in `infra/.env`), the scenari
 are each retried until they return `t` or 90 s pass, and the scenario's facts on `run.actions`, `run.facts` and `run.verified`
 are written to `facts.jsonl` (`rpk topic consume ... --format json --pretty-print=false`, one record per line): the capture
 the golden stream `tests/fixtures/analytics/stream-1.jsonl` comes from (scenario `analytics`). The database and the group
-are dropped at the end (the database kept with `--keep`).
+are dropped at the end (the database kept with `--keep`). Spec `live-dashboard` 6.5: its `<scenario>.analytics-http` lines
+(`<path> :: <python expression>`, or `@wait <s>`) are read over HTTP as the dashboard reads them, signed in with PKCE at the
+`rpg-dashboard` client as the scenario's player (`tools/e2e_analytics_http.py`, each line retried for 90 s; scenario `dashboard`).
 
 **The server is not run through `tools/watch.sh`:** the watcher kills anything quiet for 180 s, and a server is
 legitimately quiet. The harness owns its lifetime instead: its pid lives in a file (`server.pid`), so the control loop
