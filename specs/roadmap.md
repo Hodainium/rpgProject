@@ -5,12 +5,12 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 
 ## Next up
 The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12). The table below is sorted by slice number, not by this order.
-1. **7a `email-login`** (next, user 2026-12-14; spec in a new chat)
-2. **7b `data-retention`**
-3. **8 `load-and-chaos`**
-4. **9 `ruleset-versioning`**
+1. **7b `data-retention`** (next)
+2. **8 `load-and-chaos`**
+3. **9 `ruleset-versioning`**
 
 Done since the last reorder: 4l `daily-challenges` (#161) and 7 `live-dashboard` (#163, #164, follow-ups #165-#169).
+Withdrawn: 7a `email-login` (2026-12-14, `specs/email-login.md` section W).
 
 (User, 2026-12-12, after 5k.) Design for 1: `specs/observability.md`, reviewed 2026-12-12, ready for `/implement`. Built and **awaiting the user's playtest**, any time alongside:
 1f4 `event-items`, 5f `upload-compression`, 5h `item-power`, 5i `level-cap`, 5j `second-pack`, 5j2 `descent-lifebinder`.
@@ -83,7 +83,7 @@ change log together.
 | 6. `observability` | 🔨 PR 1 (traces: Tempo, the two trace fixes, `godot.replay`, trace ids in logs, exemplars, e2e `traces`) merged #155 (2026-12-13); PR 2 (the Overview and one dashboard per team, the store exporters, Tempo's service graph, five alerts, step `kind` and `error_code="2002"`, dashboards-as-code tests) built 2026-12-13 on `feat/observability-dashboards` (spec section 10); PR 3 (the `TracesNotExported` alert and the `rpg_trace_export_enabled` gauge, spec section 11) built 2026-12-13 on `feat/observability-trace-alert`. 📝 Spec reviewed (`specs/observability.md`, 2026-12-12; Tempo, console logs, dashboards per team, all three store exporters, service graph) | |
 | 6b. `keycloak-theme` | ✅ Done (merged 2026-12-13, #159; look approved by the user on the live pages) (`specs/keycloak-theme.md`; a CSS-only login theme extending `keycloak.v2` on both realms: the game's window card, blue buttons, gold links, Chakra Petch, the realms renamed "rpgDemo", the loopback page styled too, on every player-facing page; `keycloak_reimport.sh --settings`; emails and consoles not themed; look approved on the demo canvas 2026-12-13) | 2026-12-13 |
 | 7. `live-dashboard` | ✅ Done (merged 2026-12-14; `specs/live-dashboard.md`; designs on https://claude.ai/artifact/GtMQPtDPnivnRR22FAzt1a; used by the user on the live stack): PR 1 #163 (Analytics `/now`, `/feed`, display names, the `rpg-dashboard` client); PR 2 #164 (the React app in `web-dashboard/`, served by Analytics and baked into its image; `tools/dashboard.sh`, `dev_stack.sh --dashboard`, the image check, the `dashboard` e2e scenario). Follow-ups from the user's use: #165 `dev_stack.sh --realm rpg`, #166 a sign-in callback from another tab, #167 rest-stop choices labelled `rest-stop`, #168 zod jitless (no CSP eval report), #169 the banner names a browser blocker | 2026-12-14 |
-| 7a. `email-login` | ⬜ Not started: players sign in with their email only (`registrationEmailAsUsername`); a required nickname (existing accounts: their current username; accounts with no name get a default one) is the name shown everywhere, carried in the token and on Economy's `PlayerSessionStarted` in place of `preferred_username` | |
+| 7a. `email-login` | ❌ Withdrawn (user, 2026-12-14; spec #171, `specs/email-login.md` section W): built and reviewed on a local branch, dropped before any PR. Players keep their unique public username (sign-in by username or email, brute-force protection on); a display name with a tag needed custom code in Keycloak (internal SPIs) for a name only staff see. Private logins come back with a Profile service once players see each other's names | 2026-12-14 |
 | 7b. `data-retention` | ⬜ Not started | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
 | 9. `ruleset-versioning` | ⬜ Not started | |
@@ -393,6 +393,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   two API replicas behind a balancer move to 8 `load-and-chaos`.
 - 2026-12-13: 7a `email-login` added right after 7 (user): the login name stops being the name on the leaderboards; email-only
   sign-in plus a nickname that is the display name. Spec in its own branch.
+- 2026-12-14: 7a `email-login` withdrawn (user) after it was built and reviewed: the tag needed a Keycloak extension on
+  internal SPIs; the unique public username stays (brute-force protection on). Next is 7b `data-retention`.
 
 
 ## Design tuning: any time, not just in breaks
