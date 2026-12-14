@@ -73,6 +73,16 @@ public sealed class AnalyticsOptions
 
     /// <summary>L7: the rollbacks tile's window.</summary>
     public TimeSpan RollbackWindow { get; set; } = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// Spec live-dashboard L3, L18: the folder of the built dashboard (<c>web-dashboard/dist</c>; the image's
+    /// <c>/app/dashboard</c>); relative paths are under the content root. Empty, or not a folder: no site and no
+    /// <c>dashboard-config</c>, the API as before (F15).
+    /// </summary>
+    public string DashboardPath { get; set; } = "";
+
+    /// <summary>L18: what <c>GET /api/v1/analytics/dashboard-config</c> answers.</summary>
+    public DashboardOptions Dashboard { get; set; } = new();
 }
 
 /// <summary>The analytics database's migrations (spec 3.4): <c>Migrations/NNNN_name.sql</c>, applied by the shared runner.</summary>

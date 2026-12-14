@@ -1,0 +1,13 @@
+# Spec live-dashboard 6.5 (slice 7): what the dashboard reads, end to end. The scenario's player plays a medic alone, who dies on
+# floor 0 (RunStarted, battles, RunEnded Lost), then starts a knight's run and leaves it open (in progress). Then the server is
+# stopped (F1): Analytics keeps answering, and the newest fact stops moving. The .analytics-http checks sign in as the dashboard
+# does (PKCE at rpg-dashboard) and read /now and /feed of the scenario's Analytics; the player's name comes from Economy's
+# PlayerSessionStarted (L17). Stops its own server only: runs in a batch.
+#! analytics
+new fixture.character.medic run=fixture.run.two_floors
+wait run
+autorun policy=smart
+wait ended 120
+new fixture.character.knight run=fixture.run.two_floors
+wait run
+e2e server-stop
