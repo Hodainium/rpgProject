@@ -3,6 +3,11 @@
 // Field names are RpgJson's camelCase of the C# records.
 import { z } from 'zod';
 
+// The page's CSP forbids eval (L3: script-src 'self'). zod 4 would probe `new Function` once to compile faster validators; the
+// probe is blocked, zod falls back to its normal path, and the browser reports the blocked attempt. Never trying removes the
+// report and changes nothing else: under this CSP zod can never use that path anyway.
+z.config({ jitless: true });
+
 const guid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, 'a uuid');
 /** A DateTimeOffset as RpgJson writes it (ISO 8601 with its offset, any sub-second precision). */
 const instant = z.string().refine((value) => /^\d{4}-\d{2}-\d{2}T/.test(value) && !Number.isNaN(Date.parse(value)), 'an ISO time');
