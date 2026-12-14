@@ -11,7 +11,7 @@ import feed from '../api/goldens/feed.json';
 import leaderboard from '../api/goldens/leaderboard.json';
 import now from '../api/goldens/now.json';
 import type { DashboardConfig } from '../api/schemas';
-import { fakeSession, renderApp } from '../test/fakes';
+import { fakeSession, goldenConfig, renderApp } from '../test/fakes';
 import { server } from '../test/server';
 import { Boot } from './App';
 
@@ -200,11 +200,24 @@ describe('Live page', () => {
     server.use(
       http.get(`${base}/now`, () => HttpResponse.error()),
       http.get(`${base}/feed`, () => HttpResponse.error()),
+      http.get(`${base}/dashboard-config`, () => HttpResponse.error()),   // down: the check fails too
     );
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     expect(await screen.findByText(/^Analytics unreachable, retrying\. Showing the last data, as of/)).toBeInTheDocument();
     expect(within(tiles).getByText('12')).toBeInTheDocument();
     expect(screen.getAllByTestId('feed-row')).toHaveLength(6);
+  });
+
+  it('a request the browser blocks, while Analytics answers, names the blocker instead', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    liveHandlers();
+    server.use(
+      http.get(`${base}/feed`, () => HttpResponse.error()),
+      http.get(`${base}/dashboard-config`, () => HttpResponse.json(goldenConfig)),
+    );
+    renderApp(reader);
+    expect(await screen.findByText(/^Your browser blocked a request to Analytics, probably an ad or tracker blocker/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Analytics unreachable/)).not.toBeInTheDocument();
   });
 });
 
@@ -248,10 +261,13 @@ describe('polling (L11)', () => {
   it('backs off after errors, doubling', async () => {
     let calls = 0;
     liveHandlers();
-    server.use(http.get(`${base}/now`, () => {
-      calls += 1;
-      return HttpResponse.error();
-    }));
+    server.use(
+      http.get(`${base}/now`, () => {
+        calls += 1;
+        return HttpResponse.error();
+      }),
+      http.get(`${base}/dashboard-config`, () => HttpResponse.error()),
+    );
     renderApp(reader);
     await waitFor(() => expect(calls).toBe(1));
     await act(() => vi.advanceTimersByTimeAsync(900));

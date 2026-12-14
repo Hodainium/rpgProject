@@ -433,6 +433,10 @@ Details the sections above leave open, as built:
 - **Polling and errors:** a failed fetch (no answer, or 5xx) is retried with 1 s, 2 s, 4 s, ... at most 60 s between tries, while the
   tab is visible, and the page keeps its data with the "Analytics unreachable, retrying" banner; a 4xx is not retried; an answer
   that does not parse is an error on the page (L15), never an empty table.
+  **A request the browser blocks** (2026-12-14): an ad or tracker blocker's filter lists can match a path like
+  `/analytics/events` (Ghostery did). A request with no answer is followed by one anonymous read of `dashboard-config`; if that
+  answers, the banner says the browser blocked a request, probably a blocker, and asks to allow the site (still retried). If it
+  fails too, "Analytics unreachable" as before.
 - **Live page:** the four numbers as the canvas; "newest data hh:mm:ss (n s ago)"; the 24-hour chart is four small bar series
   (Recharts), verified only, UTC hours, with the hours the API leaves out drawn as zeros. The feed shows ids and floors as stored
   (floors 0-based, as the facts carry them); a rollback's reason `ReplayMismatch` reads "Replay mismatch (2002)".
