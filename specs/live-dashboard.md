@@ -6,7 +6,7 @@ operations stay in Grafana (L1, L7); (3) **Analytics serves the dashboard itself
 and no CORS (L3); then display names (L17) and the Flags page added; then the site baked
 into the Analytics image, with its settings read at start (L18). **Designs approved by the user (2026-12-13)** on the
 design canvas: https://claude.ai/artifact/GtMQPtDPnivnRR22FAzt1a. The Flags page's highlights decided (user, 2026-12-13,
-L12). Roadmap slice 7. Reworks the roadmap's slice 7 text, which
+L12). **PR 1 built 2026-12-13** (`feat/live-dashboard-analytics`, section 9); PR 2 (the web app) open. Roadmap slice 7. Reworks the roadmap's slice 7 text, which
 predates the service split (see "What changed since the roadmap text" below). Builds on 4b `game-analytics` (the read
 API, the live tiles, the leaderboards, and its reason to exist: reporting reads never load the Runs server or its
 database, G1/G2), 4k `analytics-economy` (the economy areas), 4f `player-auth` (Keycloak, the `analytics-reader` and
@@ -50,7 +50,7 @@ What changed since the roadmap text:
 | L3 | Who serves the dashboard | **Analytics serves it** (the backend-for-frontend pattern): ASP.NET Core's static files and a fallback to `index.html` for page paths, from the folder `Analytics:DashboardPath` (`web-dashboard/dist`; empty or missing → no site, the API as today). The page and `/api/v1/analytics/*` share one origin (`http://127.0.0.1:5200`), so **no CORS, no proxy, no new container**. The page files are anonymous (sign-in happens in the page); every API route keeps its role check; the fallback never answers under `/api/`, `/health/` or `/metrics`. `index.html` carries a strict Content-Security-Policy (scripts and connections only from its own origin and Keycloak). **Dev only:** `vite dev` on `127.0.0.1:5173` with live reload, proxying `/api/v1/analytics/` to :5200. **The dashboard sends no request to the Runs API, Prometheus or any other service**; only Keycloak sees the browser's origin (its token endpoint), through `webOrigins` on the new client | The dashboard is the Analytics team's product view and talks to nothing else, so it ships from the service that owns it: one deploy, one origin. In a production setup with a shared ingress or API gateway, path routing on one host would do the same job; we have no such platform layer, and a dashboard-only nginx would be infrastructure for one page. Analytics exists so that reporting never loads the game server (4b G1/G2): the dashboard stays up when Runs, Kafka or the observability stack is down. **How the site is shipped: L18.** No upload endpoint: a route that replaces the JavaScript staff run with admin tokens would be a deployment pipeline with a stored-XSS risk, and each replica has its own disk. Trade-off: if Analytics is down the page cannot load either (F2)
 | L4 | Other services | **Untouched, but for one field.** No proxy, no endpoint, no presence change in Runs; no change in Inbox, Challenges, the verifier or the observability stack. Economy adds the player's display name to a fact it already publishes (L17) | Everything else the dashboard needs is already in Analytics as facts |
 | L5 | Sign-in | **A new public client `rpg-dashboard`** in both realms: Authorization Code + PKCE (S256), redirect URIs `http://127.0.0.1:5200/*` (served by Analytics) and `http://127.0.0.1:5173/*` (Vite dev), `webOrigins` the same two, the `rpg-api` audience and `roles` mappers as on `rpg-game`, refresh-token rotation on. **Tokens in memory only** (oidc-client-ts `InMemoryWebStorage`); a reload signs in again silently while the Keycloak session lives. The dashboard needs **`analytics-reader` or `ops-admin`**; a signed-in account without either sees one "No access" page. The login pages wear the 6b theme already | Same realm, own client: player-auth section 9 expected exactly this. Memory-only tokens keep them out of `localStorage` (XSS). PKCE is the standard for a browser app. Analytics already validates these tokens (the shared `PlayerAuth`) |
-| L6 | A staff account | **`tools/dashboard_user.sh <username>`** (dev only): creates or updates a user in realm `rpg` with `analytics-reader` (and `ops-admin` with `--ops`) through Keycloak's admin REST API, password from `infra/.env` (`DASHBOARD_USER_PASSWORD`). Tests use `rpg-test` accounts with those roles (`TestAccounts`) | No staff user exists; granting a role by hand in the admin console after each realm re-import is easy to forget. A script, not a realm-file user, because realm files hold no secrets |
+| L6 | A staff account | **`tools/dashboard_user.sh <username or email>`** (dev only): gives an **existing** account in realm `rpg` `analytics-reader` (and `ops-admin` with `--ops`) through Keycloak's admin REST API, after asking; it never creates an account or touches a password. With no such account it opens the realm's sign-in page, where the account is registered the normal way (as built, user 2026-12-13; section 9). Tests use `rpg-test` accounts with those roles (`TestAccounts`) | No staff user exists; granting a role by hand in the admin console after each realm re-import is easy to forget. A script, not a realm-file user, because realm files hold no secrets |
 | L7 | The live numbers | **New Analytics endpoint `GET /api/v1/analytics/now`** (`analytics-reader` or `ops-admin`): four counts from the **projection tables**, as received (not yet verified): **active players** (distinct players with an action received or a run started in the last 5 min), **runs in progress** (status `Active` with an action received or a start in the last 15 min, so a run left open for days does not count), **battles** in the last 5 min, **rollbacks** in the last hour (and how many terminal); plus **`LatestFactAt`**, the newest action's receipt time, so the page can say how fresh the data is. **One snapshot per Analytics process at most every 5 s**, shared by every caller | Analytics owns these facts; indexed counts on its own Postgres cost little and need no other service. "Active" (did something) is a product measure; "online" (has the game open) is presence, which stays Runs' and Grafana's. `LatestFactAt` makes a stalled pipeline visible without reading another system |
 | L8 | What the live numbers cannot show | **Accepted:** players idling in a menu (no actions) are not "active"; a battle in progress is invisible until its upload arrives; offline play shows up when it uploads. The tiles say "last 5 min, as received" and the exact presence numbers stay on Grafana's Overview | The game is offline-first: a battle is a fact only once it is uploaded. Showing presence here would mean reading Runs' Redis keys or Prometheus, the cross-team coupling this revision removes |
 | L9 | Live feed | **New Analytics endpoint `GET /api/v1/analytics/feed?limit=50&kinds=`** (`analytics-reader` or `ops-admin`), read from the **projection tables** (not the 60 s views): runs started, runs ended (Won, Lost, Abandoned, Rejected), battles (encounter, claimed outcome, verified yet), rollbacks (reason, terminal), packs opened (pack, best rarity), challenge tiers completed. **No cursor:** each poll returns the newest N by occurrence time; the browser merges by item id and keeps the newest 200 | Facts arrive out of order across partitions (game-analytics G6): a time or offset cursor would skip a fact that lands late with an older timestamp. "Newest N, merge by id" is stateless, idempotent, and any replica serves it. Freshness is the consumer's lag, seconds |
@@ -228,7 +228,6 @@ topic or consumer.** No RabbitMQ (gone since `kafka-jobs`).
 - No `VITE_*` build variables: the site reads `DashboardConfig` at start (L18).
 - `infra/analytics/Dockerfile` (Node stage, L18) and `.dockerignore` (`web-dashboard/` included, its `node_modules` and
   `dist` excluded).
-- `infra/.env.example`: `DASHBOARD_USER_PASSWORD`.
 
 ## 4. Failure modes
 
@@ -334,7 +333,7 @@ without a token is 401, an unknown `/api/` path is 404. Also checks the image ho
 copies `dist` only). Exit 0 all pass, 1 any failure, 124 a stall.
 
 ### 6.6 Manual gate (the user)
-`tools/dev_stack.sh start --dashboard`, open `http://127.0.0.1:5200/`, sign in as the `tools/dashboard_user.sh` account, play a run in the game in
+`tools/dev_stack.sh start --dashboard`, open `http://127.0.0.1:5200/`, sign in with an account `tools/dashboard_user.sh` gave the roles, play a run in the game in
 server mode and watch it on the Live page; stop the API and see the dashboard stay up with the "no new data" badge; stop
 Analytics and see the banner; stop Keycloak with a tab open (F13). Then the same from the image: `docker compose
 --profile analytics up -d --build analytics` and open `http://127.0.0.1:5200/` (signs in on `rpg-test`). The look is checked
@@ -360,3 +359,44 @@ Two pull requests (proposal):
   re-publishing a `PlayerSessionStarted`-like fact per account from its account rows) is possible if the gap matters.
 - Content names and icons (character, item, encounter names instead of ids): would need the Godot content catalog exported
   for the web, as the challenge catalog is exported to `infra/challenges/` (L12).
+
+## 9. As built (PR 1, 2026-12-13)
+
+Where things are: `src/Rpg.Analytics/DashboardReads.cs` (`NowSnapshots`, `LiveFeed`), routes in `AnalyticsEndpoints.cs`,
+`Migrations/0005_dashboard.sql`, the `players` projection in `EconomyProjectors.cs`, names on the boards (`Leaderboards.cs`)
+and the flags; the contracts in `src/Rpg.Contracts/Analytics/Analytics.cs`; Economy's name on the fact in
+`src/Rpg.Economy/Cards/CardStore.cs` (`StartSessionAsync`); client `rpg-dashboard` in both realm files (add it to a running
+Keycloak with `tools/keycloak_reimport.sh --add-missing`); `tools/dashboard_user.sh`; panels 13-14 of
+`infra/grafana/provisioning/dashboards/analytics_pipeline.json`. Tests: `tests/Rpg.Analytics.Tests/DashboardReadTests.cs`,
+`tests/Rpg.Contracts.Tests/DashboardContractTests.cs` (goldens in `web-dashboard/src/api/goldens/`), `RealmFileTests`
+(`Realm_HasTheDashboardClient`), `EconomyFactTests.Session_fact_carries_display_name`.
+
+Details the sections above leave open, as built:
+- **One RunEnded item per run.** Its id is the run's (the `runs` row is the source), and it carries the status that ranks
+  highest (G19): a run ended Lost and later Rejected is the same item, now Rejected. The dashboard's merge replaces an item
+  by id with the newer poll's copy.
+- **Feed ids:** `LiveFeed.ItemId` = UUIDv5 (the shared `DeterministicIds`) of `feed:{kind}:{key}`, the key being the run
+  (RunStarted, RunEnded), run, epoch and seq (Battle), run and epoch (Rollback), the opening id (PackOpened) or the
+  completion's event id (ChallengeTier).
+- **Battle `Verified`:** inside the run's verified prefix and not cut by a later rollback (the `action_facts` rule of 0002).
+- **Pack `Rarity`:** the best card by `CardRarities.Order` compared case-insensitively, given as stored; a rarity outside
+  that list ranks below every known one.
+- **`kinds`:** names of `FeedKind`, exact case, separated by commas; empty means every kind; anything else is 400.
+- **Analytics takes the dashboard's tokens** (review fix): the shared `ServiceTokenGuard` takes only player clients' tokens
+  (`azp`), so a token from `rpg-dashboard` was refused 1304. `AuthOptions.ExtraAllowedClients` (default empty) lists further
+  clients per service; Analytics' `appsettings.json` lists `rpg-dashboard`, and every other service still refuses it.
+- **The session fact carries the token's name** (review fixes): the token's `preferred_username`, the account row's name only
+  when the token has none, so an account whose row has no name yet (a row a fact consumer made) still reaches Analytics named,
+  and an admin's rename in Keycloak reaches it with the next session. Economy's row is not changed at session start; default
+  names for nameless rows are slice 7a `email-login` (user, 2026-12-13).
+- **A session fact without a name** (written before L17, or an account row whose name is still empty) is processed and keeps
+  nothing; `PlayerSessionStarted` is no longer counted `unused`.
+- **Grafana:** the "Dashboard reads" row is two panels titled "Dashboard reads: ..." (no dashboard here uses Grafana row
+  panels).
+- **`rpg-dashboard`** also sets `post.logout.redirect.uris` to the two origins, so a sign-out can return to the page.
+- **`tools/dashboard_user.sh` only grants roles** (user, 2026-12-13): no dev password anywhere, in `infra/` or elsewhere.
+  It finds the account by username or email; if found, it shows the account and the role change and asks `[y/N]` before
+  changing anything (`--yes` skips the question; with no terminal and no `--yes` it changes nothing, exit 4); it never touches
+  the password. If not found, it opens `/realms/<realm>/account/` in the browser, where "Register" makes the account the normal
+  way (the verification email lands in Mailpit), and exits 3; run it again afterwards. Takes `--realm rpg-test` too (default
+  `rpg`); without `--ops` an account that holds `ops-admin` loses it. `infra/.env` gives only the Keycloak admin login.

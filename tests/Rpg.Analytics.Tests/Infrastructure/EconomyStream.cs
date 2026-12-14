@@ -97,8 +97,9 @@ public sealed class EconomyStream(DateTimeOffset? start = null)
     public StreamFact Claim(Guid player, Guid giftId, int gems, DateTimeOffset? at = null) =>
         Credit(player, gems, GemsCreditedReasons.GiftClaim, giftId: giftId, at: at);
 
-    public StreamFact Session(Guid player, long session = 1, DateTimeOffset? at = null) =>
-        Add(EconomyFactTopics.EconomyFacts, EconomyFactTypes.PlayerSessionStarted, player, new PlayerSessionStarted(session), at);
+    /// <param name="name">The account row's name (spec live-dashboard L17); null as before the change.</param>
+    public StreamFact Session(Guid player, long session = 1, DateTimeOffset? at = null, string? name = null) =>
+        Add(EconomyFactTopics.EconomyFacts, EconomyFactTypes.PlayerSessionStarted, player, new PlayerSessionStarted(session, name), at);
 
     /// <summary>A completed tier on challenge.facts (Challenges' fact; the grant is Economy's, <see cref="Grant"/>).</summary>
     public StreamFact Completed(Guid player, string challenge, int tier, int amount, string cycle = "once", int tierCount = 3,

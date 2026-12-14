@@ -61,6 +61,18 @@ public sealed class AnalyticsOptions
     /// share one Redis.
     /// </summary>
     public string RedisKeyPrefix { get; set; } = "analytics:";
+
+    /// <summary>Spec live-dashboard L7, F10: how long one <c>/now</c> snapshot is served to every caller of this process.</summary>
+    public TimeSpan NowSnapshotTtl { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>L7: "active players" and "battles" count what was received this long ago at most.</summary>
+    public TimeSpan ActiveWindow { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>L7, F3: an Active run counts as in progress with a start or an action received this long ago at most.</summary>
+    public TimeSpan RunInProgressWindow { get; set; } = TimeSpan.FromMinutes(15);
+
+    /// <summary>L7: the rollbacks tile's window.</summary>
+    public TimeSpan RollbackWindow { get; set; } = TimeSpan.FromHours(1);
 }
 
 /// <summary>The analytics database's migrations (spec 3.4): <c>Migrations/NNNN_name.sql</c>, applied by the shared runner.</summary>

@@ -237,14 +237,22 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema
         await LockAccountAsync(connection, transaction, playerId, ct);
         await EnsurePlayerAsync(connection, transaction, _schema, playerId, playerName, now, ct);
         long session;
+        string? name;
         await using (var update = Cmd(connection, transaction,
-            $"UPDATE {_schema.AccountsTable} SET account_session = account_session + 1 WHERE player_id = $1 RETURNING account_session", playerId))
+            $"UPDATE {_schema.AccountsTable} SET account_session = account_session + 1 WHERE player_id = $1 RETURNING account_session, display_name",
+            playerId))
+        await using (var reader = await update.ExecuteReaderAsync(ct))
         {
-            session = (long)(await update.ExecuteScalarAsync(ct))!;
+            await reader.ReadAsync(ct);
+            session = reader.GetInt64(0);
+            // The token's name first: an admin's rename in Keycloak reaches Analytics with the next session (L17).
+            name = playerName is { Length: > 0 } ? playerName : reader.GetString(1) is { Length: > 0 } stored ? stored : null;
         }
 
+        // Spec live-dashboard L17: the player's name on the fact, so Analytics can show it: the token's preferred_username, else
+        // the row's (E13). The row itself is not renamed here; default names for nameless rows are slice 7a `email-login`.
         await FactAsync(connection, transaction, EconomyFactIds.PlayerSessionStarted(playerId, session),
-            EconomyFactTypes.PlayerSessionStarted, playerId, new PlayerSessionStarted(session), now, ct);
+            EconomyFactTypes.PlayerSessionStarted, playerId, new PlayerSessionStarted(session, name), now, ct);
         var collection = await ReadCollectionAsync(connection, transaction, _schema, playerId, ct);
         await transaction.CommitAsync(ct);
         return new AccountSessionResponse(session, collection);

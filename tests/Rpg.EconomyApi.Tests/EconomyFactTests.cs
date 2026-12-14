@@ -69,7 +69,8 @@ public class EconomyFactTests(StackFixture stack)
     public async Task EveryAccountAction_WritesItsFact_Once()
     {
         await using var factory = await SeededAsync(stack);
-        var (client, player) = factory.Player(Name());
+        var name = Name();
+        var (client, player) = factory.Player(name);
         await GrantAsync(factory, player, gems: 1000, dust: 5000);
         var session = (await client.StartAccountSessionAsync(Ct)).Session;
 
@@ -103,7 +104,8 @@ public class EconomyFactTests(StackFixture stack)
         });
 
         var payloads = facts.ToDictionary(f => f.Type, f => f.Payload);
-        Assert.Equal(new PlayerSessionStarted(session), Read<PlayerSessionStarted>(payloads[EconomyFactTypes.PlayerSessionStarted]));
+        Assert.Equal(new PlayerSessionStarted(session, name.ToLowerInvariant()),   // the token's name
+            Read<PlayerSessionStarted>(payloads[EconomyFactTypes.PlayerSessionStarted]));
         Assert.Equal(new PackBought(StarterPack, bought.PackVersion, 2, 100, bought.Gems, bought.AccountVersion),
             Read<PackBought>(payloads[EconomyFactTypes.PackBought]));
         Assert.Equal(new CardCrafted("item.l1", CardRarities.Legendary, crafted.DustSpent, crafted.Dust, crafted.AccountVersion),
@@ -117,6 +119,39 @@ public class EconomyFactTests(StackFixture stack)
         // PR 5 (review): the account version orders a player's facts, whatever order they reach a consumer in.
         Assert.Equal([bought.AccountVersion, crafted.AccountVersion, dusted.AccountVersion, opened.AccountVersion],
             new long[] { bought.AccountVersion, crafted.AccountVersion, dusted.AccountVersion, opened.AccountVersion }.Distinct().Order());
+    }
+
+    /// <summary>
+    /// Spec live-dashboard L17, 6.3: the session fact carries the name the account row holds (from the token's preferred_username
+    /// when the session makes the row); for a row whose name is empty (made by a fact consumer before any run start) or stored,
+    /// the fact carries the token's name and the row is left as it was (an admin's rename reaches Analytics with the next
+    /// session; default names for nameless rows are slice 7a).
+    /// </summary>
+    [Fact]
+    public async Task Session_fact_carries_display_name()
+    {
+        await using var factory = await SeededAsync(stack);
+        var name = Name();
+        var (client, player) = factory.Player(name);
+        var session = (await client.StartAccountSessionAsync(Ct)).Session;
+        var fact = (await FactsAsync(factory, player)).Single(f => f.Type == EconomyFactTypes.PlayerSessionStarted);
+        Assert.Equal(new PlayerSessionStarted(session, name.ToLowerInvariant()), Read<PlayerSessionStarted>(fact.Payload));
+
+        var otherName = Name();
+        var (nameless, other) = factory.Player(otherName);
+        await factory.ExecuteAsync("INSERT INTO accounts (player_id, display_name) VALUES ($1, '')", other);
+        var otherSession = (await nameless.StartAccountSessionAsync(Ct)).Session;
+        var filled = (await FactsAsync(factory, other)).Single(f => f.Type == EconomyFactTypes.PlayerSessionStarted);
+        Assert.Equal(new PlayerSessionStarted(otherSession, otherName.ToLowerInvariant()), Read<PlayerSessionStarted>(filled.Payload));
+        Assert.Equal("", await factory.ScalarAsync<string>("SELECT display_name FROM accounts WHERE player_id = $1", other));
+
+        var renamedName = Name();
+        var (renamed, kept) = factory.Player(renamedName);
+        await factory.ExecuteAsync("INSERT INTO accounts (player_id, display_name) VALUES ($1, 'stored')", kept);
+        var keptSession = (await renamed.StartAccountSessionAsync(Ct)).Session;
+        var stored = (await FactsAsync(factory, kept)).Single(f => f.Type == EconomyFactTypes.PlayerSessionStarted);
+        Assert.Equal(new PlayerSessionStarted(keptSession, renamedName.ToLowerInvariant()), Read<PlayerSessionStarted>(stored.Payload));
+        Assert.Equal("stored", await factory.ScalarAsync<string>("SELECT display_name FROM accounts WHERE player_id = $1", kept));
     }
 
     /// <summary>A refused change commits nothing, its fact included: too few gems, a card not owned.</summary>

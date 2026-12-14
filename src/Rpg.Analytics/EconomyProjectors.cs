@@ -87,7 +87,10 @@ public abstract class TableFactProjector(NpgsqlDataSource dataSource, AnalyticsM
                 }
             }
 
-            await batch.ExecuteNonQueryAsync(ct);
+            if (batch.BatchCommands.Count > 0)   // a fact that keeps nothing (a session without a name, live-dashboard L17)
+            {
+                await batch.ExecuteNonQueryAsync(ct);
+            }
         }
 
         return FactResults.Processed;
@@ -146,8 +149,8 @@ public abstract class TableFactProjector(NpgsqlDataSource dataSource, AnalyticsM
 /// <summary>
 /// Spec analytics-economy 3.3 (slice 4k): the handler of the group <c>rpg-analytics-economy</c> on <c>economy.facts</c>. Every fact
 /// type has its table; the wallet snapshot (<c>wallet_balances</c>) moves only to a higher <c>AccountVersion</c>, gems and dust
-/// each with their own (AE4, F2). <c>PlayerSessionStarted</c> is read and not kept (<c>unused</c>, AE9), and so is a
-/// <c>GiftSent</c>'s text.
+/// each with their own (AE4, F2). A <c>GiftSent</c>'s text is read and not kept (AE9). <c>PlayerSessionStarted</c> keeps only the
+/// player's display name, newest by occurrence (spec live-dashboard L17; before it, the type was <c>unused</c>).
 /// </summary>
 public sealed class EconomyFactProjector(NpgsqlDataSource dataSource, AnalyticsMigrations migrations)
     : TableFactProjector(dataSource, migrations)
@@ -155,8 +158,6 @@ public sealed class EconomyFactProjector(NpgsqlDataSource dataSource, AnalyticsM
     public const string ParkedTable = "economy_parked_events";
 
     protected override bool Known(string type) => EconomyFactTypes.All.Contains(type);
-
-    protected override bool Unused(string type) => type == EconomyFactTypes.PlayerSessionStarted;
 
     protected override void Project(NpgsqlBatch batch, string type, Guid eventId, byte[] value)
     {
@@ -255,6 +256,23 @@ public sealed class EconomyFactProjector(NpgsqlDataSource dataSource, AnalyticsM
                     """, eventId, fact.PlayerId, Required(crafted.CardId, "card id"), Required(crafted.Rarity, "rarity"),
                     crafted.Cost, Utc(fact.OccurredAt));
                 Dust(batch, fact.PlayerId, crafted.DustAfter, crafted.AccountVersion);
+                break;
+            }
+            case EconomyFactTypes.PlayerSessionStarted:
+            {
+                // Spec live-dashboard L17, 3.3: the newest name by the fact's occurrence time (G6: a late or repeated fact changes
+                // nothing); a fact without a name (written before the change, or an account row without one) keeps nothing.
+                var fact = Read<PlayerSessionStarted>(type, value);
+                if (fact.Payload.DisplayName is { Length: > 0 } name)
+                {
+                    Add(batch,
+                        """
+                        INSERT INTO players (player_id, display_name, name_at) VALUES ($1, $2, $3)
+                        ON CONFLICT (player_id) DO UPDATE SET display_name = EXCLUDED.display_name, name_at = EXCLUDED.name_at
+                        WHERE EXCLUDED.name_at > players.name_at
+                        """, fact.PlayerId, name, Utc(fact.OccurredAt));
+                }
+
                 break;
             }
             case EconomyFactTypes.GiftSent:

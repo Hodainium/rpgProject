@@ -27,8 +27,10 @@ builder.Services.AddHostedService<StartupMigration<AnalyticsMigrations>>();
 builder.Services.AddOptions<KafkaOptions>().BindConfiguration(KafkaOptions.Section);
 builder.Services.AddOptions<AnalyticsOptions>().BindConfiguration(AnalyticsOptions.Section)
     .Validate(o => o.MaxAttempts >= 1 && o.MaxBatch >= 1 && o.RefreshInterval > TimeSpan.Zero && o.FastGapMs >= 0
-                   && o.LeaderboardSize >= 1 && o.LeaderboardTtl > TimeSpan.Zero && !string.IsNullOrEmpty(o.RedisKeyPrefix),
-        "Analytics: MaxAttempts, MaxBatch and LeaderboardSize at least 1, RefreshInterval and LeaderboardTtl positive, FastGapMs not negative, RedisKeyPrefix set.")
+                   && o.LeaderboardSize >= 1 && o.LeaderboardTtl > TimeSpan.Zero && !string.IsNullOrEmpty(o.RedisKeyPrefix)
+                   && o.NowSnapshotTtl >= TimeSpan.Zero && o.ActiveWindow > TimeSpan.Zero && o.RunInProgressWindow > TimeSpan.Zero
+                   && o.RollbackWindow > TimeSpan.Zero,
+        "Analytics: MaxAttempts, MaxBatch and LeaderboardSize at least 1, RefreshInterval and LeaderboardTtl positive, FastGapMs not negative, RedisKeyPrefix set, NowSnapshotTtl not negative, the /now windows positive.")
     .ValidateOnStart();
 
 builder.Services.AddSingleton<AnalyticsMetrics>();
@@ -39,6 +41,8 @@ builder.Services.AddPlayerAuth();
 builder.Services.AddSingleton<AnalyticsRedis>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AnalyticsRedis>());
 builder.Services.AddSingleton<Leaderboards>();
+builder.Services.AddSingleton<NowSnapshots>();   // spec live-dashboard L7, F10: one snapshot per process at most every 5 s
+builder.Services.AddSingleton<LiveFeed>();
 builder.Services.AddSingleton<FactProjector>();
 // Spec economy-split E14: the consumer loop, parking and redrive are shared (Rpg.Hosting); the projector is analytics' handler.
 builder.Services.AddFactConsumer(sp =>

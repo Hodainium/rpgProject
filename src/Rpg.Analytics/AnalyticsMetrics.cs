@@ -19,6 +19,8 @@ public sealed class AnalyticsMetrics : IAuthMetrics, IFactConsumerMetrics
     private readonly Histogram<long> _batchSize;
     private readonly Histogram<double> _endToEnd;
     private readonly Histogram<double> _refresh;
+    private readonly Histogram<double> _nowDuration;
+    private readonly Histogram<double> _feedDuration;
     private readonly Counter<long> _commitFailures;
     private readonly Counter<long> _authRejected;
     private readonly Counter<long> _authForbidden;
@@ -59,6 +61,13 @@ public sealed class AnalyticsMetrics : IAuthMetrics, IFactConsumerMetrics
         _refresh = meter.CreateHistogram<double>("rpg.analytics_refresh", unit: "s",
             description: "One REFRESH MATERIALIZED VIEW CONCURRENTLY, by view.",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30] });
+        // Spec live-dashboard 5: the dashboard's two reads of the projection tables (no label).
+        _nowDuration = meter.CreateHistogram<double>("rpg.analytics_now_duration", unit: "s",
+            description: "Building one /now snapshot (answers served from the snapshot are not counted).",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5] });
+        _feedDuration = meter.CreateHistogram<double>("rpg.analytics_feed_duration", unit: "s",
+            description: "One /feed query.",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5] });
         _commitFailures = meter.CreateCounter<long>("rpg.kafka_commit_failures",
             description: "Offset commits that failed (a lost partition: the next owner projects those messages again, G8).");
         _authRejected = meter.CreateCounter<long>("rpg.auth_rejected", description: "Requests refused 401, by reason.");
@@ -107,6 +116,10 @@ public sealed class AnalyticsMetrics : IAuthMetrics, IFactConsumerMetrics
         _refresh.Record(elapsed.TotalSeconds, new KeyValuePair<string, object?>("view", view));
 
     public void CommitFailure() => _commitFailures.Add(1);
+
+    public void NowBuilt(TimeSpan elapsed) => _nowDuration.Record(elapsed.TotalSeconds);
+
+    public void FeedRead(TimeSpan elapsed) => _feedDuration.Record(elapsed.TotalSeconds);
 
     public void DlqFailure() => _dlqFailures.Add(1);
 

@@ -298,8 +298,8 @@ public sealed class Leaderboards(AnalyticsRedis redis, NpgsqlDataSource dataSour
         if (ranked is null)
         {
             var fromPostgres = await EntriesAsync(connection, null, board, scope, null, limit, ct);
-            return new LeaderboardResponse(board, scope,
-                fromPostgres.Select((e, i) => new LeaderboardEntry(i + 1, e.PlayerId, e.RunId, e.Value, e.AchievedAt)).ToList());
+            return new LeaderboardResponse(board, scope, await WithNamesAsync(connection,
+                fromPostgres.Select((e, i) => new LeaderboardEntry(i + 1, e.PlayerId, e.RunId, e.Value, e.AchievedAt)).ToList(), ct));
         }
 
         // Details for the page's members, from Postgres. A member Postgres no longer knows (a rebuilt analytics database
@@ -341,7 +341,30 @@ public sealed class Leaderboards(AnalyticsRedis redis, NpgsqlDataSource dataSour
             }
         }
 
-        return new LeaderboardResponse(board, scope, entries);
+        return new LeaderboardResponse(board, scope, await WithNamesAsync(connection, entries, ct));
+    }
+
+    /// <summary>Spec live-dashboard L10, L17: each entry's player name from <c>players</c> (null while unknown).</summary>
+    private static async Task<List<LeaderboardEntry>> WithNamesAsync(NpgsqlConnection connection, List<LeaderboardEntry> entries,
+        CancellationToken ct)
+    {
+        if (entries.Count == 0)
+        {
+            return entries;
+        }
+
+        var names = new Dictionary<Guid, string>();
+        await using (var command = new NpgsqlCommand("SELECT player_id, display_name FROM players WHERE player_id = ANY($1)", connection))
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = entries.Select(e => e.PlayerId).Distinct().ToArray() });
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                names[reader.GetGuid(0)] = reader.GetString(1);
+            }
+        }
+
+        return entries.Select(e => e with { DisplayName = names.GetValueOrDefault(e.PlayerId) }).ToList();
     }
 
     /// <summary>The page's members in Redis order; null when Redis is unavailable.</summary>

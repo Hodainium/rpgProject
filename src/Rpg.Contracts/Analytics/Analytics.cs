@@ -112,7 +112,9 @@ public sealed record GiftStat(long Sent, long GemsSent, long Claimed, long GemsC
 
 /// <summary>G16: hints for a person to review, never evidence. Over the runs the player started in the last 7 days.</summary>
 /// <param name="FastGapActions">Live actions played less than <c>Analytics:FastGapMs</c> after the previous one (client clock).</param>
-public sealed record ReviewFlagRow(Guid PlayerId, long Runs, long Abandoned, long Rollbacks, long FastGapActions);
+/// <param name="DisplayName">The player's name (spec live-dashboard L10, L17); null while Analytics has none.</param>
+public sealed record ReviewFlagRow(Guid PlayerId, long Runs, long Abandoned, long Rollbacks, long FastGapActions,
+    string? DisplayName = null);
 
 /// <summary><c>GET /api/v1/analytics/live?hours=</c> (G9): the hourly tiles, newest first.</summary>
 public sealed record LiveTilesResponse(DateTimeOffset AsOf, IReadOnlyList<LiveBucket> Hours);
@@ -154,7 +156,58 @@ public sealed record LeaderboardResponse(string Board, string Scope, IReadOnlyLi
 /// <param name="RunId">The run that set the value; for clears, the player's latest verified win; for streak, the last win of
 /// the best streak.</param>
 /// <param name="AchievedAt">When that run was verified.</param>
-public sealed record LeaderboardEntry(int Rank, Guid PlayerId, Guid RunId, long Value, DateTimeOffset AchievedAt);
+/// <param name="DisplayName">The player's name (spec live-dashboard L10, L17); null while Analytics has none.</param>
+public sealed record LeaderboardEntry(int Rank, Guid PlayerId, Guid RunId, long Value, DateTimeOffset AchievedAt,
+    string? DisplayName = null);
+
+// Spec live-dashboard (slice 7) 3.1: what the dashboard reads besides the areas, the live tiles, the boards and the flags.
+
+/// <summary>
+/// <c>GET /api/v1/analytics/now</c> (<c>analytics-reader</c> or <c>ops-admin</c>, L7): counts of the projection tables, facts as
+/// received (not yet verified). The windows are configuration; the dashboard's labels name them.
+/// </summary>
+/// <param name="AsOf">When this snapshot was built (one per Analytics process at most every <c>Analytics:NowSnapshotTtl</c>).</param>
+/// <param name="ActivePlayers">Distinct players with an action received or a run started in the last 5 min.</param>
+/// <param name="RunsInProgress">Active runs with a start or an action received in the last 15 min.</param>
+/// <param name="BattlesLast5Min">Battles whose upload was received in the last 5 min.</param>
+/// <param name="RollbacksLastHour">Rollbacks in the last hour.</param>
+/// <param name="TerminalRollbacksLastHour">Of those, the terminal ones.</param>
+/// <param name="LatestFactAt">The newest action's receipt time (null before any): how fresh the data is (F1).</param>
+public sealed record NowResponse(DateTimeOffset AsOf, long ActivePlayers, long RunsInProgress, long BattlesLast5Min,
+    long RollbacksLastHour, long TerminalRollbacksLastHour, DateTimeOffset? LatestFactAt);
+
+/// <summary>
+/// <c>GET /api/v1/analytics/feed?limit=1-200&amp;kinds=</c> (<c>analytics-reader</c> or <c>ops-admin</c>, L9): the newest facts of
+/// the projection tables, newest first. No cursor: the reader merges by <see cref="FeedItem.Id"/>.
+/// </summary>
+public sealed record FeedResponse(DateTimeOffset AsOf, IReadOnlyList<FeedItem> Items);
+
+/// <summary>
+/// One fact of the feed. <paramref name="Id"/> is stable per fact (derived from the source row's key), so a repeated poll returns
+/// the same id. Detail fields by kind (the others null): RunStarted: RunStructureId, CharacterIds. RunEnded: Status (Won, Lost,
+/// Abandoned, Rejected), Floor. Battle: EncounterId, Outcome (claimed), Floor, Verified. Rollback: Reason, Terminal. PackOpened:
+/// PackId, Rarity (the best card of the opening). ChallengeTier: ChallengeId, Tier, Daily.
+/// </summary>
+/// <param name="At">When it happened: the run's start or end, the battle's receipt, the rollback, the opening, the completion.</param>
+/// <param name="DisplayName">The player's name (L10, L17); null while Analytics has none.</param>
+public sealed record FeedItem(
+    Guid Id, FeedKind Kind, DateTimeOffset At, Guid PlayerId, string? DisplayName,
+    string? RunStructureId = null, IReadOnlyList<string>? CharacterIds = null, string? Status = null, int? Floor = null,
+    string? EncounterId = null, string? Outcome = null, bool? Verified = null,
+    string? Reason = null, bool? Terminal = null,
+    string? PackId = null, string? Rarity = null,
+    string? ChallengeId = null, int? Tier = null, bool? Daily = null);
+
+/// <summary>The kinds of <see cref="FeedItem"/> (strings on the wire). A rename breaks the dashboard: pinned by a test.</summary>
+public enum FeedKind { RunStarted, RunEnded, Battle, Rollback, PackOpened, ChallengeTier }
+
+/// <summary>
+/// <c>GET /api/v1/analytics/dashboard-config</c> (anonymous, L18): what the dashboard needs before it can sign in. No secret: a
+/// public client id and two URLs.
+/// </summary>
+/// <param name="Authority">The Keycloak realm URL the dashboard signs in at.</param>
+/// <param name="GrafanaUrl">The header's "Open Grafana" link; null hides it.</param>
+public sealed record DashboardConfig(string Authority, string ClientId, string? GrafanaUrl);
 
 /// <summary>
 /// <c>GET</c> and <c>POST /api/v1/admin/analytics/backfill</c> on the game server API (G12, 3.2a, <c>ops-admin</c>): the one-time

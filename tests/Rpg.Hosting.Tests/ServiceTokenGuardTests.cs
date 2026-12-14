@@ -39,6 +39,20 @@ public sealed class ServiceTokenGuardTests
         Assert.Equal(["rpg-game", "rpg-dev-tools"], TestRealm.PlayerClients);
     }
 
+    /// <summary>
+    /// Spec live-dashboard L5: a service that lists a further client (Analytics: rpg-dashboard) takes its tokens; one that does
+    /// not refuses them as any other client's.
+    /// </summary>
+    [Fact]
+    public void AnExtraAllowedClient_IsTakenOnlyWhereListed()
+    {
+        var analytics = new AuthOptions { Authority = "https://id.example/realms/rpg", ExtraAllowedClients = ["rpg-dashboard"] };
+        Assert.Equal(["rpg-game", "rpg-dashboard"], analytics.PlayerClients);
+        Assert.False(ServiceTokenGuard.Refuses(Request(Token("rpg-dashboard", "analytics-reader"), "/api/v1/analytics/now"), analytics));
+        Assert.True(ServiceTokenGuard.Refuses(Request(Token("rpg-dashboard", "analytics-reader"), "/api/v1/runs"), Production));
+        Assert.True(ServiceTokenGuard.Refuses(Request(Token("rpg-verifier"), "/api/v1/analytics/now"), analytics));
+    }
+
     [Theory]
     [InlineData("rpg-game", "/api/v1/runs/current", false)]
     [InlineData("rpg-verifier", "/api/v1/runs/current", true)]

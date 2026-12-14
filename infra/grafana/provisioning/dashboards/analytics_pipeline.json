@@ -295,6 +295,61 @@
         },
         "overrides": []
       }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Dashboard reads: /now and /feed (p95)",
+      "description": "Spec live-dashboard 5: building one /now snapshot (at most every 5 s per process, cached answers not counted) and one /feed query, both on the projection tables.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 48
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_analytics_now_duration_seconds_bucket[5m])))",
+          "legendFormat": "/now snapshot"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpg_analytics_feed_duration_seconds_bucket[5m])))",
+          "legendFormat": "/feed"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Dashboard reads: requests (/s, by route and status)",
+      "description": "Spec live-dashboard L11: one open dashboard polls /now and /feed every 5 s while visible (about 0.4 requests/s).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 48
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (http_route, http_response_status_code) (rate(http_server_request_duration_seconds_count{job=\"rpg-analytics\", http_route=~\"/api/v1/analytics/(now|feed)\"}[1m]))",
+          "legendFormat": "{{http_route}} {{http_response_status_code}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
     }
   ]
 }
