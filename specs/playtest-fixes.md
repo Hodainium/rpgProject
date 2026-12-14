@@ -276,6 +276,14 @@ Two layout bugs, reproduced in a window run (`dev_run --window`: `new` a four-me
   middle like a battle's drops (spec `boss-drops` D6: the centre tile first). Pickup rows name only the item: the chest
   item's "from the <chest>" (`from_chest_format`, spec `floor-chests` 2.6) is gone, and a battle's drop never had one.
 
+### Reported 2026-12-14 (data-retention review), open: to build after spec `data-retention` PR 1
+
+- **B36. The mailbox shows when each message expires** (requested 2026-12-14, user, during the `data-retention` review).
+  Spec `data-retention` DR15 makes every mail message expire 30 days after it was sent, read or not, claimed or not, and
+  adds `ExpiresAt` to `InboxMailDto`. The mailbox shows it on each message, e.g. "Expires in 3 days" (and "Expires today"
+  on the last day), so a player sees an unclaimed gift before it is lost. Wording and placement to be shown live before
+  building (a window run with a seeded mailbox). Waits for `ExpiresAt` to ship in `data-retention` PR 1.
+
 Enterprise mapping: N/A: these are client-only presentation fixes. No backend component, run log, hash or replay is
 involved. B9 and B10 only show the state of the client's existing calls (no new request, field or header); they are the
 player-facing side of the offline-first retries in `server-authority` 2.1–2.4.
