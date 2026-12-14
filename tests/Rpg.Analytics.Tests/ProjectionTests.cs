@@ -81,6 +81,26 @@ public sealed class ProjectionTests(StackFixture stack)
     }
 
     /// <summary>F21: what the derivation calls verified equals exactly what the verified stream carries.</summary>
+    /// <summary>G15 (2026-12-14): a choice at the rest stop (cell -1, outside every room) is event 'rest-stop' in both splits.</summary>
+    [Fact]
+    public async Task ARestStopChoice_CountsAsRestStop_NotUnknown()
+    {
+        await using var factory = await FactoryAsync();
+        var stream = new FactStream();
+        stream.Start(Guid.CreateVersion7(), ["warrior"])
+            .Act(RunActionTypes.StartRun, 0)
+            .Act(RunActionTypes.NextFloor, 0)
+            .Act("choose", 0, cell: -1, page: 0, choice: 1)   // seq 3: the rest stop after floor 0
+            .Verify(3)
+            .Act(RunActionTypes.NextFloor, 1)
+            .Act("choose", 1, cell: -1, page: 2, choice: 0);  // seq 5: after floor 1, not verified
+        await ProjectAsync(factory, stream.Facts);
+        Assert.True(await factory.RefreshAsync());
+
+        Assert.Equal(["rest-stop|0|1|1"], await Rows(factory, "SELECT concat_ws('|', event_id, page, choice, chosen) FROM agg_events WHERE verified"));
+        Assert.Equal(["rest-stop|2|0|1"], await Rows(factory, "SELECT concat_ws('|', event_id, page, choice, chosen) FROM agg_events WHERE NOT verified"));
+    }
+
     [Fact]
     public async Task DerivedVerified_EqualsTheVerifiedStream()
     {
