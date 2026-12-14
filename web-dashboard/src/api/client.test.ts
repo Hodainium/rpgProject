@@ -3,7 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 import now from './goldens/now.json';
 import { server } from '../test/server';
-import { fakeSession } from '../test/fakes';
+import { fakeSession, goldenConfig } from '../test/fakes';
 import { ApiError, getJson } from './client';
 import { nowSchema } from './schemas';
 
@@ -57,8 +57,33 @@ describe('getJson', () => {
   });
 
   it('F2: no answer is a transient error', async () => {
-    server.use(http.get('/api/v1/analytics/now', () => HttpResponse.error()));
-    await expect(getJson('now', nowSchema, fakeSession(['analytics-reader']))).rejects.toMatchObject({ status: 0, transient: true });
+    server.use(
+      http.get('/api/v1/analytics/now', () => HttpResponse.error()),
+      http.get('/api/v1/analytics/dashboard-config', () => HttpResponse.error()),   // Analytics down: the check fails too
+    );
+    await expect(getJson('now', nowSchema, fakeSession(['analytics-reader']))).rejects.toMatchObject({
+      status: 0, transient: true, blocked: false,
+    });
+  });
+
+  it('no answer while Analytics answers its settings: blocked by the browser, still retried', async () => {
+    server.use(
+      http.get('/api/v1/analytics/events', () => HttpResponse.error()),
+      http.get('/api/v1/analytics/dashboard-config', () => HttpResponse.json(goldenConfig)),
+    );
+    await expect(getJson('events', nowSchema, fakeSession(['analytics-reader']))).rejects.toMatchObject({
+      status: 0, transient: true, blocked: true,
+    });
+  });
+
+  it('a failed settings read never checks itself', async () => {
+    let calls = 0;
+    server.use(http.get('/api/v1/analytics/dashboard-config', () => {
+      calls += 1;
+      return HttpResponse.error();
+    }));
+    await expect(getJson('dashboard-config', nowSchema, null)).rejects.toMatchObject({ status: 0, blocked: false });
+    expect(calls).toBe(1);
   });
 
   it('L15: an answer that does not parse is an error, not empty data', async () => {

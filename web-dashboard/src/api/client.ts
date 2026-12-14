@@ -23,6 +23,8 @@ export class ApiError extends Error {
     readonly status: number,
     message: string,
     readonly errorCode?: number,
+    /** No answer, but Analytics answered right after: the browser (an ad or tracker blocker) stopped the request. */
+    readonly blocked = false,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -35,6 +37,7 @@ export class ApiError extends Error {
 }
 
 export const isTransient = (error: unknown): boolean => error instanceof ApiError && error.transient;
+export const isBlocked = (error: unknown): boolean => error instanceof ApiError && error.blocked;
 export const isForbidden = (error: unknown): boolean => error instanceof ApiError && error.status === 403;
 
 /** GET a path of the Analytics API and parse it. <paramref name="path"/> is relative to /api/v1/analytics/. */
@@ -98,6 +101,24 @@ async function send(url: string, token: string | null, signal?: AbortSignal): Pr
     if (signal?.aborted) {
       throw error;
     }
-    throw new ApiError(0, 'Analytics unreachable');
+    const blocked = await blockedByBrowser(url, signal);
+    throw new ApiError(0, blocked ? 'blocked by the browser (an ad or tracker blocker?)' : 'Analytics unreachable', undefined, blocked);
+  }
+}
+
+/**
+ * A request got no answer: was it the browser? Blockers' filter lists match URL paths on any site, and paths like
+ * /analytics/events look like tracking (Ghostery blocked exactly that one). JavaScript sees a blocked request and a dead server
+ * alike, so ask Analytics for its small anonymous settings right after: an answer means the server is up and the request was
+ * stopped in the browser. Never for the settings path itself (it would ask itself).
+ */
+async function blockedByBrowser(url: string, signal?: AbortSignal): Promise<boolean> {
+  const probe = apiBase + 'dashboard-config';
+  if (url.startsWith(probe)) return false;
+  try {
+    const answer = await fetch(probe, { headers: { Accept: 'application/json' }, credentials: 'omit', cache: 'no-store', signal });
+    return answer.ok;
+  } catch {
+    return false;
   }
 }
