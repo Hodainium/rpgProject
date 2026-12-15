@@ -25,6 +25,7 @@ public static class Instruments
         Rpg.Analytics.AnalyticsMetrics.MeterName,
         Rpg.Hosting.Facts.FactMetrics.MeterName,
         Rpg.Hosting.Telemetry.TraceExportMetrics.MeterName,
+        Rpg.Hosting.Retention.RetentionMetrics.MeterName,
     ];
 
     public static IReadOnlyList<ExportedInstrument> All() => Lazy.Value;
@@ -58,6 +59,7 @@ public static class Instruments
         _ = new Rpg.Analytics.AnalyticsMetrics(factory);
         _ = new Rpg.Hosting.Telemetry.TraceExportMetrics(factory, exportEnabled: true);   // every service, from AddRpgTelemetry
         RuntimeHelpers.RunClassConstructor(typeof(Rpg.Hosting.Facts.FactMetrics).TypeHandle);   // published at Start if already run
+        RuntimeHelpers.RunClassConstructor(typeof(Rpg.Hosting.Retention.RetentionMetrics).TypeHandle);   // static too
         lock (found)
         {
             return [.. found.Select(Export).DistinctBy(i => i.BaseName).OrderBy(i => i.BaseName, StringComparer.Ordinal)];

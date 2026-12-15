@@ -205,7 +205,9 @@ public class ChallengeFactTests(StackFixture stack)
         var sunday = new DateTimeOffset(2026, 12, 13, 23, 59, 59, TimeSpan.Zero);
         var fact = Kills(player, run, 1, [("enemy.slime", 5)], sunday);   // verified later: occurred-at is now
 
+        factory.Clock.Now = sunday;   // DR7: handled before the week closes (a moment later it would be late)
         await factory.HandleAsync(fact);
+        factory.Clock.Now = sunday.AddSeconds(2);
         await factory.HandleAsync(Kills(player, run, 2, [("enemy.slime", 2)], sunday.AddSeconds(1)));
 
         Assert.Equal(5, await factory.ProgressAsync(player, weeklySlimes.Id, "2026-W50"));
@@ -278,6 +280,7 @@ public class ChallengeFactTests(StackFixture stack)
         var other = ChallengesFactory.Classes.Except(party).Take(1).Concat(party.Skip(1)).ToList();
         var (winner, cheat, near) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
         var cheatRun = Guid.NewGuid();
+        factory.Clock.Now = at.AddMinutes(1);   // DR7: inside W50
 
         await factory.HandleAsync(
             Run(winner, Guid.NewGuid(), RunStatus.Won, [.. party.Reverse()], 9, endedAt: at),

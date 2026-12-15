@@ -36,6 +36,15 @@ public sealed class LedgerMigrations(NpgsqlDataSource dataSource)
               created_at timestamptz NOT NULL DEFAULT now(), published_at timestamptz, leased_until timestamptz,
               attempts int NOT NULL DEFAULT 0, dead_lettered_at timestamptz, dead_letter_reason text, lease_token uuid);
             """),
+        // Spec data-retention DR6: the watermark, and an effect that is not the receipt (ledger is both today), so a test can purge
+        // the receipts and see whether the effect happens again.
+        ("0002_watermark.sql",
+            """
+            CREATE TABLE ledger_consumer_offsets (
+              group_name text NOT NULL, topic text NOT NULL, partition int NOT NULL, applied_offset bigint NOT NULL,
+              updated_at timestamptz NOT NULL, PRIMARY KEY (group_name, topic, partition));
+            CREATE TABLE ledger_effects (topic text PRIMARY KEY, applied bigint NOT NULL);
+            """),
     ];
 }
 
@@ -52,17 +61,24 @@ public sealed class LedgerHandler(NpgsqlDataSource dataSource, LedgerMigrations 
     /// <summary>The after-commit work fails (a Redis that is down): the redrive must still count the row as redriven.</summary>
     public bool AfterCommitThrows { get; set; }
 
-    public async Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct)
+    public Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct) =>
+        HandleBatchAsync(batch, NoFactWatermark.Instance, ct);
+
+    /// <summary>As every service's handler (spec data-retention DR6): the gate first, skip what it names, advance before the commit.</summary>
+    public async Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, IFactWatermark watermark,
+        CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
+        var gate = await watermark.BeginAsync(connection, transaction, batch, ct);
         var results = new List<string>(batch.Count);
         foreach (var message in batch)
         {
-            results.Add(await StoreAsync(connection, transaction, message, ct));
+            results.Add(gate.Applied(message) ? FactResults.Duplicate : await StoreAsync(connection, transaction, message, ct));
         }
 
+        await gate.AdvanceAsync(ct);
         await transaction.CommitAsync(ct);
         return results;
     }
@@ -95,7 +111,19 @@ public sealed class LedgerHandler(NpgsqlDataSource dataSource, LedgerMigrations 
         insert.Parameters.Add(new NpgsqlParameter { Value = id });
         insert.Parameters.Add(new NpgsqlParameter { Value = message.Name });
         insert.Parameters.Add(new NpgsqlParameter { Value = value });
-        return await insert.ExecuteNonQueryAsync(ct) == 1 ? FactResults.Processed : FactResults.Duplicate;
+        if (await insert.ExecuteNonQueryAsync(ct) == 0)
+        {
+            return FactResults.Duplicate;
+        }
+
+        await using var effect = new NpgsqlCommand(
+            """
+            INSERT INTO ledger_effects (topic, applied) VALUES ($1, 1)
+            ON CONFLICT (topic) DO UPDATE SET applied = ledger_effects.applied + 1
+            """, connection, transaction);
+        effect.Parameters.Add(new NpgsqlParameter { Value = message.Name });
+        await effect.ExecuteNonQueryAsync(ct);
+        return FactResults.Processed;
     }
 }
 
@@ -197,7 +225,9 @@ public sealed class LedgerService : IAsyncDisposable
 
     private readonly IHost _host;
 
-    public LedgerService(StackFixture stack, string database, string prefix, string group = "ledger", bool consumerEnabled = true)
+    /// <param name="watermark">Spec data-retention DR6: keep the group's watermark in <c>ledger_consumer_offsets</c>.</param>
+    public LedgerService(StackFixture stack, string database, string prefix, string group = "ledger", bool consumerEnabled = true,
+        bool watermark = false)
     {
         Database = database;
         Prefix = prefix;
@@ -220,6 +250,7 @@ public sealed class LedgerService : IAsyncDisposable
             Migrations = sp.GetRequiredService<LedgerMigrations>(),
             Metrics = Metrics,
             ParkedTable = "ledger_parked",
+            OffsetsTable = watermark ? "ledger_consumer_offsets" : null,
             DeadLetterTopic = DeadLetter,
             DeadLetterClientId = "ledger-dlq",
             Source = Source,
@@ -241,6 +272,7 @@ public sealed class LedgerService : IAsyncDisposable
     public FactConsumerHost<LedgerHandler> Consumer => Services.GetRequiredService<FactConsumerHost<LedgerHandler>>();
     public NpgsqlDataSource Data => Services.GetRequiredService<NpgsqlDataSource>();
     public LedgerMigrations Migrations => Services.GetRequiredService<LedgerMigrations>();
+    public FactWatermark<LedgerHandler> Watermark => Services.GetRequiredService<FactWatermark<LedgerHandler>>();
 
     public Task StartAsync() => _host.StartAsync(TestContext.Current.CancellationToken);
 

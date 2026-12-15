@@ -405,6 +405,7 @@ public static class CardEndpoints
             CardFailure.SessionReplaced => (StatusCodes.Status409Conflict, ApiErrors.AccountSessionReplaced, "Account session replaced"),
             CardFailure.AccountVersionStale => (StatusCodes.Status409Conflict, ApiErrors.AccountVersionStale, "Account changed"),
             CardFailure.ServiceUnavailable => (StatusCodes.Status503ServiceUnavailable, ApiErrors.ServiceUnavailable, "Service unavailable"),
+            CardFailure.GiftExpired => (StatusCodes.Status409Conflict, ApiErrors.GiftExpired, "Gift expired"),
             _ => (StatusCodes.Status409Conflict, ApiErrors.RunVerifying, "A run is being verified"),
         };
         var extensions = new Dictionary<string, object?> { ["errorCode"] = code };

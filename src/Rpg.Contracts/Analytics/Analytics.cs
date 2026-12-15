@@ -106,9 +106,11 @@ public sealed record ChallengeStat(string ChallengeId, int Tier, long Completion
 /// <param name="Held">Their balances, summed.</param>
 public sealed record BalanceStat(string Currency, long Accounts, long Held, long P50, long P90, long Max);
 
-/// <summary>Operator gifts (spec player-inbox): sent and claimed in the window (by the day of each), and, as of AsOf, the
-/// gifts never claimed and their gems (gifts don't expire, so unclaimed = sent - claimed over all time). One row.</summary>
-public sealed record GiftStat(long Sent, long GemsSent, long Claimed, long GemsClaimed, long UnclaimedNow, long GemsUnclaimedNow);
+/// <summary>Operator gifts (spec player-inbox): sent, claimed and expired in the window (by the day of each; expiry spec
+/// data-retention DR15), and, as of AsOf, the gifts neither claimed nor expired and their gems (sent - claimed - expired over all
+/// time). One row.</summary>
+public sealed record GiftStat(long Sent, long GemsSent, long Claimed, long GemsClaimed, long Expired, long GemsExpired,
+    long UnclaimedNow, long GemsUnclaimedNow);
 
 /// <summary>G16: hints for a person to review, never evidence. Over the runs the player started in the last 7 days.</summary>
 /// <param name="FastGapActions">Live actions played less than <c>Analytics:FastGapMs</c> after the previous one (client clock).</param>

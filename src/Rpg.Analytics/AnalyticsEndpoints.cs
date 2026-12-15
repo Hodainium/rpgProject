@@ -282,16 +282,20 @@ public static class AnalyticsEndpoints
                 AnalyticsAreas.Balances => Page(asOf, verifiedOnly, window, await query.ReadAsync(
                     "SELECT currency, accounts, held, p50, p90, max FROM agg_balances ORDER BY accounts DESC, currency LIMIT $4",
                     r => new BalanceStat(r.GetString(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4), r.GetInt64(5)), ct)),
-                // One row: the window's sends and claims, and the gifts never claimed as of now (gifts don't expire).
+                // One row: the window's sends, claims and expiries (spec data-retention DR15), and the gifts neither claimed nor
+                // expired as of now.
                 AnalyticsAreas.Gifts => Page(asOf, verifiedOnly, window, await query.ReadAsync(
                     """
                     SELECT COALESCE(sum(sent), 0)::bigint, COALESCE(sum(gems_sent), 0)::bigint, COALESCE(sum(claimed), 0)::bigint,
-                           COALESCE(sum(gems_claimed), 0)::bigint, u.gifts, u.gems
+                           COALESCE(sum(gems_claimed), 0)::bigint, COALESCE(sum(expired), 0)::bigint,
+                           COALESCE(sum(gems_expired), 0)::bigint, u.gifts, u.gems
                     FROM (SELECT count(*) AS gifts, COALESCE(sum(g.gems), 0)::bigint AS gems FROM gifts_sent g
-                          WHERE NOT EXISTS (SELECT 1 FROM gem_credits c WHERE c.reason = 'gift_claim' AND c.gift_id = g.gift_id)) u
+                          WHERE NOT EXISTS (SELECT 1 FROM gem_credits c WHERE c.reason = 'gift_claim' AND c.gift_id = g.gift_id)
+                            AND NOT EXISTS (SELECT 1 FROM gifts_expired e WHERE e.gift_id = g.gift_id)) u
                     LEFT JOIN agg_gifts a ON {window}
                     GROUP BY u.gifts, u.gems LIMIT $4
-                    """, r => new GiftStat(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4), r.GetInt64(5)), ct)),
+                    """, r => new GiftStat(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4), r.GetInt64(5),
+                        r.GetInt64(6), r.GetInt64(7)), ct)),
                 _ => Page(asOf, verifiedOnly, window, await query.ReadAsync(
                     """
                     SELECT encounter_id, outcome, sum(battles)::bigint

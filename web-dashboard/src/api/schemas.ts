@@ -139,8 +139,10 @@ export const areaRowSchemas = {
   currency: z.object({ currency: z.string(), direction: z.string(), reason: z.string(), amount: count, changes: count }),
   challenges: z.object({ challengeId: z.string(), tier: count, completions: count, players: count, amount: count, granted: count }),
   balances: z.object({ currency: z.string(), accounts: count, held: count, p50: count, p90: count, max: count }),
+  // Spec data-retention DR15: expired gifts (by the day of expiry) are out of the unclaimed totals.
   gifts: z.object({
-    sent: count, gemsSent: count, claimed: count, gemsClaimed: count, unclaimedNow: count, gemsUnclaimedNow: count,
+    sent: count, gemsSent: count, claimed: count, gemsClaimed: count, expired: count, gemsExpired: count,
+    unclaimedNow: count, gemsUnclaimedNow: count,
   }),
 } as const;
 

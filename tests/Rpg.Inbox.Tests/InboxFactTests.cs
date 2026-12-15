@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Rpg.Contracts.Facts;
 using Rpg.GameServerApi.Tests.Infrastructure;
+using Rpg.Hosting.Retention;
 using Rpg.Inbox.Tests.Infrastructure;
 using static Rpg.Inbox.Tests.Infrastructure.EconomyFactsTopic;
 
@@ -162,8 +163,9 @@ public class InboxFactTests(StackFixture stack)
     }
 
     /// <summary>
-    /// F26, I7: the prompt is idempotent by its own data. A mark handled again after the sweep removed its processed row (an offset
-    /// reset, a replayed topic) adds nothing, because its character is counted already; another character's mark still adds.
+    /// F26, I7: the prompt is idempotent by its own data. A mark handled again after the retention pass removed its processed row
+    /// (an offset reset, a replayed topic) adds nothing, because its character is counted already; another character's mark still
+    /// adds. (Direct calls carry no watermark; the watermark's own test is InboxWatermarkTests.)
     /// </summary>
     [Fact]
     public async Task AMarkReplayedAfterTheSweep_AddsNothing()
@@ -173,12 +175,11 @@ public class InboxFactTests(StackFixture stack)
         var warrior = Mark(player, "b1", "boss.lich", 30);
         await factory.HandleAsync(warrior);
         await factory.ExecuteAsync("UPDATE inbox_processed_events SET processed_at = now() - interval '8 days'");
-        var swept = await factory.Services.GetRequiredService<InboxStore>()
-            .SweepProcessedAsync(TimeSpan.FromDays(7), DateTimeOffset.UtcNow, Ct);
+        var pass = await factory.Services.GetRequiredService<RetentionHost>().RunPassAsync(Ct);
 
         var replayed = await factory.HandleAsync(warrior, Mark(player, "b1", "boss.lich", 25, character: "cleric"));
 
-        Assert.Equal(1, swept);
+        Assert.Equal(1, pass.Count("processed_events", RetentionResults.Deleted));
         Assert.Equal([InboxResults.Duplicate, InboxResults.Added], replayed);
         Assert.Equal(55, await factory.ScalarAsync<int>("SELECT gems FROM inbox_prompts WHERE player_id = $1", player));
         Assert.Equal(2L, await factory.ScalarAsync<long>("SELECT version FROM inbox_prompts WHERE player_id = $1", player));

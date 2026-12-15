@@ -31,8 +31,8 @@ builder.Services.AddOptions<InboxOptions>().BindConfiguration(InboxOptions.Secti
     .PostConfigure(o => o.Senders = o.Senders.Length == 0 ? InboxOptions.DefaultSenders : o.Senders)
     .Validate(o => o.MaxMail >= 1 && o.PromptRetention > TimeSpan.Zero && o.ProcessedRetention > TimeSpan.Zero && o.MaxTitle >= 1 && o.MaxBody >= 1 && o.Senders.Length >= 1
                    && o.MaxBatch >= 1 && o.MaxAttempts >= 1 && o.BatchWait >= TimeSpan.Zero && o.MonitorInterval > TimeSpan.Zero
-                   && o.SweepInterval > TimeSpan.Zero && o.DownBackoffStart > TimeSpan.Zero && o.DownBackoffMax >= o.DownBackoffStart,
-        "Inbox: MaxMail, MaxTitle, MaxBody, MaxBatch and MaxAttempts at least 1, one sender or more, PromptRetention, ProcessedRetention, MonitorInterval, SweepInterval and the backoff positive.")
+                   && o.MailExpiry > TimeSpan.Zero && o.DownBackoffStart > TimeSpan.Zero && o.DownBackoffMax >= o.DownBackoffStart,
+        "Inbox: MaxMail, MaxTitle, MaxBody, MaxBatch and MaxAttempts at least 1, one sender or more, PromptRetention, ProcessedRetention, MailExpiry, MonitorInterval and the backoff positive.")
     .ValidateOnStart();
 
 builder.Services.AddSingleton<InboxMetrics>();
@@ -63,6 +63,7 @@ static FactConsumerSettings<T> InboxConsumer<T>(IServiceProvider sp, string name
         Migrations = sp.GetRequiredService<InboxMigrations>(),
         Metrics = sp.GetRequiredService<InboxMetrics>(),
         ParkedTable = "inbox_parked_events",
+        OffsetsTable = InboxFactsHandler.OffsetsTable,
         DeadLetterTopic = InboxConsumers.DeadLetter,
         DeadLetterClientId = clientId + "-dlq",
         Source = InboxMetrics.Source,
@@ -78,6 +79,9 @@ static FactConsumerSettings<T> InboxConsumer<T>(IServiceProvider sp, string name
 
 builder.Services.AddSingleton<InboxMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<InboxMonitor>());
+
+// Spec data-retention DR11, DR15: the shared retention job (the prompts' and processed rows' sweep, moved here, and mail expiry).
+builder.Services.AddInboxRetention();
 
 // Readiness: Postgres only (3.7). Kafka down only delays new prompts and mail; every read and write is still served.
 string[] ready = [InboxHealth.ReadyTag];

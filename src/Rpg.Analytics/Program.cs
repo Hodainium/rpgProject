@@ -58,6 +58,7 @@ builder.Services.AddFactConsumer(sp =>
         DataSource = sp.GetRequiredService<NpgsqlDataSource>(),
         Migrations = sp.GetRequiredService<AnalyticsMigrations>(),
         Metrics = sp.GetRequiredService<AnalyticsMetrics>(),
+        OffsetsTable = AnalyticsRetention.OffsetsTable,
         DeadLetterTopic = FactTopics.AnalyticsDeadLetter,
         DeadLetterClientId = "rpg-analytics-dlq",
         Source = AnalyticsMetrics.Source,
@@ -83,6 +84,9 @@ builder.Services.AddSingleton<ViewRefresher>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ViewRefresher>());
 builder.Services.AddSingleton<AnalyticsMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AnalyticsMonitor>());
+
+// Spec data-retention DR5, DR9: Analytics' data never expires; only its processed-event rows do, on the shared retention job.
+builder.Services.AddAnalyticsRetention();
 
 // Readiness: Postgres and Kafka are required (without them nothing is projected or served); Redis only degrades it (the
 // leaderboards are then served from Postgres).
@@ -130,6 +134,7 @@ static FactConsumerSettings<T> TableConsumer<T>(IServiceProvider sp, string name
         Migrations = sp.GetRequiredService<AnalyticsMigrations>(),
         Metrics = sp.GetRequiredService<AnalyticsMetrics>().For(parkedTable),
         ParkedTable = parkedTable,
+        OffsetsTable = AnalyticsRetention.OffsetsTable,
         DeadLetterTopic = FactTopics.AnalyticsDeadLetter,
         DeadLetterClientId = "rpg-analytics-dlq",
         Source = AnalyticsMetrics.Source,

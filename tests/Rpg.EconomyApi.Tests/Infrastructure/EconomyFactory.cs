@@ -116,6 +116,7 @@ public sealed class EconomyFactory(string database, string redis, string kafka, 
             var values = new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Economy"] = database,
+                ["Retention:Enabled"] = "false",   // spec data-retention: tests run a pass themselves (RetentionHost.RunPassAsync)
                 ["ConnectionStrings:Redis"] = redis,
                 ["Kafka:BootstrapServers"] = kafka,
                 ["Kafka:TopicPrefix"] = prefix,

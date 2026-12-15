@@ -25,6 +25,8 @@ const CLAIM: String = "claim"
 const KINDS: Array[String] = [BUY, OPEN, DUST, CRAFT, CLAIM]
 ## Spec player-inbox 2.3: settlement is paused (409); nothing was claimed.
 const CLAIMS_PAUSED: int = 1704
+## Spec data-retention DR15: a gift asked for is past its 30 days (409); nothing was claimed, its mail is gone.
+const GIFT_EXPIRED: int = 1705
 ## The ServerLink wait a screen holds while its account action is on its way: the connecting pop-up offers its give-up
 ## button only while this wait is the one it shows.
 const WAIT_KEY: StringName = &"cards.account"

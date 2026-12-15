@@ -37,6 +37,9 @@ public sealed record PayoutResult(string ConsumerResult, string? Payout = null, 
 public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migrations, EconomyMetrics metrics,
     WalletCache wallets, IOptions<SettlementOptions> settlement, TimeProvider clock) : IFactHandler
 {
+    /// <summary>Spec data-retention DR6: the table of every Economy consumer group's watermark.</summary>
+    public const string OffsetsTable = "economy_consumer_offsets";
+
     /// <summary>The payout consumer group (spec economy-split 3.7); the one the API's PR 3 consumer used.</summary>
     public const string Group = EconomyRunFacts.Group;
 
@@ -46,18 +49,27 @@ public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migr
     /// <summary>Tests: runs between the commit and the return, where the consumer could die before its offset commit (F4).</summary>
     public Func<Task>? AfterCommitHook { get; set; }
 
-    public async Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct)
+    public Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct) =>
+        HandleBatchAsync(batch, NoFactWatermark.Instance, ct);
+
+    public async Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, IFactWatermark watermark,
+        CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
         var handled = new List<PayoutResult>(batch.Count);
         await using (var connection = await dataSource.OpenConnectionAsync(ct))
         await using (var transaction = await connection.BeginTransactionAsync(ct))
         {
+            // DR6: a fact at or below the group's watermark was applied before, whatever economy_processed_events still remembers.
+            var gate = await watermark.BeginAsync(connection, transaction, batch, ct);
             foreach (var message in batch)
             {
-                handled.Add(await HandleInAsync(connection, transaction, message, ct));
+                handled.Add(gate.Applied(message)
+                    ? new PayoutResult(FactResults.Duplicate)
+                    : await HandleInAsync(connection, transaction, message, ct));
             }
 
+            await gate.AdvanceAsync(ct);
             await transaction.CommitAsync(ct);
         }
 
@@ -289,6 +301,7 @@ public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migr
             Migrations = services.GetRequiredService<EconomyMigrations>(),
             Metrics = services.GetRequiredService<EconomyMetrics>().RunFacts,   // events labelled by topic; one parked table
             ParkedTable = "economy_parked_events",
+            OffsetsTable = OffsetsTable,
             DeadLetterTopic = EconomyRunFacts.DeadLetter,
             DeadLetterClientId = clientId + "-dlq",
             Source = EconomyRunsOptions.Source,

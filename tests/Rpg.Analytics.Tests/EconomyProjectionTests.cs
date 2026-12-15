@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using Rpg.Analytics.Tests.Infrastructure;
 using Rpg.Contracts.Facts;
 using Rpg.Contracts.Serialization;
@@ -163,6 +164,43 @@ public sealed class EconomyProjectionTests(StackFixture stack)
         Assert.Equal(2, await Count(factory, "SELECT count(*) FROM processed_events"));
         Assert.Equal(0, await Count(factory, "SELECT count(*) FROM players"));            // no name, nothing kept
         Assert.Equal(0, await Count(factory, "SELECT count(*) FROM wallet_balances"));    // a gift changes no wallet
+    }
+
+    /// <summary>Spec data-retention DR15: a GiftExpired is kept once by its gift id; the same expiry again adds nothing.</summary>
+    [Fact]
+    public async Task GiftExpired_IsKeptOnceByItsGiftId()
+    {
+        await using var factory = await NewAsync();
+        var stream = new EconomyStream(At);
+        var player = Guid.NewGuid();
+        var giftId = Guid.NewGuid();
+        stream.Gift(player, 50, giftId, At.AddDays(-30));
+        stream.Expired(player, giftId, 50, At.AddDays(-30), At);
+        stream.Expired(player, giftId, 50, At.AddDays(-30), At.AddMinutes(10));   // another event id, same gift: the first stays
+
+        Assert.Equal([FactResults.Processed, FactResults.Processed, FactResults.Processed], await ProjectAsync(factory, stream.Facts));
+        Assert.Equal([$"{giftId}|{player}|50"], await Rows(factory, "SELECT concat_ws('|', gift_id, player_id, gems) FROM gifts_expired"));
+        Assert.Equal(1, await Count(factory,
+            $"SELECT count(*) FROM gifts_expired WHERE expired_at = '{At.UtcDateTime:O}'::timestamptz"));
+    }
+
+    /// <summary>Spec data-retention DR6, F5: redelivered after its processed row was purged, a fact is skipped by the group's watermark.</summary>
+    [Fact]
+    public async Task AFactRedeliveredAfterThePurge_IsSkippedByTheWatermark()
+    {
+        await using var factory = await NewAsync();
+        var stream = new EconomyStream(At);
+        var gift = stream.Gift(Guid.NewGuid(), 50).Message(offset: 12) with { HighWatermark = 100 };
+        var watermark = factory.Services.GetRequiredService<FactWatermark<EconomyFactProjector>>();
+
+        Assert.Equal([FactResults.Processed], await factory.EconomyProjector.ProjectBatchAsync([gift], Ct, watermark));
+        await Count(factory, "WITH gone AS (DELETE FROM processed_events RETURNING 1) SELECT count(*) FROM gone");
+        await Count(factory, "WITH gone AS (DELETE FROM gifts_sent RETURNING 1) SELECT count(*) FROM gone");   // only the watermark stops it now
+        var again = await factory.EconomyProjector.ProjectBatchAsync([gift], Ct, watermark);
+
+        Assert.Equal([FactResults.Duplicate], again);
+        Assert.Equal(0, await Count(factory, "SELECT count(*) FROM gifts_sent"));
+        Assert.Equal(12, await Count(factory, "SELECT applied_offset FROM consumer_offsets"));
     }
 
     [Fact]

@@ -24,6 +24,22 @@ public sealed class EconomyOptions
 
     /// <summary>A JSON file shaped like configuration (<c>Economy:SeedRules</c>), loaded last (spec economy-rewards 8.1).</summary>
     public string? SeedFile { get; set; }
+
+    /// <summary>
+    /// Spec data-retention DR15: a gift not claimed this long after it was sent can no longer be claimed (409 1705, nothing paid).
+    /// The Inbox's <c>Inbox:MailExpiry</c> has the same value; Economy alone decides.
+    /// </summary>
+    public TimeSpan GiftExpiry { get; set; } = TimeSpan.FromDays(30);
+}
+
+/// <summary>Economy's own keys of the <c>Retention</c> section (spec data-retention DR8; the shared keys are <c>RetentionOptions</c>).</summary>
+public sealed class EconomyRetentionOptions
+{
+    /// <summary>How long an account request (a client retry's stored answer) is kept after it was made.</summary>
+    public TimeSpan RequestKeep { get; set; } = TimeSpan.FromHours(24);
+
+    /// <summary>How long an ended run lock is kept after its run ended.</summary>
+    public TimeSpan RunLockKeep { get; set; } = TimeSpan.FromHours(24);
 }
 
 /// <summary>Configuration section <c>Cards</c> (spec card-collection 3.5).</summary>

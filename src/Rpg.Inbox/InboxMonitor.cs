@@ -13,14 +13,14 @@ namespace Rpg.Inbox;
 /// <item>creates <c>inbox.dlq</c> when it is missing (1 partition, 30 days, as <c>economy.dlq</c>): the Inbox owns it, nobody else
 /// knows it exists;</item>
 /// <item>reads <c>rpg_inbox_consumer_lag{group}</c> (the kafka-jobs K9 technique, as Economy's lag monitor: end offsets from the
-/// admin client, the group's committed offsets from an unsubscribed consumer) and the parked rows;</item>
-/// <item>every <c>Inbox:SweepInterval</c>, deletes acknowledged prompts older than <c>Inbox:PromptRetention</c> and processed-event
-/// rows older than <c>Inbox:ProcessedRetention</c>.</item>
+/// admin client, the group's committed offsets from an unsubscribed consumer) and the parked rows.</item>
 /// </list>
+/// The sweep of acknowledged prompts and processed-event rows is the shared retention job's since spec data-retention DR11
+/// (<see cref="InboxRetention"/>).
 /// Every step is best effort: a failure is logged and tried again at the next tick.
 /// </summary>
 public sealed class InboxMonitor(IOptions<KafkaOptions> kafkaOptions, IOptions<InboxOptions> options, NpgsqlDataSource dataSource,
-    InboxMigrations migrations, InboxStore store, InboxMetrics metrics, TimeProvider clock, ILogger<InboxMonitor> logger)
+    InboxMigrations migrations, InboxMetrics metrics, ILogger<InboxMonitor> logger)
     : BackgroundService
 {
     /// <summary>The groups watched: group name → topic (both unprefixed); spec challenges 5 adds the challenge group.</summary>
@@ -34,7 +34,6 @@ public sealed class InboxMonitor(IOptions<KafkaOptions> kafkaOptions, IOptions<I
     private static readonly TimeSpan DeadLetterRetention = TimeSpan.FromDays(30);
 
     private bool _deadLetterReady;
-    private DateTimeOffset _nextSweep = DateTimeOffset.MinValue;
 
     /// <summary>The last read, per unprefixed group (tests).</summary>
     public IReadOnlyDictionary<string, long> Lag { get; private set; } = new Dictionary<string, long>();
@@ -102,22 +101,10 @@ public sealed class InboxMonitor(IOptions<KafkaOptions> kafkaOptions, IOptions<I
             {
                 metrics.SetParked((long)(await parked.ExecuteScalarAsync(ct))!);
             }
-
-            if (clock.GetUtcNow() >= _nextSweep)
-            {
-                var swept = await store.SweepAsync(options.Value.PromptRetention, clock.GetUtcNow(), ct);
-                var processed = await store.SweepProcessedAsync(options.Value.ProcessedRetention, clock.GetUtcNow(), ct);
-                _nextSweep = clock.GetUtcNow() + options.Value.SweepInterval;
-                if (swept + processed > 0)
-                {
-                    logger.LogInformation("Deleted {Prompts} acknowledged prompt(s) and {Processed} processed-event row(s) past their retention",
-                        swept, processed);
-                }
-            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            logger.LogDebug("Inbox gauges or sweep not done: {Message}", ex.Message);
+            logger.LogDebug("Inbox gauges not read: {Message}", ex.Message);
         }
     }
 

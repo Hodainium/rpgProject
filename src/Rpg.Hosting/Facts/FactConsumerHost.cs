@@ -24,6 +24,15 @@ public interface IFactHandler
     Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct);
 
     /// <summary>
+    /// The host's call (spec data-retention DR6): the batch with its group's <paramref name="watermark"/>, which the handler opens in
+    /// its batch transaction (<see cref="IFactWatermark.BeginAsync"/>), skipping what it names applied and raising it before the
+    /// commit. A handler without one (Runs' verdicts, guarded by the step's own state) keeps this default. A direct call of the
+    /// two-argument overload (tests) has no watermark.
+    /// </summary>
+    Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, IFactWatermark watermark, CancellationToken ct) =>
+        HandleBatchAsync(batch, ct);
+
+    /// <summary>
     /// Handles one message inside the caller's transaction (the redrive). <see cref="FactHandled.AfterCommit"/>, when set, runs
     /// once the caller has committed (best-effort side effects, such as analytics' leaderboards in Redis).
     /// </summary>
@@ -91,6 +100,13 @@ public sealed class FactConsumerSettings<THandler> where THandler : IFactHandler
     /// <summary>The table parked messages go to (the shape of analytics' <c>parked_events</c>, migration 0001).</summary>
     public string ParkedTable { get; init; } = "parked_events";
 
+    /// <summary>
+    /// Spec data-retention DR6: the table of the group's applied-offset watermarks (<c>&lt;prefix&gt;_consumer_offsets</c>), read and
+    /// written by <see cref="FactWatermark{THandler}"/> in the handler's transaction. Null: no watermark (a consumer whose every effect
+    /// is guarded by its own state, as Runs' verdicts by the step's status).
+    /// </summary>
+    public string? OffsetsTable { get; init; }
+
     /// <summary>The topic a parked message's copy goes to (unprefixed).</summary>
     public required string DeadLetterTopic { get; init; }
 
@@ -134,6 +150,7 @@ public static class FactConsumerServices
         services.AddSingleton(settings);
         services.AddSingleton<FactParking<THandler>>();
         services.AddSingleton<FactRedrive<THandler>>();
+        services.AddSingleton<FactWatermark<THandler>>();
         services.AddSingleton<FactConsumerHost<THandler>>();
         services.AddHostedService(sp => sp.GetRequiredService<FactConsumerHost<THandler>>());
         return services;
@@ -158,7 +175,8 @@ public static class FactConsumerServices
 /// </list>
 /// </summary>
 public sealed class FactConsumerHost<THandler>(IOptions<KafkaOptions> kafkaOptions, FactConsumerSettings<THandler> settings,
-    THandler handler, FactParking<THandler> parking, TimeProvider clock, ILogger<FactConsumerHost<THandler>> logger)
+    THandler handler, FactParking<THandler> parking, FactWatermark<THandler> watermark, TimeProvider clock,
+    ILogger<FactConsumerHost<THandler>> logger)
     : BackgroundService where THandler : IFactHandler
 {
     private readonly IFactConsumerMetrics _metrics = settings.Metrics;
@@ -286,7 +304,7 @@ public sealed class FactConsumerHost<THandler>(IOptions<KafkaOptions> kafkaOptio
 
         lock (_gate)
         {
-            _gathering = [FactMessage.From(first, NameOf(first.Topic))];
+            _gathering = [Received(consumer, first)];
         }
 
         var deadline = clock.GetUtcNow() + settings.BatchWait;
@@ -308,7 +326,7 @@ public sealed class FactConsumerHost<THandler>(IOptions<KafkaOptions> kafkaOptio
             {
                 if (_assigned.Contains(next.TopicPartition))
                 {
-                    _gathering.Add(FactMessage.From(next, NameOf(next.Topic)));
+                    _gathering.Add(Received(consumer, next));
                 }
             }
         }
@@ -336,7 +354,7 @@ public sealed class FactConsumerHost<THandler>(IOptions<KafkaOptions> kafkaOptio
         try
         {
             using var span = StartSpan(batch);
-            var results = await handler.HandleBatchAsync(batch, ct);
+            var results = await handler.HandleBatchAsync(batch, watermark, ct);
             _metrics.Process("batch", Stopwatch.GetElapsedTime(started));
             Done(batch, results);
             Commit(consumer, batch);
@@ -371,7 +389,7 @@ public sealed class FactConsumerHost<THandler>(IOptions<KafkaOptions> kafkaOptio
                 try
                 {
                     using var span = StartSpan([message]);
-                    var results = await handler.HandleBatchAsync([message], ct);
+                    var results = await handler.HandleBatchAsync([message], watermark, ct);
                     _metrics.Process("single", Stopwatch.GetElapsedTime(started));
                     Done([message], results);
                     break;
@@ -543,6 +561,34 @@ public sealed class FactConsumerHost<THandler>(IOptions<KafkaOptions> kafkaOptio
     }
 
     private string NameOf(string topic) => _nameOf.GetValueOrDefault(topic, topic);
+
+    /// <summary>
+    /// The message, with its partition's end for the watermark's gap check (F12): as librdkafka last saw it (local, no request),
+    /// else asked of the broker (spec data-retention, review: one request, only while librdkafka has none). Still unknown: null,
+    /// and the watermark then processes the message instead of skipping it (the receipts still catch a duplicate).
+    /// </summary>
+    private FactMessage Received(IConsumer<byte[]?, byte[]?> consumer, ConsumeResult<byte[]?, byte[]?> result)
+    {
+        var high = consumer.GetWatermarkOffsets(result.TopicPartition).High;
+        if (high == Offset.Unset)
+        {
+            try
+            {
+                high = consumer.QueryWatermarkOffsets(result.TopicPartition, WatermarkQueryTimeout).High;
+            }
+            catch (KafkaException ex)
+            {
+                logger.LogWarning(ex, "Could not read the end of {Topic} [{Partition}] for the watermark's gap check", result.Topic,
+                    result.Partition.Value);
+                high = Offset.Unset;
+            }
+        }
+
+        return FactMessage.From(result, NameOf(result.Topic)) with { HighWatermark = high == Offset.Unset ? null : high.Value };
+    }
+
+    /// <summary>Short: the query blocks the consume loop; a slow broker is "unknown" (the message is processed), never a stall.</summary>
+    private static readonly TimeSpan WatermarkQueryTimeout = TimeSpan.FromSeconds(1);
 
     private Activity? StartSpan(IReadOnlyList<FactMessage> batch) => FactSpans.StartBatchSpan(settings.Source, settings.SpanName, batch);
 }

@@ -101,11 +101,22 @@ public class BackfillTests(StackFixture stack)
     private static Task CutoverPassedAsync(ApiFactory factory) =>
         ExecuteAsync(factory, "UPDATE fact_cutover SET enabled_at = now() WHERE enabled_at > now() - interval '30 minutes'");
 
-    private static async Task<BackfillStatus> RunToTheEndAsync(ApiFactory factory, bool force = false)
+    /// <summary>Spec data-retention DR4: <c>?force=true</c> is refused with 400 and the finished job stays done.</summary>
+    private static async Task AForcedRerunIsRefusedAsync(ApiFactory factory)
+    {
+        using var http = Http(factory, "operator");
+        using var forced = await http.PostAsync(BackfillEndpoints.Route + "?force=true", null, Ct);
+        Assert.Equal(HttpStatusCode.BadRequest, forced.StatusCode);
+        Assert.Equal(FactBackfill.StepResult.NotRunning, await Job(factory).StepOnceAsync(Ct));
+        Assert.Equal(BackfillStates.Done,
+            (await http.GetFromJsonAsync<BackfillStatus>(BackfillEndpoints.Route, RpgJson.Options, Ct))!.State);
+    }
+
+    private static async Task<BackfillStatus> RunToTheEndAsync(ApiFactory factory)
     {
         await CutoverPassedAsync(factory);
         using var http = Http(factory, "operator");
-        using (var started = await http.PostAsync(BackfillEndpoints.Route + (force ? "?force=true" : ""), null, Ct))
+        using (var started = await http.PostAsync(BackfillEndpoints.Route, null, Ct))
         {
             Assert.Equal(HttpStatusCode.Accepted, started.StatusCode);
             Assert.Equal(BackfillStates.Running, (await started.Content.ReadFromJsonAsync<BackfillStatus>(RpgJson.Options, Ct))!.State);
@@ -194,9 +205,8 @@ public class BackfillTests(StackFixture stack)
 
         Assert.Equal(FactBackfill.StepResult.NotRunning, await Job(factory).StepOnceAsync(Ct));
 
-        // A forced rerun starts again from the first run: the row ids are deterministic, so it inserts nothing.
-        var again = await RunToTheEndAsync(factory, force: true);
-        Assert.Equal((BackfillStates.Done, 3L, 0L), (again.State, again.RunsDone, again.RowsWritten));
+        // Spec data-retention DR4: a forced rerun is refused (it would send every fact again), and nothing starts.
+        await AForcedRerunIsRefusedAsync(factory);
         Assert.Equal(backfilled, await MessagesAsync(factory));
 
         // Over the live rows the run-level facts are skipped (same ids); the actions go out in rows of the backfill's own ids,
@@ -235,7 +245,7 @@ public class BackfillTests(StackFixture stack)
 
     /// <summary>
     /// Spec economy-split E19 (user 2026-12-07): the analytics backfill writes a Rejected run's history with its RunRejected
-    /// (reason Replay, RejectedAt its ended_at); a forced rerun writes nothing.
+    /// (reason Replay, RejectedAt its ended_at); a forced rerun is refused and writes nothing (spec data-retention DR4).
     /// </summary>
     [Fact]
     public async Task TheBackfill_WritesARejectedRunsRunRejected()
@@ -260,7 +270,7 @@ public class BackfillTests(StackFixture stack)
         Assert.Contains(facts, f => f.GetProperty("type").GetString() == FactTypes.RunStarted);
 
         var before = facts.Count;
-        await RunToTheEndAsync(factory, force: true);
+        await AForcedRerunIsRefusedAsync(factory);
         Assert.Equal(before, (await FactsAsync(factory)).Count);
     }
 
@@ -387,7 +397,7 @@ public class BackfillTests(StackFixture stack)
         Assert.True((await http.GetFromJsonAsync<BackfillStatus>(BackfillEndpoints.Route, RpgJson.Options, Ct))!.Paused);
         Assert.Equal(0L, (await http.GetFromJsonAsync<BackfillStatus>(BackfillEndpoints.Route, RpgJson.Options, Ct))!.RunsDone);
 
-        await ExecuteAsync(factory, "UPDATE outbox SET published_at = now()");   // the relay caught up
+        await ExecuteAsync(factory, "DELETE FROM outbox");   // the relay caught up (deleted on confirm, spec data-retention DR4)
         Assert.Equal(FactBackfill.StepResult.Batch, await Job(factory).StepOnceAsync(Ct));
         var status = await http.GetFromJsonAsync<BackfillStatus>(BackfillEndpoints.Route, RpgJson.Options, Ct);
         Assert.Equal((1L, false), (status!.RunsDone, status.Paused));
@@ -403,7 +413,7 @@ public class BackfillTests(StackFixture stack)
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Settings(("Backfill:CutoverMargin", "00:10:00")));
         var alice = await ClientAsync(factory, "alice");
         await alice.StartFencedRunAsync(Start, Ct);
-        await ExecuteAsync(factory, "UPDATE outbox SET published_at = now(); UPDATE fact_cutover SET enabled_at = now()");
+        await ExecuteAsync(factory, "DELETE FROM outbox; UPDATE fact_cutover SET enabled_at = now()");
         using var http = Http(factory, "operator");
         using (await http.PostAsync(BackfillEndpoints.Route, null, Ct))
         {
@@ -424,7 +434,7 @@ public class BackfillTests(StackFixture stack)
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Settings());
         var alice = await ClientAsync(factory, "alice");
         await alice.StartFencedRunAsync(Start, Ct);
-        await ExecuteAsync(factory, "UPDATE outbox SET published_at = now()");
+        await ExecuteAsync(factory, "DELETE FROM outbox");
         await CutoverPassedAsync(factory);
         using (await Http(factory, "operator").PostAsync(BackfillEndpoints.Route, null, Ct))
         {

@@ -589,3 +589,64 @@ tests:
   - eval_time: 16m
     alertname: TracesNotExported
     exp_alerts: []
+# Spec data-retention 5: RetentionStalled fires once a rule's last success is 30 minutes old (plus 5), and not for a rule that
+# keeps succeeding.
+- interval: 1m
+  input_series:
+  - series: rpg_retention_last_success_timestamp_seconds{job="rpg-economy",service="economy",rule="run_locks"}
+    values: 0x60
+  - series: rpg_retention_last_success_timestamp_seconds{job="rpg-economy",service="economy",rule="account_requests"}
+    values: 0+60x60
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: RetentionStalled
+    exp_alerts: []
+  - eval_time: 40m
+    alertname: RetentionStalled
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        service: economy
+        rule: run_locks
+      exp_annotations:
+        summary: economy's retention rule run_locks has not completed a pass for 30 minutes
+        description: "The rule run_locks of economy has not finished a pass (each one failed) for three passes in a row; a rule that ends its passes on the budget still finishes them, and its growing backlog shows in RetentionBacklogGrowing (Retention:Interval, default 10 min). Nothing is lost: what it deletes or expires waits, and its tables keep growing. Check the service's logs (retention pass failed), its Postgres, and rpg_retention_pass_seconds against Retention:PassBudget."
+# RetentionBacklogGrowing: a backlog rising for 6 hours fires; one that rises and drains does not.
+- interval: 10m
+  input_series:
+  - series: rpg_retention_backlog{job="rpg-inbox",service="inbox",rule="mail"}
+    values: 0+100x48
+  - series: rpg_retention_backlog{job="rpg-inbox",service="inbox",rule="prompts"}
+    values: 0+100x18 1800-100x18 0x12
+  alert_rule_test:
+  - eval_time: 7h30m
+    alertname: RetentionBacklogGrowing
+    exp_alerts:
+    - exp_labels:
+        severity: info
+        job: rpg-inbox
+        service: inbox
+        rule: mail
+      exp_annotations:
+        summary: inbox's retention rule mail falls behind
+        description: "The rows mail of inbox still has to do kept growing for 6 hours: rows become due faster than the passes delete them (Retention:BatchSize, BatchPause, PassBudget). Under load this is retention yielding by design; if it lasts, raise the batch size or the budget. Its tables grow meanwhile (rpg_db_table_bytes)."
+# FactWatermarkGap: one gap counted fires for 10 minutes; duplicates do not.
+- interval: 1m
+  input_series:
+  - series: rpg_challenge_facts_total{job="rpg-challenges",type="RunVerified",result="watermark_gap"}
+    values: 0x5 1x20
+  - series: rpg_analytics_events_total{job="rpg-analytics",topic="run.verified",type="RunVerified",result="duplicate"}
+    values: 0+5x25
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: FactWatermarkGap
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-challenges
+      exp_annotations:
+        summary: rpg-challenges found a consumer watermark past its partition's end
+        description: "A consumer group of rpg-challenges stored an applied offset at or past the end of its topic partition (the topic was recreated or reset). It processed the message and reset the watermark; a redelivery older than Retention:ProcessedKeep could apply twice until then. Check the service's logs (watermark gap: group, topic, partition, offsets) and why the topic was reset."
+  - eval_time: 20m
+    alertname: FactWatermarkGap
+    exp_alerts: []

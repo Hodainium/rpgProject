@@ -291,7 +291,7 @@ public class EconomyFactTests(StackFixture stack)
             UPDATE economy_outbox SET dead_lettered_at = now(), dead_letter_reason = 'topic missing', attempts = 3
             WHERE key = $1 AND payload->'payload'->>'session' = $2::text
             """, player.ToString("D"), session.ToString());
-        await factory.ExecuteAsync("UPDATE economy_outbox SET published_at = now() WHERE key = $1 AND dead_lettered_at IS NULL",
+        await factory.ExecuteAsync("DELETE FROM economy_outbox WHERE key = $1 AND dead_lettered_at IS NULL",   // published (DR4)
             player.ToString("D"));
 
         using var http = factory.CreateClient();
@@ -302,12 +302,12 @@ public class EconomyFactTests(StackFixture stack)
 
         Assert.Equal((System.Net.HttpStatusCode.Forbidden, System.Net.HttpStatusCode.OK), (refused.StatusCode, done.StatusCode));
         Assert.Equal(1, (await done.Content.ReadFromJsonAsync<EconomyOutboxRedriveResponse>(RpgJson.Options, Ct))!.Rows);
-        Assert.Equal((0L, 1L, 1L), (
+        Assert.Equal((0L, 1L, 1L), (   // the redriven row waits again; the rest was published and deleted
             await factory.ScalarAsync<long>("SELECT count(*) FROM economy_outbox WHERE key = $1 AND dead_lettered_at IS NOT NULL", player.ToString("D")),
             await factory.ScalarAsync<long>(
                 "SELECT count(*) FROM economy_outbox WHERE key = $1 AND published_at IS NULL AND attempts = 0 AND dead_letter_reason IS NULL",
                 player.ToString("D")),
-            await factory.ScalarAsync<long>("SELECT count(*) FROM economy_outbox WHERE key = $1 AND published_at IS NOT NULL", player.ToString("D"))));
+            await factory.ScalarAsync<long>("SELECT count(*) FROM economy_outbox WHERE key = $1", player.ToString("D"))));
     }
 
     /// <summary>Expected values from Python's <c>uuid.uuid5</c> in the system's namespace (an implementation independent of ours).</summary>
@@ -335,6 +335,7 @@ public class EconomyFactTests(StackFixture stack)
     {
         var database = await stack.NewDatabaseAsync();
         var (name, player) = (Name(), Guid.Empty);
+        List<Guid> ids;
         await using (var down = await SeededAsync(stack, RelayOff, database))
         {
             GameServerClient client;
@@ -346,6 +347,7 @@ public class EconomyFactTests(StackFixture stack)
 
             Assert.Equal(100, (await client.GetWalletAsync(Ct)).Gems);   // balances are already right
             Assert.Equal(2L, await down.ScalarAsync<long>("SELECT count(*) FROM economy_outbox WHERE published_at IS NULL"));
+            ids = (await FactsAsync(down, player)).Select(f => f.Id).ToList();   // read now: published rows are deleted (DR4)
             using var scrape = down.CreateClient();
             await Eventually.TrueAsync(async () => System.Text.RegularExpressions.Regex.IsMatch(await scrape.GetStringAsync("/metrics", Ct),
                 """^rpg_outbox_pending\{[^}]*destination="kafka"[^}]*\} 2( |\r?$)""", System.Text.RegularExpressions.RegexOptions.Multiline),
@@ -356,10 +358,9 @@ public class EconomyFactTests(StackFixture stack)
             database);
         await up.MigrateAsync();
         _ = up.Services;   // starts the host: the relay and the topic owner
-        await Eventually.TrueAsync(async () => await up.ScalarAsync<long>("SELECT count(*) FROM economy_outbox WHERE published_at IS NULL") == 0,
-            "the waiting facts are published");
+        await Eventually.TrueAsync(async () => await up.ScalarAsync<long>("SELECT count(*) FROM economy_outbox") == 0,
+            "the waiting facts are published (and deleted, spec data-retention F7)");
 
-        var ids = (await FactsAsync(up, player)).Select(f => f.Id).ToList();
         var received = await ConsumeAsync(up.KafkaBootstrap, up.Prefix + EconomyFactTopics.EconomyFacts, ids.Count);
         Assert.Equal(ids, received.Select(m => Guid.Parse(Header(m, FactTopics.MessageIdHeader))));
         Assert.Equal([EconomyFactTypes.PlayerSessionStarted, EconomyFactTypes.PackBought], received.Select(m => Header(m, FactTopics.TypeHeader)));

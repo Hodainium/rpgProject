@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Options;
 using Npgsql;
 using NpgsqlTypes;
 using Rpg.Contracts.Inbox;
@@ -8,7 +9,7 @@ namespace Rpg.Inbox;
 /// The Inbox's reads and the player's writes (spec player-inbox 2.4, 2.5, I12), each one statement on its own indexed rows. A
 /// player only ever touches their own rows: every statement is filtered by the caller's id, so a foreign id is ignored (F16).
 /// </summary>
-public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migrations)
+public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migrations, IOptions<InboxOptions> options, TimeProvider clock)
 {
     public const int MaxPrompts = 20;
     public const int MaxIds = 100;
@@ -17,6 +18,12 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
     private const string Waiting = "(read_at IS NULL OR (gift_id IS NOT NULL AND claimed_at IS NULL))";
 
     private const string Done = "(read_at IS NOT NULL AND (gift_id IS NULL OR claimed_at IS NOT NULL))";
+
+    /// <summary>
+    /// Spec data-retention DR15: mail older than <c>Inbox:MailExpiry</c> is gone for the player at once, though the retention job may
+    /// delete it up to one interval later. Compared with the <c>$expired</c> parameter (<see cref="ExpiredBefore"/>).
+    /// </summary>
+    private DateTimeOffset ExpiredBefore => (clock.GetUtcNow() - options.Value.MailExpiry).ToUniversalTime();
 
     public async Task<InboxSummaryResponse> SummaryAsync(Guid playerId, CancellationToken ct)
     {
@@ -52,19 +59,22 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
         await using (var select = dataSource.CreateCommand(
                          """
                          SELECT id, sender, title, body, gems, gift_id, created_at, read_at, claimed_at FROM inbox_mail
-                         WHERE player_id = $1 AND deleted_at IS NULL AND ($3::bigint IS NULL OR id < $3) ORDER BY id DESC LIMIT $2
+                         WHERE player_id = $1 AND deleted_at IS NULL AND created_at > $4 AND ($3::bigint IS NULL OR id < $3)
+                         ORDER BY id DESC LIMIT $2
                          """))
         {
             select.Parameters.Add(new NpgsqlParameter { Value = playerId });
             select.Parameters.Add(new NpgsqlParameter { Value = limit + 1 });
             select.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)before ?? DBNull.Value });
+            select.Parameters.Add(new NpgsqlParameter { Value = ExpiredBefore });
             await using var reader = await select.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
                 mail.Add(new InboxMailDto(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
                     reader.GetInt32(4), reader.IsDBNull(5) ? null : reader.GetGuid(5), reader.GetFieldValue<DateTimeOffset>(6),
                     reader.IsDBNull(7) ? null : reader.GetFieldValue<DateTimeOffset>(7),
-                    reader.IsDBNull(8) ? null : reader.GetFieldValue<DateTimeOffset>(8)));
+                    reader.IsDBNull(8) ? null : reader.GetFieldValue<DateTimeOffset>(8),
+                    reader.GetFieldValue<DateTimeOffset>(6) + options.Value.MailExpiry));
             }
         }
 
@@ -82,8 +92,9 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
     private async Task<(int Waiting, int Total)> CountsAsync(Guid playerId, CancellationToken ct)
     {
         await using var count = dataSource.CreateCommand(
-            $"SELECT count(*) FILTER (WHERE {Waiting}), count(*) FROM inbox_mail WHERE player_id = $1 AND deleted_at IS NULL");
+            $"SELECT count(*) FILTER (WHERE {Waiting}), count(*) FROM inbox_mail WHERE player_id = $1 AND deleted_at IS NULL AND created_at > $2");
         count.Parameters.Add(new NpgsqlParameter { Value = playerId });
+        count.Parameters.Add(new NpgsqlParameter { Value = ExpiredBefore });
         await using var reader = await count.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
         return ((int)reader.GetInt64(0), (int)reader.GetInt64(1));
@@ -214,23 +225,5 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
         cap.Parameters.Add(new NpgsqlParameter { Value = (long)maxMail });
         cap.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
         return await cap.ExecuteNonQueryAsync(ct);
-    }
-
-    /// <summary>I12: acknowledged prompts older than the retention are deleted. Returns how many.</summary>
-    public async Task<int> SweepAsync(TimeSpan retention, DateTimeOffset now, CancellationToken ct)
-    {
-        await migrations.EnsureMigratedAsync(ct);
-        await using var command = dataSource.CreateCommand("DELETE FROM inbox_prompts WHERE acked_at IS NOT NULL AND acked_at < $1");
-        command.Parameters.Add(new NpgsqlParameter { Value = (now - retention).ToUniversalTime() });
-        return await command.ExecuteNonQueryAsync(ct);
-    }
-
-    /// <summary>I12: processed-event rows older than the retention are deleted (each write is idempotent without them). Returns how many.</summary>
-    public async Task<int> SweepProcessedAsync(TimeSpan retention, DateTimeOffset now, CancellationToken ct)
-    {
-        await migrations.EnsureMigratedAsync(ct);
-        await using var command = dataSource.CreateCommand("DELETE FROM inbox_processed_events WHERE processed_at < $1");
-        command.Parameters.Add(new NpgsqlParameter { Value = (now - retention).ToUniversalTime() });
-        return await command.ExecuteNonQueryAsync(ct);
     }
 }

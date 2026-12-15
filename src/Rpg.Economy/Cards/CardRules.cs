@@ -9,6 +9,7 @@ public enum CardFailure
     NoPackOwned,   // spec pack-shop 2.2
     SessionReplaced, AccountVersionStale,   // spec account-session 2.2
     ServiceUnavailable,   // spec economy-split F13: a service the action needs (Runs, for a run lock's orphan check) is down
+    GiftExpired,   // spec data-retention DR15: a claimed gift is older than Economy:GiftExpiry
 }
 
 /// <summary>

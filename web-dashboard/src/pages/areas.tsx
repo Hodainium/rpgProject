@@ -123,6 +123,8 @@ export const areaColumns: Columns = {
     { header: 'Gems sent', cell: (r) => r.gemsSent, ...num },
     { header: 'Claimed', cell: (r) => r.claimed, ...num },
     { header: 'Gems claimed', cell: (r) => r.gemsClaimed, ...num },
+    { header: 'Expired', cell: (r) => r.expired, ...num },
+    { header: 'Gems expired', cell: (r) => r.gemsExpired, ...num },
     { header: 'Unclaimed now', cell: (r) => r.unclaimedNow, ...num },
     { header: 'Gems unclaimed now', cell: (r) => r.gemsUnclaimedNow, ...num },
   ],

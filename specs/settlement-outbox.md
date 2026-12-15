@@ -82,7 +82,8 @@ Outbox relay (every Outbox:PollInterval, 250 ms; also woken by Postgres LISTEN/N
              no row = another relay holds it now (this lease ran out mid-batch): skip it
      publish the row to its destination with confirm (RabbitMQ publisher confirm, mandatory, message-id = the row id;
      or Kafka idempotent producer ack with acks=all), headers: event id, type, traceparent, x-attempt
-  3. success:  UPDATE outbox SET published_at = now(), leased_until = NULL WHERE id = @id AND lease_token = @token
+  3. success:  DELETE FROM outbox WHERE id = @id AND lease_token = @token AND unpublished   (spec data-retention DR4;
+               before it: UPDATE ... SET published_at = now(); published_at stays, always NULL on a live row)
                (a failure here only means the row is published again later: at-least-once)
      failure:  leave unpublished; leased_until = now() + backoff(attempts) (1 s … 60 s), also fenced by the token;
                rpg_outbox_publish_total{result=failed}
@@ -490,7 +491,8 @@ Not built, kept in this spec on purpose:
    store the current activity's `traceparent` when a row is inserted (`OutboxMessage`), keep the relay's read of it.
 2. **Pending gems and run-level verification** (8.1) belong to slice 4a.
 3. **`LISTEN/NOTIFY` relay wake-up** (7.2): a later optimisation.
-4. **Outbox retention:** published and dead-lettered rows are never purged.
+4. **Outbox retention:** ~~published and dead-lettered rows are never purged.~~ Since spec `data-retention` DR4 (slice 7b) the
+   relay deletes a row once the broker confirmed it; dead-lettered rows stay (an open alert and the redrive's input).
 5. **Known review items, accepted for now:** a reader can refill the wallet cache with a stale balance for up to 60 s after a
    grant; Redpanda events go out at about one per player per pass (per-key order); a batch can outlast the 30 s lease (each row's
    lease is renewed right before its publish, so this costs at most a duplicate, deduped on `EventId`, never a reorder); a dead-lettered RabbitMQ row leaves its session `Submitted`; the

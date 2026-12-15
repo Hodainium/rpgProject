@@ -37,6 +37,9 @@ public static class EconomyFactIds
 
     /// <summary>A gift is sent once (spec player-inbox 2.2): its id names the fact. Its claim is a GemsCredited of ledger key <c>gift:{giftId}</c>.</summary>
     public static Guid GiftSent(Guid giftId) => DeterministicIds.Of($"gift-sent:{Id(giftId)}");
+
+    /// <summary>A gift expires once (spec data-retention DR15): its id names the fact.</summary>
+    public static Guid GiftExpired(Guid giftId) => DeterministicIds.Of($"gift-expired:{Id(giftId)}");
 }
 
 /// <summary>

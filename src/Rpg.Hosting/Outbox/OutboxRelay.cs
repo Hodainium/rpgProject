@@ -18,8 +18,9 @@ public interface IOutboxMetrics
 }
 
 /// <summary>
-/// The outbox relay (spec settlement-outbox 2.1): leases rows, publishes each to its destination with a confirm, marks
-/// it published. At-least-once: a crash between the confirm and the mark publishes the row again, with the same message id.
+/// The outbox relay (spec settlement-outbox 2.1): leases rows, publishes each to its destination with a confirm, then deletes
+/// it (spec data-retention DR4: delete on confirm, instead of marking it published). At-least-once: a crash between the confirm
+/// and the delete publishes the row again, with the same message id (F3b).
 /// A permanent failure dead-letters the row at once; a transient one backs off and blocks only that row's key. Shared since
 /// spec economy-split E14: one relay per service, over its own table and sinks.
 /// </summary>
@@ -115,13 +116,13 @@ public sealed class OutboxRelay(OutboxStore store, IEnumerable<IOutboxSink> sink
                 failures = 0;
                 try
                 {
-                    await store.MarkPublishedAsync(row, clock.GetUtcNow(), ct);
+                    await store.DeleteConfirmedAsync(row, ct);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    // Delivered but not recorded: not a publish failure. The lease expires and the row goes out again with
+                    // Delivered but not deleted (F3b): not a publish failure. The lease expires and the row goes out again with
                     // the same event id (at-least-once); it must never be counted as failed or dead-lettered.
-                    logger.LogWarning("Outbox row {Id} ({Type}) was published but not marked: {Message}", row.Id, row.Type,
+                    logger.LogWarning("Outbox row {Id} ({Type}) was published but not deleted: {Message}", row.Id, row.Type,
                         ex.Message);
                 }
             }

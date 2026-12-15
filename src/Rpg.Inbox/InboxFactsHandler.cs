@@ -20,6 +20,9 @@ public static class InboxResults
     public const string BeforeCutover = "before_cutover";
     public const string Ignored = FactResults.Ignored;
 
+    /// <summary>Spec data-retention DR15: a <c>GiftSent</c> older than <c>Inbox:MailExpiry</c> (a late redrive) makes no mail.</summary>
+    public const string Expired = "expired";
+
     /// <summary>The results that made or changed something a player sees (their delay is <c>rpg_inbox_fact_delay_seconds</c>).</summary>
     public static bool Visible(string result) => result is Prompt or Added or Mail or Claimed;
 }
@@ -49,6 +52,9 @@ public static class InboxResults
 public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrations migrations, IOptions<InboxOptions> options,
     InboxMetrics metrics, TimeProvider clock) : IFactHandler
 {
+    /// <summary>Spec data-retention DR6: the table of both groups' watermarks.</summary>
+    public const string OffsetsTable = "inbox_consumer_offsets";
+
     /// <summary>Tests: runs between the commit and the return, where the consumer could die before its offset commit (F2).</summary>
     public Func<Task>? AfterCommitHook { get; set; }
 
@@ -64,7 +70,11 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
     [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}$", RegexOptions.CultureInvariant)]
     private static partial Regex DailyKey();
 
-    public async Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct)
+    public Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct) =>
+        HandleBatchAsync(batch, NoFactWatermark.Instance, ct);
+
+    public async Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, IFactWatermark watermark,
+        CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
         var results = new List<string>(batch.Count);
@@ -72,12 +82,17 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
         await using (var connection = await dataSource.OpenConnectionAsync(ct))
         await using (var transaction = await connection.BeginTransactionAsync(ct))
         {
+            // Spec data-retention DR6: a fact at or below the group's watermark was applied before.
+            var gate = await watermark.BeginAsync(connection, transaction, batch, ct);
             var cutover = await CutoverAsync(connection, transaction, ct);
             foreach (var message in batch)
             {
-                results.Add(await HandleInAsync(connection, transaction, message, cutover, ct, capped));
+                results.Add(gate.Applied(message)
+                    ? InboxResults.Duplicate
+                    : await HandleInAsync(connection, transaction, message, cutover, ct, capped));
             }
 
+            await gate.AdvanceAsync(ct);
             await transaction.CommitAsync(ct);
         }
 
@@ -313,6 +328,13 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
         }
 
         var occurred = OccurredAt(message, envelope);
+        if (occurred <= clock.GetUtcNow() - options.Value.MailExpiry)
+        {
+            // Spec data-retention DR15: its mail would already be expired (and deleted for good), and Economy refuses its claim: a
+            // late redrive never brings it back.
+            return InboxResults.Expired;
+        }
+
         if (await DuplicateAsync(connection, transaction, eventId, ct) is { } skipped)
         {
             return skipped;

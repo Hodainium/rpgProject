@@ -37,7 +37,7 @@ public class AnalyticsContractTests
         { "analytics-currency.json", Page(new CurrencyFlowStat("gems", "in", "challenge_grant", 450, 3)) },
         { "analytics-challenges.json", Page(new ChallengeStat("slime_slayer", 2, 9, 7, 1350, 1200)) },
         { "analytics-balances.json", Page(new BalanceStat("dust", 40, 5200, 90, 310, 900)) },
-        { "analytics-gifts.json", Page(new GiftStat(5, 250, 3, 150, 2, 100)) },
+        { "analytics-gifts.json", Page(new GiftStat(5, 250, 2, 100, 1, 50, 2, 100)) },
         { "analytics-flags.json", Page(new ReviewFlagRow(Player, 9, 3, 1, 42, "vlad")) },
         {
             "analytics-live.json",

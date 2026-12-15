@@ -195,7 +195,7 @@ public sealed class EconomyMonitor(NpgsqlDataSource dataSource, EconomyMigration
                            (SELECT COALESCE(sum(count), 0)::bigint FROM pack_inventory),
                            (SELECT count(*) FROM run_locks WHERE ended_at IS NULL),
                            (SELECT count(*) FROM economy_parked_events),
-                           (SELECT COALESCE(sum(gems), 0)::bigint FROM gifts WHERE claimed_at IS NULL),
+                           (SELECT COALESCE(sum(gems), 0)::bigint FROM gifts WHERE claimed_at IS NULL AND expired_at IS NULL),
                            (SELECT count(*) FROM economy_grant_parked_events)
                     """);
                 await using var reader = await command.ExecuteReaderAsync(stoppingToken);

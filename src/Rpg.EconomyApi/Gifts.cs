@@ -203,7 +203,7 @@ public static class Gifts
 
     private static async Task<IResult> ClaimAsync(HttpContext context, GiftClaimRequest? request, NpgsqlDataSource data,
         EconomyMigrations migrations, EconomyAccounts accounts, WalletCache wallets, IOptions<SettlementOptions> settlement,
-        EconomyMetrics metrics, TimeProvider clock, CancellationToken ct)
+        IOptions<EconomyOptions> economy, EconomyMetrics metrics, TimeProvider clock, CancellationToken ct)
     {
         if (request is null || request.RequestKey == Guid.Empty || request.Session is null or < 1)
         {
@@ -220,7 +220,7 @@ public static class Gifts
         var watch = Stopwatch.StartNew();
         await migrations.EnsureMigratedAsync(ct);
         var result = await ClaimInAsync(data, accounts, player.Id, player.Name, request, clock.GetUtcNow(), ct,
-            paused: !settlement.Value.Enabled);
+            paused: !settlement.Value.Enabled, giftExpiry: economy.Value.GiftExpiry);
         metrics.CardActionDuration(ClaimKind, watch.Elapsed);
         if (result is null)
         {
@@ -234,6 +234,11 @@ public static class Gifts
 
         if (result.Problem is { } problem)
         {
+            if (problem.Failure == CardFailure.GiftExpired)
+            {
+                metrics.GiftClaim("expired", 0, 0);
+            }
+
             metrics.CardActionRefused(ClaimKind, problem.Failure.ToString());
             return CardEndpoints.Problem(context, problem);
         }
@@ -255,13 +260,18 @@ public static class Gifts
     }
 
     /// <summary>
-    /// One transaction under the account lock: the replay by request key, the session fence, then each gift paid once
+    /// One transaction under the account lock: the replay by request key, the session fence, the expiry, then each gift paid once
     /// (<c>claimed_at IS NULL</c> and the caller's, then the ledger key). <paramref name="paused"/> (settlement off): a stored answer
-    /// still replays, anything new returns null and changes nothing. Public for the tests.
+    /// still replays, anything new returns null and changes nothing. Spec data-retention DR15: when one of the caller's unclaimed gifts
+    /// asked for is older than <paramref name="giftExpiry"/> (or already marked expired), the whole claim is refused 1705 and nothing
+    /// is paid; the expiry is decided here, from the gift's sending time and Economy's clock, never by the Inbox (F13). Public for the
+    /// tests.
     /// </summary>
     public static async Task<CardResult<GiftClaimResponse>?> ClaimInAsync(NpgsqlDataSource data, AccountSchema accounts, Guid playerId,
-        string playerName, GiftClaimRequest request, DateTimeOffset now, CancellationToken ct, bool paused = false)
+        string playerName, GiftClaimRequest request, DateTimeOffset now, CancellationToken ct, bool paused = false,
+        TimeSpan? giftExpiry = null)
     {
+        var expiredBefore = (now - (giftExpiry ?? new EconomyOptions().GiftExpiry)).ToUniversalTime();
         var ids = request.GiftIds.Distinct().Order().ToList();
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
             ClaimKind + "|" + string.Join(",", ids.Select(id => id.ToString("D"))))));
@@ -299,6 +309,28 @@ public static class Gifts
             return null;   // rolled back with the transaction: not even the account row is left
         }
 
+        // DR15, F13: every unclaimed gift of the caller asked for, locked, young or not (the gift_expiry rule locks them too, with SKIP
+        // LOCKED), so a gift ends either claimed or expired, never both, and one young now cannot be expired under the claim. One past its expiry refuses the whole claim: nothing is paid, nothing is stored
+        // under the request key (a retry is refused the same way). Gifts claimed before, unknown or someone else's are not looked at
+        // here: they stay "already" below (F15).
+        await using (var expired = new NpgsqlCommand(
+                         """
+                         SELECT count(*) FILTER (WHERE e.past) FROM (
+                           SELECT (expired_at IS NOT NULL OR created_at <= $3) AS past FROM gifts
+                           WHERE gift_id = ANY($1) AND player_id = $2 AND claimed_at IS NULL
+                           FOR UPDATE) AS e
+                         """, connection, transaction))
+        {
+            expired.Parameters.Add(new NpgsqlParameter { Value = ids.ToArray() });
+            expired.Parameters.Add(new NpgsqlParameter { Value = playerId });
+            expired.Parameters.Add(new NpgsqlParameter { Value = expiredBefore });
+            if (await expired.ExecuteScalarAsync(ct) is > 0L)
+            {
+                return CardResult<GiftClaimResponse>.Fail(CardFailure.GiftExpired,
+                    "A gift asked for has expired (gifts can be claimed for 30 days after they are sent); nothing was claimed.");
+            }
+        }
+
         var claimed = new List<Guid>();
         var already = new List<Guid>();
         var gems = 0;
@@ -308,12 +340,17 @@ public static class Gifts
         {
             int amount;
             await using (var take = new NpgsqlCommand(
-                             "UPDATE gifts SET claimed_at = $3 WHERE gift_id = $1 AND player_id = $2 AND claimed_at IS NULL RETURNING gems",
+                             """
+                             UPDATE gifts SET claimed_at = $3
+                             WHERE gift_id = $1 AND player_id = $2 AND claimed_at IS NULL AND expired_at IS NULL AND created_at > $4
+                             RETURNING gems
+                             """,
                              connection, transaction))
             {
                 take.Parameters.Add(new NpgsqlParameter { Value = giftId });
                 take.Parameters.Add(new NpgsqlParameter { Value = playerId });
                 take.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
+                take.Parameters.Add(new NpgsqlParameter { Value = expiredBefore });
                 if (await take.ExecuteScalarAsync(ct) is not int held)
                 {
                     already.Add(giftId);   // claimed before, unknown, or someone else's: never told apart (F15)

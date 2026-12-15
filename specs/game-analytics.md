@@ -838,7 +838,7 @@ endpoint (goldens `analytics-leaderboard.json`, `analytics-backfill.json`). `src
 `src/Rpg.Verification`: `RunFacts.BackfillRunAsync` (3.2a, below), its writers now report whether they wrote a row,
 `FactIds.BackfillActionsRow` / `BackfillVerifiedRow`. `src/Rpg.GameServerApi`: `Ops/FactBackfill.cs` (`FactBackfill`, a
 `BackgroundService` on every instance; `BackfillOptions` = section `Backfill` of 3.8 plus `Enabled` and `IdlePoll` (5 s);
-`BackfillEndpoints`: `POST [?force=true]` and `GET /api/v1/admin/analytics/backfill`, `ops-admin`), migration
+`BackfillEndpoints`: `POST` (`?force=true` refused since `data-retention` DR4) and `GET /api/v1/admin/analytics/backfill`, `ops-admin`), migration
 `0017_fact_backfill.sql` (one row: state, last run id, counts, paused, times). `tools/analytics_rebuild.sh` (2.5). Compose:
 `redpanda-console` (v3.15.0) under `observability` on 127.0.0.1:8088 (G21); the `analytics` service gets
 `ConnectionStrings__Redis` and waits for Redis. `tools/e2e.sh` and `tools/dev_stack.sh` give each Analytics instance its own
@@ -877,7 +877,8 @@ live-counters row is gone and the leaderboards row names the four boards.
   (retention, 7b) or rows whose boundaries moved because a later rollback voided an action before the cutoff, and those
   messages keep their live ids, so consumers drop them as duplicates.
 - **The job:** `POST` starts it, or resumes it after a restart (running: no change); on a finished job it answers 409 with
-  the status, and `?force=true` runs it again from the first run (writing only what is missing, above). Each batch holds
+  the status, ~~and `?force=true` runs it again from the first run (writing only what is missing, above)~~ (since spec
+  `data-retention` DR4 `?force=true` is refused with 400: sent outbox rows are deleted, so a rerun would send every fact again). Each batch holds
   the job row `FOR UPDATE SKIP LOCKED` and commits its facts with its progress, so instances never run the same batch and a
   restart resumes after the last run. The job waits (Throttled, status Paused) until the cutover plus its margin has passed:
   the margin covers old-build instances that still accept uploads without facts.

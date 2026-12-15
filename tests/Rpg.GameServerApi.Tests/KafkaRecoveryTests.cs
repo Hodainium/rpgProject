@@ -81,6 +81,7 @@ public class KafkaRecoveryTests : IAsyncLifetime
             "SELECT count(*) FROM outbox WHERE published_at IS NULL") == 0L, "the outbox to drain", TimeSpan.FromSeconds(60));
 
         Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox WHERE dead_lettered_at IS NOT NULL"));
+        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));   // spec data-retention F7: it ends empty
         using var probe = KafkaProbe.For(factory);
         var messages = probe.Read(atLeast: 3);
         // At-least-once: a send that timed out on the client may still have reached the broker before the pause, so a row

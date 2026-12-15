@@ -6,6 +6,7 @@ using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Inbox;
 using Rpg.Contracts.Serialization;
 using Rpg.GameServerApi.Tests.Infrastructure;
+using Rpg.Hosting.Retention;
 using Rpg.Inbox.Tests.Infrastructure;
 using static Rpg.Inbox.Tests.Infrastructure.EconomyFactsTopic;
 
@@ -323,9 +324,12 @@ public class InboxApiTests(StackFixture stack)
         Assert.Contains($"\"errorCode\":{ApiErrors.ServiceAccountNotAPlayer}", await summary.Content.ReadAsStringAsync(Ct));
     }
 
-    /// <summary>I12: acknowledged prompts past Inbox:PromptRetention are swept; waiting ones and newer ones stay.</summary>
+    /// <summary>
+    /// I12, spec data-retention DR11: acknowledged prompts past Inbox:PromptRetention are deleted by the retention job's prompts
+    /// rule; waiting ones and newer ones stay.
+    /// </summary>
     [Fact]
-    public async Task TheSweep_DeletesOldAcknowledgedPrompts()
+    public async Task TheRetentionPass_DeletesOldAcknowledgedPrompts()
     {
         await using var factory = await MigratedAsync(stack);
         var player = Guid.NewGuid();
@@ -333,9 +337,9 @@ public class InboxApiTests(StackFixture stack)
         await factory.ExecuteAsync("UPDATE inbox_prompts SET acked_at = now() - interval '31 days' WHERE challenge_id = 'a'");
         await factory.ExecuteAsync("UPDATE inbox_prompts SET acked_at = now() - interval '1 day' WHERE challenge_id = 'b'");
 
-        var swept = await factory.Services.GetRequiredService<InboxStore>().SweepAsync(TimeSpan.FromDays(30), DateTimeOffset.UtcNow, Ct);
+        var pass = await factory.Services.GetRequiredService<RetentionHost>().RunPassAsync(Ct);
 
-        Assert.Equal(1, swept);
+        Assert.Equal(1, pass.Count("prompts", RetentionResults.Deleted));
         Assert.Equal(2L, await factory.ScalarAsync<long>("SELECT count(*) FROM inbox_prompts"));
     }
 }

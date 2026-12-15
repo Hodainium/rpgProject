@@ -24,6 +24,7 @@ extends DemoMenuFrame
 @export var wait_text: String = "Claiming…"
 @export var reconnecting_text: String = "Reconnecting to the server…"
 @export var paused_text: String = "Claiming is paused right now."
+@export var expired_text: String = "That gift has expired (gifts last 30 days)."
 @export var gave_up_text: String = "We couldn't confirm your claim. Your gems and mail show what the server has."
 @export var claimed_line_text: String = "Claimed %d gems."   # only without a splash scene
 ## Claim splash (user, 2026-12-09): the window a claim that paid gems shows (the notice window) and its content.
@@ -224,6 +225,10 @@ func claim(ids: Array) -> Dictionary:
 			_say(gave_up_text)
 	elif CardAccount.code_of(answer) == CardAccount.CLAIMS_PAUSED:
 		_refuse(paused_text)
+	elif CardAccount.code_of(answer) == CardAccount.GIFT_EXPIRED:   # spec data-retention DR15: not an error, the mail is gone
+		await refresh()
+		if is_instance_valid(self):
+			_say(expired_text)
 	elif CardAccount.code_of(answer) != ServerLink.ACCOUNT_SESSION_REPLACED:   # that one is the pop-up's
 		await refresh()
 		if is_instance_valid(self):

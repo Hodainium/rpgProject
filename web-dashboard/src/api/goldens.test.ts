@@ -5,9 +5,12 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import config from './goldens/dashboard-config.json';
 import feed from './goldens/feed.json';
+import gifts from './goldens/gifts.json';
 import leaderboard from './goldens/leaderboard.json';
 import now from './goldens/now.json';
-import { dashboardConfigSchema, feedItemSchema, feedKinds, feedSchema, leaderboardEntrySchema, leaderboardSchema, nowSchema } from './schemas';
+import {
+  areaRowSchemas, dashboardConfigSchema, feedItemSchema, feedKinds, feedSchema, leaderboardEntrySchema, leaderboardSchema, nowSchema,
+} from './schemas';
 
 const keys = (schema: z.ZodObject) => Object.keys(schema.shape).sort();
 const sameFields = (value: object, schema: z.ZodObject) => expect(Object.keys(value).sort()).toEqual(keys(schema));
@@ -30,6 +33,12 @@ describe('goldens', () => {
     expect(parsed.entries.map((e) => e.displayName)).toEqual(['vlad', null]);
     sameFields(leaderboard, leaderboardSchema);
     for (const entry of leaderboard.entries) sameFields(entry, leaderboardEntrySchema);
+  });
+
+  // Spec data-retention DR15: the gifts row gains expired and gemsExpired.
+  it('gifts.json parses, with the expired gifts', () => {
+    expect(areaRowSchemas.gifts.parse(gifts).expired).toBe(1);
+    sameFields(gifts, areaRowSchemas.gifts);
   });
 
   it('dashboard-config.json parses', () => {

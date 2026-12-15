@@ -66,6 +66,28 @@ public class PayoutTests(StackFixture stack)
         Assert.Equal(1L, await factory.ScalarAsync<long>("SELECT count(*) FROM completion_marks"));
     }
 
+    /// <summary>
+    /// Spec data-retention F5 (acceptance 1, 2): a fact redelivered after its processed row was purged (a group reset) is skipped by
+    /// the group's watermark, which the batch transaction raised; nothing is paid twice.
+    /// </summary>
+    [Fact]
+    public async Task Payout_RedeliveredAfterThePurge_IsSkippedByTheWatermark()
+    {
+        await using var factory = await RulesAsync(stack);
+        var player = Guid.NewGuid();
+        var watermark = factory.Services.GetRequiredService<FactWatermark<RunFactsHandler>>();
+        var fact = KafkaFacts.Verified(player, Guid.NewGuid(), 2, Lich) with { Offset = 41, HighWatermark = 100 };
+
+        Assert.Equal([FactResults.Processed], await factory.Handler.HandleBatchAsync([fact], watermark, Ct));
+        await factory.ExecuteAsync("DELETE FROM economy_processed_events");
+        var again = await factory.Handler.HandleBatchAsync([fact], watermark, Ct);
+
+        Assert.Equal([FactResults.Duplicate], again);
+        Assert.Equal(10, await WalletAsync(factory, player));
+        Assert.Equal(41L, await factory.ScalarAsync<long>(
+            "SELECT applied_offset FROM economy_consumer_offsets WHERE topic = $1 AND partition = 0", fact.Topic));
+    }
+
     /// <summary>F3 (acceptance scenario 1): a fact delivered twice is skipped by its id; without that guard the mark and key hold.</summary>
     [Fact]
     public async Task Payout_DuplicateFact_PaysOnce()
