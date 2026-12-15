@@ -48,13 +48,24 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
     public FakeEconomy Challenges { get; } = new();
 
     /// <summary>
-    /// A token for a test player (the same id for the same name). Names listed under <c>Test:Admins</c> in this factory's
-    /// settings carry the economy-admin and ops-admin realm roles (they replace the old <c>Auth:DevAdmins</c>).
+    /// A token for a test player, with this factory's id for the name (<see cref="PlayerIdFor"/>). Names listed under
+    /// <c>Test:Admins</c> in this factory's settings carry the economy-admin and ops-admin realm roles (they replace the old
+    /// <c>Auth:DevAdmins</c>).
     /// </summary>
     public TestToken TokenFor(string name) => TestTokens.Issue(name,
         settings?.Any(kv => kv.Key.StartsWith("Test:Admins:", StringComparison.Ordinal) && kv.Value == name) == true
             ? [PlayerAuth.EconomyAdminRole, PlayerAuth.OpsAdminRole]
-            : []);
+            : [], playerId: PlayerIdFor(name));
+
+    /// <summary>
+    /// A random salt per factory: "alice" is a different player in every factory. Factories share one Redis, whose per-player
+    /// keys (the current run, its summary) would otherwise leak from one test into the next, and the test order decides which
+    /// (it follows the test assembly's path). Random, not a counter, so no id depends on the order again.
+    /// </summary>
+    public Guid PlayerSalt { get; } = Guid.NewGuid();
+
+    /// <summary>The player id this factory's tokens carry for <paramref name="name"/>: use it wherever a test expects a player's id.</summary>
+    public Guid PlayerIdFor(string name) => TestTokens.IdOf($"{PlayerSalt:N}|{name}");
 
     /// <summary>
     /// Deletes this factory's topics after the host stopped: the shared broker caps partitions by memory, and a full run starts

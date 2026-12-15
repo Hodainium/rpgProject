@@ -67,6 +67,25 @@ public class RunTests(StackFixture stack)
         Assert.NotEqual(first.FloorSeed, second.FloorSeed);
     }
 
+    /// <summary>
+    /// Test isolation: factories share one Redis, so "alice" must be a different player in each, or one test's cached current run
+    /// shows up in the next (it did, in an order that follows the test assembly's path).
+    /// </summary>
+    [Fact]
+    public async Task ThePlayerOfOneFactory_IsNotThePlayerOfAnother()
+    {
+        await using var first = await ApiFactory.RunsAsync(stack);
+        var alice = await ClientAsync(first, "alice");
+        var run = await alice.StartFencedRunAsync(Start, Ct);
+        Assert.Equal(run.RunId, (await alice.GetCurrentRunAsync(Ct))?.RunId);   // the pointer, cached in the shared Redis
+        await alice.GetRunAsync(run.RunId, Ct);                                    // and the summary
+
+        await using var second = await ApiFactory.RunsAsync(stack);
+
+        Assert.NotEqual(first.PlayerIdFor("alice"), second.PlayerIdFor("alice"));
+        Assert.Null(await (await ClientAsync(second, "alice")).GetCurrentRunAsync(Ct));
+    }
+
     [Fact]
     public async Task StartRun_UnknownRuleset_Rejected()
     {
@@ -190,7 +209,7 @@ public class RunTests(StackFixture stack)
         var alice = await ClientAsync(factory, "alice");
         var run = await alice.StartFencedRunAsync(Start, Ct);
         // Spec player-auth F3: a token signed by a key the realm does not publish.
-        var forged = TestTokens.Create(TestTokens.IdOf("alice").ToString("D"), "alice", [],
+        var forged = TestTokens.Create(factory.PlayerIdFor("alice").ToString("D"), "alice", [],
             signing: new Microsoft.IdentityModel.Tokens.SigningCredentials(TestTokens.OtherKey,
                 Microsoft.IdentityModel.Tokens.SecurityAlgorithms.RsaSha256));
 

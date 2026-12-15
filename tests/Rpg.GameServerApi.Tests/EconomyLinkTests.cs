@@ -51,7 +51,7 @@ public class EconomyLinkTests(StackFixture stack)
         var sent = JsonSerializer.Deserialize<RunStartCheckRequest>(call.Body!, RpgJson.Options)!;
         Assert.Equal(Guid.Parse(run.RunId), sent.RunId);
         Assert.Equal(7, sent.RunId.Version);
-        Assert.Equal(factory.Economy.SessionOf(TestTokens.IdOf("alice")), sent.Session);
+        Assert.Equal(factory.Economy.SessionOf(factory.PlayerIdFor("alice")), sent.Session);
         Assert.Equal(["warrior", "cleric"], sent.CharacterIds);
         Assert.Equal("alice", sent.DisplayName);
     }
@@ -78,7 +78,7 @@ public class EconomyLinkTests(StackFixture stack)
     public async Task RunStart_EconomysRefusals_1412_1409_WriteNothing()
     {
         await using var factory = await ApiFactory.RunsAsync(stack);
-        var player = TestTokens.IdOf("alice");
+        var player = factory.PlayerIdFor("alice");
         var client = await ClientAsync(factory, "alice");
         var session = await client.SessionAsync(Ct);
         factory.Economy.NewSession(player);   // a login elsewhere
@@ -110,7 +110,7 @@ public class EconomyLinkTests(StackFixture stack)
 
         Assert.Equal((HttpStatusCode.ServiceUnavailable, ApiErrors.ServiceUnavailable), (refused.StatusCode, refused.ErrorCode));
         Assert.Equal(TimeSpan.FromSeconds(5), refused.RetryAfter);
-        Assert.Equal(0, await RunsAsync(factory, TestTokens.IdOf("alice")));
+        Assert.Equal(0, await RunsAsync(factory, factory.PlayerIdFor("alice")));
     }
 
     /// <summary>
@@ -163,10 +163,10 @@ public class EconomyLinkTests(StackFixture stack)
         await ExecuteAsync(factory, $"UPDATE runs SET status = 'Verifying' WHERE run_id = '{first.RunId}'");
         int Starts() => factory.Economy.Requests.Count(r => r.PathAndQuery.EndsWith("/run-start", StringComparison.Ordinal));
         var starts = Starts();
-        var session = factory.Economy.SessionOf(TestTokens.IdOf("alice"));
+        var session = factory.Economy.SessionOf(factory.PlayerIdFor("alice"));
 
         var refused = await RefusedAsync(() => client.StartRunAsync(Start with { Session = session }, Ct));
-        factory.Economy.NewSession(TestTokens.IdOf("alice"));   // a login elsewhere: the stale device hears 1412 first (review)
+        factory.Economy.NewSession(factory.PlayerIdFor("alice"));   // a login elsewhere: the stale device hears 1412 first (review)
         var replaced = await RefusedAsync(() => client.StartRunAsync(Start with { Session = session }, Ct));
 
         Assert.Equal((HttpStatusCode.Conflict, ApiErrors.RunNotActive), (refused.StatusCode, refused.ErrorCode));
@@ -182,7 +182,7 @@ public class EconomyLinkTests(StackFixture stack)
     public async Task RunStart_OlderThanAStoredRun_IsSuperseded_AndAbandonsNothing()
     {
         await using var factory = await ApiFactory.RunsAsync(stack);
-        var player = TestTokens.IdOf("alice");
+        var player = factory.PlayerIdFor("alice");
         var client = await ClientAsync(factory, "alice");
         var session = await client.SessionAsync(Ct);
         var newer = Guid.CreateVersion7(DateTimeOffset.UtcNow.AddMinutes(5));   // what a start a moment later would have made
@@ -213,7 +213,7 @@ public class EconomyLinkTests(StackFixture stack)
     {
         await using var factory = await ApiFactory.RunsAsync(stack,
             settings: new Dictionary<string, string?> { ["Economy:RunWriteTimeout"] = "00:00:01" });
-        var player = TestTokens.IdOf("alice");
+        var player = factory.PlayerIdFor("alice");
         var client = await ClientAsync(factory, "alice");
         var session = await client.SessionAsync(Ct);
         await ExecuteAsync(factory, $"INSERT INTO players VALUES ('{player}', 'alice', now()) ON CONFLICT DO NOTHING");
@@ -304,7 +304,7 @@ public class EconomyLinkTests(StackFixture stack)
     public async Task Abandon_FenceCall()
     {
         await using var factory = await ApiFactory.RunsAsync(stack);
-        var player = TestTokens.IdOf("alice");
+        var player = factory.PlayerIdFor("alice");
         var client = await ClientAsync(factory, "alice");
         var run = await client.StartFencedRunAsync(Start, Ct);
         var session = factory.Economy.SessionOf(player);
@@ -343,7 +343,7 @@ public class EconomyLinkTests(StackFixture stack)
 
         var stranger = await RefusedAsync(() => other.AbandonRunAsync(run.RunId, Ct));
         await ExecuteAsync(factory, $"UPDATE runs SET status = 'Lost', ended_at = now() WHERE run_id = '{run.RunId}'");
-        var session = factory.Economy.SessionOf(TestTokens.IdOf("alice"));
+        var session = factory.Economy.SessionOf(factory.PlayerIdFor("alice"));
         var fences = factory.Economy.RequestsTo("/internal/").Count(r => r.PathAndQuery.EndsWith("/fence", StringComparison.Ordinal));
         factory.Economy.Down = true;   // review: Runs' own answer comes first, never a 503 asking for a retry
         var ended = await RefusedAsync(() => client.AbandonRunAsync(run.RunId, new RunAbandonRequest(session), Ct));
@@ -360,7 +360,7 @@ public class EconomyLinkTests(StackFixture stack)
         await using var factory = await ApiFactory.RunsAsync(stack);
         var client = await ClientAsync(factory, "alice");
         var run = await client.StartFencedRunAsync(Start, Ct);
-        var session = factory.Economy.SessionOf(TestTokens.IdOf("alice"));
+        var session = factory.Economy.SessionOf(factory.PlayerIdFor("alice"));
 
         await client.AbandonRunAsync(run.RunId, new RunAbandonRequest(session), Ct);   // its 204 is lost
         await client.AbandonRunAsync(run.RunId, new RunAbandonRequest(session), Ct);
@@ -388,7 +388,7 @@ public class EconomyLinkTests(StackFixture stack)
 
         Assert.Equal((HttpStatusCode.ServiceUnavailable, ApiErrors.ServiceUnavailable), (refused.StatusCode, refused.ErrorCode));
         Assert.NotNull(refused.RetryAfter);
-        Assert.Equal(0, await RunsAsync(factory, TestTokens.IdOf("alice")));
+        Assert.Equal(0, await RunsAsync(factory, factory.PlayerIdFor("alice")));
     }
 
     /// <summary>E2: an economy path is forwarded as it is (method, path, query, body, the player's token) and Economy's answer passed back.</summary>
@@ -444,7 +444,7 @@ public class EconomyLinkTests(StackFixture stack)
     public async Task Proxy_DoesNotRouteInternal()
     {
         await using var factory = await ApiFactory.RunsAsync(stack);
-        var player = TestTokens.IdOf("alice");
+        var player = factory.PlayerIdFor("alice");
         using var http = factory.CreateClient();
         http.DefaultRequestHeaders.Authorization = new("Bearer", factory.TokenFor("alice").AccessToken);
 

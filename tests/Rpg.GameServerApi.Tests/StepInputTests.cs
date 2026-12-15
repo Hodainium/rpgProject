@@ -84,7 +84,7 @@ public class StepInputTests(StackFixture stack)
         using var notTheVerifiers = await verifier.GetAsync($"/internal/v1/runs/{run.RunId}", Ct);
 
         Assert.Equal((Guid.Parse(run.RunId), RunStatus.Active, (DateTimeOffset?)null), (found!.RunId, found.Status, found.EndedAt));
-        Assert.Equal(TestTokens.IdOf("alice"), found.PlayerId);
+        Assert.Equal(factory.PlayerIdFor("alice"), found.PlayerId);
         Assert.Equal(HttpStatusCode.NotFound, notFound.StatusCode);
         Assert.Equal("application/problem+json", notFound.Content.Headers.ContentType?.MediaType);
         Assert.Contains($"\"runId\":\"{missing:D}\"", await notFound.Content.ReadAsStringAsync(Ct));
