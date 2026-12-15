@@ -71,7 +71,7 @@ public class OutboxTests(StackFixture stack)
 
         Assert.Equal((2, 1, 0), (first, second, third));  // a2 waits for a1: a key's rows never overtake each other
         Assert.Equal(["a1", "b1", "a2"], sink.Published.Select(r => r.Type));
-        Assert.Equal(3L, await ScalarAsync(factory, "SELECT count(*) FROM outbox WHERE published_at IS NOT NULL"));
+        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));   // spec data-retention DR4: deleted on confirm
     }
 
     [Fact]
@@ -157,13 +157,16 @@ public class OutboxTests(StackFixture stack)
         var sink = new FakeSink(OutboxDestination.Kafka);
         var relay = Relay(factory, sink);
         var id = await InsertAsync(factory, "a", "a1");
-        await relay.RunOnceAsync(Ct);
 
-        // The publish was confirmed but the process died before published_at was written.
-        await ExecuteAsync(factory, "UPDATE outbox SET published_at = NULL, leased_until = NULL");
+        // Spec data-retention F3b: the publish was confirmed but the process died before its delete; once the dead relay's lease
+        // expires the row is taken as it was.
+        var restore = await LoseTheDeleteAsync(factory);
+        await relay.RunOnceAsync(Ct);
+        await restore();
         await relay.RunOnceAsync(Ct);
 
         Assert.Equal([id, id], sink.Published.Select(r => r.Id));  // F11: at-least-once, same id, consumers dedupe
+        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));
     }
 
     [Fact]
@@ -210,8 +213,9 @@ public class OutboxTests(StackFixture stack)
     }
 
     /// <summary>
-    /// Review fix (lease fencing): once a lease ran out and another relay leased the row, the first relay's renew, mark,
-    /// retry, release and dead letter all touch nothing; only the current holder's do.
+    /// Review fix (lease fencing): once a lease ran out and another relay leased the row, the first relay's renew, delete on
+    /// confirm, retry, release and dead letter all touch nothing; only the current holder's do. Spec data-retention F3: the
+    /// confirmed delete is fenced like the mark it replaced, and the current holder's removes the row.
     /// </summary>
     [Fact]
     public async Task ARelayWhoseLeaseRanOut_CanNeitherPublishNorUpdateTheRow()
@@ -225,21 +229,23 @@ public class OutboxTests(StackFixture stack)
 
         Assert.NotEqual(stale.LeaseToken, current.LeaseToken);
         Assert.False(await store.RenewAsync(stale, now.AddMinutes(1), Ct));
-        Assert.Equal(0, await store.MarkPublishedAsync(stale, now, Ct));
+        Assert.Equal(0, await store.DeleteConfirmedAsync(stale, Ct));
         Assert.Equal(0, await store.ScheduleRetryAsync(stale, now.AddMinutes(5), Ct));
         Assert.Equal(0, await store.ReleaseAsync([stale], Ct));
         Assert.Equal(0, await store.DeadLetterAsync(stale, "stale", now, Ct));
         Assert.Equal(2L, await ScalarAsync(factory, "SELECT attempts::bigint FROM outbox"));   // the stale release took nothing back
 
         Assert.True(await store.RenewAsync(current, now.AddMinutes(1), Ct));
-        Assert.Equal(1, await store.MarkPublishedAsync(current, now, Ct));
+        Assert.Equal(1, await store.DeleteConfirmedAsync(current, Ct));
         Assert.False(await store.RenewAsync(current, now.AddMinutes(1), Ct));                // published: nothing left to hold
+        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));          // DR4: deleted on confirm
     }
 
     /// <summary>
     /// Spec kafka-jobs 2 step 3: a step job goes to verify.steps with the key runId:stepNo, the outbox row's id as its
     /// message-id, x-attempt 0 and the publish span's traceparent. A relay crash between the delivery report and the mark
-    /// produces it again with the same message-id (at-least-once; the worker's step guard makes the repeat a duplicate).
+    /// produces it again with the same message-id (at-least-once; the worker's step guard makes the repeat a duplicate). Since spec
+    /// data-retention DR4 the crash falls between the delivery report and the delete.
     /// </summary>
     [Fact]
     public async Task AKafkaJob_CarriesItsKeyAndOutboxId_AndARelayCrashSendsItAgainWithTheSameId()
@@ -258,8 +264,9 @@ public class OutboxTests(StackFixture stack)
         var id = await InsertJobAsync(factory, run, 3);
         var relay = factory.Services.GetRequiredService<OutboxRelay>();
 
+        var restore = await LoseTheDeleteAsync(factory);
         Assert.Equal(1, await relay.RunOnceAsync(Ct));
-        await ExecuteAsync(factory, "UPDATE outbox SET published_at = NULL, leased_until = NULL");   // the mark never happened
+        await restore();                                                                              // the delete never happened
         Assert.Equal(1, await relay.RunOnceAsync(Ct));
 
         var messages = probe.Read(atLeast: 2);
@@ -364,7 +371,7 @@ public class OutboxTests(StackFixture stack)
         var run = Guid.NewGuid();
         var ids = new List<Guid> { await InsertJobAsync(factory, run, 0) };
         Assert.Equal(1, await relay.RunOnceAsync(Ct));
-        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox WHERE published_at IS NULL"));
+        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));   // DR4: deleted on confirm
 
         await Docker("pause", stack.Redpanda.Id);
         try
@@ -399,7 +406,7 @@ public class OutboxTests(StackFixture stack)
         // is needed (the aggregator joins the verdicts). The relay still published them in seq order.
         Assert.Equal(ids.Order(), received.Select(m => Guid.Parse(m.MessageId!)).Distinct().Order());
         Assert.Equal([0, 1, 2, 3], received.DistinctBy(m => m.MessageId).Select(m => m.Job!.StepNo).Order());
-        Assert.Equal(ids.Select(id => id.ToString("D")), await ListPublishedAsync(factory));
+        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));   // spec data-retention F7: it ends empty
     }
 
     // ---- helpers ----
@@ -471,8 +478,7 @@ public class OutboxTests(StackFixture stack)
 
         Assert.Equal(1, published);  // F11: no parent span, no failure, no retry
         Assert.Equal(["plain"], sink.Published.Select(r => r.Type));
-        Assert.Equal(0L, await ScalarAsync(factory, "SELECT attempts::bigint FROM outbox") - 1);
-        Assert.Equal(1L, await ScalarAsync(factory, "SELECT count(*) FROM outbox WHERE published_at IS NOT NULL AND dead_lettered_at IS NULL"));
+        Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));   // published and deleted (DR4)
     }
 
     private static OutboxRelay Relay(ApiFactory factory, FakeSink sink, OutboxOptions? options = null) =>
@@ -507,19 +513,16 @@ public class OutboxTests(StackFixture stack)
         return id;
     }
 
-    /// <summary>The outbox row ids in the order the relay marked them published.</summary>
-    private static async Task<List<string>> ListPublishedAsync(ApiFactory factory)
+    /// <summary>
+    /// Spec data-retention F3b: the next pass's deletes are lost, as when the relay dies between the broker's confirm and its delete.
+    /// Copies the outbox as it is now (the rows <paramref name="where"/> names); the returned call puts the copied rows back (unleased,
+    /// as once the dead relay's lease ran out).
+    /// </summary>
+    internal static async Task<Func<Task>> LoseTheDeleteAsync(ApiFactory factory, string where = "true")
     {
-        await using var command = factory.Services.GetRequiredService<NpgsqlDataSource>().CreateCommand(
-            "SELECT id::text FROM outbox WHERE published_at IS NOT NULL ORDER BY published_at, seq");
-        var ids = new List<string>();
-        await using var reader = await command.ExecuteReaderAsync(Ct);
-        while (await reader.ReadAsync(Ct))
-        {
-            ids.Add(reader.GetString(0));
-        }
-
-        return ids;
+        await ExecuteAsync(factory, $"DROP TABLE IF EXISTS outbox_lost; CREATE TABLE outbox_lost AS SELECT * FROM outbox WHERE {where}");
+        return () => ExecuteAsync(factory,
+            "INSERT INTO outbox OVERRIDING SYSTEM VALUE SELECT * FROM outbox_lost ON CONFLICT DO NOTHING; DROP TABLE outbox_lost");
     }
 
     private static async Task ExecuteAsync(ApiFactory factory, string sql)

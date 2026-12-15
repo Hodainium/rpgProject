@@ -79,6 +79,12 @@ public class EconomyFactContractTests
                 new GemsCredited(150, 325, GemsCreditedReasons.ChallengeGrant, "slime_slayer", null, null, "2026-W50", null, 20,
                     Tier: 2), RunId)
         },
+        // Spec data-retention DR15: a gift never claimed, recorded as expired by Economy's gift_expiry rule.
+        {
+            "economy-fact-gift-expired.v1.json",
+            Envelope(EconomyFactTypes.GiftExpired, "0a6c3b2d-1e4f-5a07-8b19-2c3d4e5f6a7b",
+                new GiftExpired(Gift, 50, new DateTimeOffset(2026, 11, 7, 9, 30, 15, 125, TimeSpan.Zero), At))
+        },
     };
 
     private static readonly Guid Gift = Guid.Parse("019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a88");
@@ -121,7 +127,7 @@ public class EconomyFactContractTests
     {
         Assert.Equal("economy.facts", EconomyFactTopics.EconomyFacts);
         Assert.Equal(["GemsCredited", "PackBought", "PackOpened", "PackRefunded", "CardDusted", "CardCrafted", "PlayerSessionStarted",
-            "GiftSent"], EconomyFactTypes.All);
+            "GiftSent", "GiftExpired"], EconomyFactTypes.All);
         Assert.Equal(("completion_mark", "challenge_grant", "refund", "admin_grant", "gift_claim"),
             (GemsCreditedReasons.CompletionMark, GemsCreditedReasons.ChallengeGrant, GemsCreditedReasons.Refund,
              GemsCreditedReasons.AdminGrant, GemsCreditedReasons.GiftClaim));
@@ -138,6 +144,7 @@ public class EconomyFactContractTests
         { EconomyFactTypes.CardCrafted, typeof(FactEnvelope<CardCrafted>) },
         { EconomyFactTypes.PlayerSessionStarted, typeof(FactEnvelope<PlayerSessionStarted>) },
         { EconomyFactTypes.GiftSent, typeof(FactEnvelope<GiftSent>) },
+        { EconomyFactTypes.GiftExpired, typeof(FactEnvelope<GiftExpired>) },
     };
 
     [Theory]

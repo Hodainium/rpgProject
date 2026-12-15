@@ -350,6 +350,104 @@
         },
         "overrides": []
       }
+    },
+    {
+      "id": 15,
+      "type": "row",
+      "title": "Retention (spec data-retention 5)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 56
+      },
+      "panels": []
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Retention: rows per rule and backlog",
+      "description": "What each of this service's rules did per hour, and the rows each still has to do (counted up to 100,000).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 57
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (rule, result) (increase(rpg_retention_rows_total{service=\"analytics\"}[1h]))",
+          "legendFormat": "{{rule}} {{result}} / h"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (rule) (rpg_retention_backlog{service=\"analytics\"})",
+          "legendFormat": "backlog {{rule}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Retention: pass time (p95) and since the last pass",
+      "description": "Time per rule per pass (Retention:PassBudget caps a pass), and how long ago each rule last completed one (RetentionStalled at 30 minutes).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 57
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, rule) (rate(rpg_retention_pass_seconds_bucket{service=\"analytics\"}[1h])))",
+          "legendFormat": "pass p95 {{rule}}"
+        },
+        {
+          "refId": "B",
+          "expr": "time() - max by (rule) (rpg_retention_last_success_timestamp_seconds{service=\"analytics\"})",
+          "legendFormat": "since last pass {{rule}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Table sizes",
+      "description": "pg_total_relation_size of this service's tables named in spec data-retention 1.1.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 65
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (table) (rpg_db_table_bytes{service=\"analytics\"})",
+          "legendFormat": "{{table}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      }
     }
   ]
 }

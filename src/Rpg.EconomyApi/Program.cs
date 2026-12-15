@@ -34,7 +34,9 @@ builder.Services.AddSingleton(sp => NpgsqlDataSource.Create(
 builder.Services.AddSingleton<EconomyMigrations>();
 builder.Services.AddHostedService<StartupMigration<EconomyMigrations>>();
 builder.Services.AddOptions<KafkaOptions>().BindConfiguration(KafkaOptions.Section);
-builder.Services.AddOptions<EconomyOptions>().BindConfiguration(EconomyOptions.Section);
+builder.Services.AddOptions<EconomyOptions>().BindConfiguration(EconomyOptions.Section)
+    .Validate(o => o.GiftExpiry > TimeSpan.Zero, "Economy:GiftExpiry must be positive (spec data-retention DR15).")
+    .ValidateOnStart();
 builder.Services.AddOptions<CardOptions>().BindConfiguration(CardOptions.Section)
     .Validate(o => o.MaxPacksPerBuy >= 1, "Cards:MaxPacksPerBuy must be at least 1 (spec pack-shop 3.4).")
     .ValidateOnStart();
@@ -110,6 +112,9 @@ builder.Services.AddFactConsumer(RunFactsHandler.LockSettings);   // never pause
 // Spec challenges J12: the grants of challenge.facts, paused with the payouts (Settlement:Enabled, one money switch).
 builder.Services.AddSingleton<ChallengeGrantsHandler>();
 builder.Services.AddFactConsumer(ChallengeGrantsHandler.Settings);
+
+// Spec data-retention DR5, DR8, DR11, DR15: the shared retention job over Economy's own rules.
+builder.Services.AddEconomyRetention();
 
 // Readiness: Postgres is required; Redis only degrades it. Kafka is not: without it payouts wait, and every request is served.
 string[] ready = [EconomyHealth.ReadyTag];

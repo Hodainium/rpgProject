@@ -35,18 +35,27 @@ public sealed class ChallengeGrantsHandler(NpgsqlDataSource dataSource, EconomyM
     /// <summary>The ledger key of a grant: one per <c>ChallengeCompleted</c> event, ever.</summary>
     public static string LedgerKey(Guid eventId) => $"challenge:{eventId:D}";
 
-    public async Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct)
+    public Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct) =>
+        HandleBatchAsync(batch, NoFactWatermark.Instance, ct);
+
+    public async Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, IFactWatermark watermark,
+        CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
         var handled = new List<GrantResult>(batch.Count);
         await using (var connection = await dataSource.OpenConnectionAsync(ct))
         await using (var transaction = await connection.BeginTransactionAsync(ct))
         {
+            // Spec data-retention DR6: a fact at or below the group's watermark was applied before.
+            var gate = await watermark.BeginAsync(connection, transaction, batch, ct);
             foreach (var message in batch)
             {
-                handled.Add(await HandleInAsync(connection, transaction, message, ct));
+                handled.Add(gate.Applied(message)
+                    ? new GrantResult(FactResults.Duplicate)
+                    : await HandleInAsync(connection, transaction, message, ct));
             }
 
+            await gate.AdvanceAsync(ct);
             await transaction.CommitAsync(ct);
         }
 
@@ -204,6 +213,7 @@ public sealed class ChallengeGrantsHandler(NpgsqlDataSource dataSource, EconomyM
             Migrations = services.GetRequiredService<EconomyMigrations>(),
             Metrics = metrics.Grants,
             ParkedTable = ParkedTable,
+            OffsetsTable = RunFactsHandler.OffsetsTable,
             DeadLetterTopic = ChallengeConsumers.GrantsDeadLetter,
             DeadLetterClientId = "rpg-economy-grants-dlq",
             Source = EconomyRunsOptions.Source,

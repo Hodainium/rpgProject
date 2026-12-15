@@ -71,6 +71,7 @@ builder.Services.AddFactConsumer(sp =>
         Migrations = sp.GetRequiredService<ChallengeMigrations>(),
         Metrics = sp.GetRequiredService<ChallengeMetrics>(),
         ParkedTable = "challenge_parked_events",
+        OffsetsTable = ChallengeFactsHandler.OffsetsTable,
         DeadLetterTopic = ChallengeConsumers.DeadLetter,
         DeadLetterClientId = "rpg-challenges-dlq",
         Source = ChallengeOptions.Source,
@@ -85,6 +86,9 @@ builder.Services.AddFactConsumer(sp =>
 });
 builder.Services.AddSingleton<ChallengeMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ChallengeMonitor>());
+
+// Spec data-retention DR5, DR7, DR11: the shared retention job over Challenges' rules.
+builder.Services.AddChallengeRetention();
 
 // Readiness: Postgres only (3.9). Kafka down only delays counting and the grants; every read is still served.
 string[] ready = [ChallengeHealth.ReadyTag];

@@ -78,6 +78,7 @@ public sealed class AnalyticsFactory(string database, string kafka, string prefi
             var values = new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Analytics"] = database,
+                ["Retention:Enabled"] = "false",   // spec data-retention: tests run a pass themselves (RetentionHost.RunPassAsync)
                 ["ConnectionStrings:Redis"] = redis ?? StackFixture.Unreachable.Redis,
                 ["Analytics:RedisKeyPrefix"] = RedisKeyPrefix,
                 ["Kafka:BootstrapServers"] = kafka,

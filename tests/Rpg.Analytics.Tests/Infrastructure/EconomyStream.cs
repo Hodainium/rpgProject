@@ -94,6 +94,10 @@ public sealed class EconomyStream(DateTimeOffset? start = null)
         Add(EconomyFactTopics.EconomyFacts, EconomyFactTypes.GiftSent, player,
             new GiftSent(giftId ?? Guid.NewGuid(), gems, "Sorry for the downtime", "Thanks for playing.", "developers"), at);
 
+    /// <summary>Spec data-retention DR15: a gift never claimed that expired (no wallet change).</summary>
+    public StreamFact Expired(Guid player, Guid giftId, int gems, DateTimeOffset sentAt, DateTimeOffset at) =>
+        Add(EconomyFactTopics.EconomyFacts, EconomyFactTypes.GiftExpired, player, new GiftExpired(giftId, gems, sentAt, at), at);
+
     public StreamFact Claim(Guid player, Guid giftId, int gems, DateTimeOffset? at = null) =>
         Credit(player, gems, GemsCreditedReasons.GiftClaim, giftId: giftId, at: at);
 

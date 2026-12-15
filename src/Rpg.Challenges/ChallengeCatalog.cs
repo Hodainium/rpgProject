@@ -81,6 +81,17 @@ public static partial class ChallengeWeeks
         && DateOnly.TryParseExact(key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
         && day.Year is >= 2000 and <= 9998;
 
+    /// <summary>
+    /// Spec data-retention DR7: when the cycle of <paramref name="cycle"/> at <paramref name="at"/> closes (the next Monday or the next
+    /// midnight, UTC); <see cref="DateTimeOffset.MaxValue"/> for <c>once</c>, which never closes.
+    /// </summary>
+    public static DateTimeOffset CycleEndsAt(string cycle, DateTimeOffset at) => cycle switch
+    {
+        ChallengeCycles.Weekly => WeekEndsAt(at),
+        ChallengeCycles.Daily => DayEndsAt(at),
+        _ => DateTimeOffset.MaxValue,
+    };
+
     /// <summary>The cycle key of <paramref name="cycle"/> at <paramref name="at"/>: <c>once</c>, the ISO week or the UTC day.</summary>
     public static string CycleKey(string cycle, DateTimeOffset at) => cycle switch
     {

@@ -16,6 +16,9 @@ public static class ChallengeResults
     public const string Duplicate = FactResults.Duplicate;
     public const string BeforeCutover = "before_cutover";
     public const string NoMatch = "no_match";
+
+    /// <summary>Spec data-retention DR7: every counter the fact would change belongs to a daily or weekly cycle closed already.</summary>
+    public const string Late = "late";
 }
 
 /// <summary>
@@ -41,12 +44,17 @@ public sealed record CompletedTier(string Tab, string Cycle, bool Paid);
 /// (J12, F16).</item>
 /// </list>
 /// Every <c>ActionVerified</c> counts, also in a run rejected later (J1, F27). An unreadable fact throws (parked by the host).
+/// Spec data-retention: a fact at or below the group's watermark is a duplicate (DR6); a counter of a daily or weekly cycle that has
+/// closed is never written again (DR7, hard close: <c>late</c>), as the closed_cycles rule deletes those counters at the close.
 /// </summary>
 public sealed class ChallengeFactsHandler(NpgsqlDataSource dataSource, ChallengeMigrations migrations, ChallengeStore store,
     ChallengeMetrics metrics, IOptions<ChallengeOptions> options, IHostEnvironment environment, TimeProvider clock,
     ILogger<ChallengeFactsHandler> logger) : IFactHandler
 {
     public const string OutboxTable = "challenge_outbox";
+
+    /// <summary>Spec data-retention DR6: the group's watermark table.</summary>
+    public const string OffsetsTable = "challenge_consumer_offsets";
     public const int SchemaVersion = 1;
 
     /// <summary>Tests: runs between the commit and the return, where the consumer could die before its offset commit (F2).</summary>
@@ -71,19 +79,27 @@ public sealed class ChallengeFactsHandler(NpgsqlDataSource dataSource, Challenge
         public Dictionary<(int, string, string), WeekContext> Weeks { get; } = [];
     }
 
-    public async Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct)
+    public Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct) =>
+        HandleBatchAsync(batch, NoFactWatermark.Instance, ct);
+
+    public async Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, IFactWatermark watermark,
+        CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
         var handled = new List<Handled>(batch.Count);
         await using (var connection = await dataSource.OpenConnectionAsync(ct))
         await using (var transaction = await connection.BeginTransactionAsync(ct))
         {
+            var gate = await watermark.BeginAsync(connection, transaction, batch, ct);
             var context = await ContextAsync(connection, transaction, ct);
             foreach (var message in batch)
             {
-                handled.Add(await HandleInAsync(connection, transaction, context, message, ct));
+                handled.Add(gate.Applied(message)
+                    ? new Handled(ChallengeResults.Duplicate, [], [])
+                    : await HandleInAsync(connection, transaction, context, message, ct));
             }
 
+            await gate.AdvanceAsync(ct);
             await transaction.CommitAsync(ct);
         }
 
@@ -249,8 +265,18 @@ public sealed class ChallengeFactsHandler(NpgsqlDataSource dataSource, Challenge
             return new Handled(ChallengeResults.NoMatch, [], []);
         }
 
-        var completed = new List<CompletedTier>();
+        // DR7, hard close: a daily or weekly cycle that has closed (by the cycle clock, as the closed_cycles rule) takes no more
+        // counts and pays no tier; its counters are deleted at the close. Accepted cost: a fact uploaded before the close and
+        // verified after it does not count for that cycle. The once cycle never closes.
         var now = clock.GetUtcNow();
+        var open = increments.Where(i => ChallengeWeeks.CycleEndsAt(i.Entry.Cycle, at) > now + ClockOffset).ToList();
+        if (open.Count == 0)
+        {
+            return new Handled(ChallengeResults.Late, [], []);
+        }
+
+        increments = open;
+        var completed = new List<CompletedTier>();
         foreach (var increment in increments)
         {
             var entry = increment.Entry;

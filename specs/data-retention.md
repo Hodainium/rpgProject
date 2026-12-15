@@ -1,6 +1,6 @@
 # Spec: data-retention: what each service keeps, for how long, and the job that enforces it
 
-Slice 7b (roadmap "Next up" 1; added 2026-11-08, user). Status: **reviewed** (2026-12-14; every decision in section 0 taken by the user), ready for `/implement`.
+Slice 7b (roadmap "Next up" 1; added 2026-11-08, user). Status: **reviewed** (2026-12-14; every decision in section 0 taken by the user); **PR 1 built** 2026-12-14 on `feat/data-retention-host` (section 9; its deviations accepted by the user the same day); PR 2 to do.
 Builds on `run-verify` (4a: steps, checkpoints, voided archives), `settlement-outbox` / `kafka-jobs` (the outboxes),
 `game-analytics` (4b: the fact topics, kept forever), `economy-split` (4h: the shared `Rpg.Hosting` outbox and
 `FactConsumerHost`), `player-inbox` (4e: the one sweep that exists today), `challenges` / `daily-challenges` (4j, 4l).
@@ -217,7 +217,7 @@ No new topic, no change to any topic's settings (DR10). No new Redis key; no loc
 | F10 | Load spike (acceptance 7) | Retention yields: small batches, `SKIP LOCKED`, a pause and a budget per pass; its backlog shows on the dashboard and is caught up later | slice 8 runs it under load; here `RetentionHostTests.budget_stops_pass` |
 | F11 | A wrong rule deletes the record | The record tables have no rule at all; a guard test lists every rule's table and fails if one names a "kept" table of 1.1 | `RetentionRulesTests.no_rule_on_record_tables` |
 | F13 | A gift claimed as it expires | Economy alone decides (its `created_at` and its clock): either paid once or refused 1705; the Inbox deleting the mail a moment later or earlier changes nothing. The claim and `gift_expiry` both lock the gift row (the rule with `SKIP LOCKED`), so a gift ends either claimed or expired, never both | `GiftExpiryTests.claim_at_boundary` |
-| F12 | Watermark table stale after a topic reset | Detected (`watermark_gap`), logged, the message is processed (processed rows still guard within 7 days) and an alert fires | `FactConsumerHostTests.watermark_gap_detected` |
+| F12 | Watermark table stale after a topic reset | Detected on every message against the partition's end (librdkafka's, else asked of the broker): `watermark_gap`, logged, the message is processed (processed rows still guard within 7 days) and an alert fires. An end nobody knows: processed, not skipped, counted (`watermark_unknown`). **Known limit (user, 2026-12-14):** a consumer that is down while its topic is deleted, recreated and refilled past the old offset sees no gap and skips the new messages up to it. The system never recreates a topic (the API only creates missing ones at startup); topic ids would close it, but Redpanda v26.2.7 shows none in `rpk`'s metadata, so that waits for a client test (slice 8) | `FactConsumerHostTests.AWatermarkPastThePartitionsEnd_IsAGap_AndTheMessageIsProcessed`, `WithThePartitionsEndUnknown_AMessageUnderTheWatermark_IsProcessed` |
 
 Replay mismatches stay verdicts with `errorCode` 2002; this slice changes no verdict and adds no HTTP status.
 Acceptance scenario 6 (ruleset changed while open) is slice 9. This slice does not depend on it: compaction only touches final runs, which are never verified again (Q2).
@@ -312,3 +312,59 @@ published rows") are updated by PR 1. Applied migrations are not edited.
 - **Cleanup note (user, 2026-12-14):** dropping Analytics' receipts table, relying on its natural keys and the watermark,
   is listed in roadmap slice 10 `cleanup`, not done here.
 - **Q4 Decided (user, 2026-12-14):** no dry run by default; the job deletes from the first deploy (DR13).
+
+## 9. PR 1 as built (2026-12-14, `feat/data-retention-host`)
+
+What PR 1 holds: `Rpg.Hosting/Retention/` (the host, rules, options, metrics), `Rpg.Hosting/Facts/FactWatermark.cs`, delete on
+confirm in the shared relay, the four services' rules and migrations (Economy 0006, Challenges 0003, Inbox 0003, Analytics 0007),
+DR15 end to end on the server (contracts, 1705, `GiftExpired`, Analytics, the dashboard's Gifts row), alerts, Grafana rows. The
+Godot change of DR15: `CardAccount.GIFT_EXPIRED` (1705); the mailbox screen reads the mailbox again and says "That gift has
+expired (gifts last 30 days)." (`expired_text`), with no refusal sound (`test_inbox::test_expired_gift_refreshes_the_mailbox`). Tests: `RetentionHostTests`, `RetentionRulesTests`,
+`OutboxDeleteOnConfirmTests` (with the read guard), the watermark tests in `FactConsumerHostTests`, `GiftExpiryTests`,
+`ChallengeRetentionTests`, `InboxRetentionTests`, one watermark test per consumer (Economy, Challenges, Inbox, Analytics).
+
+**Accepted as they are (user, 2026-12-14, from the review):** (a) a batch running at a cycle's close can write a counter for the
+closed cycle, which the next pass deletes; it can at most complete a tier once, as a fact handled a moment before the close
+would: `challenge_completions` is unique on (player, challenge, tier, cycle), a conflict publishes nothing, and retention never
+deletes completions. (b) A watermark gap is counted again when its batch is retried: it only inflates the metric, and the alert
+fires on any gap.
+
+**Deviations from the text above (all accepted by the user, 2026-12-14):**
+1. **The watermark is opened by the handler, handed over by the host.** The host cannot own the transaction (each handler opens
+   its own; Runs' verdict consumer even applies one per message), so `FactConsumerHost` passes its group's `FactWatermark` with each
+   batch (`IFactHandler.HandleBatchAsync(batch, watermark, ct)`), and the handler opens the gate first in its transaction, skips
+   what it names and raises it before the commit. Runs' verdict consumer has no watermark (no `OffsetsTable`): its guarded step
+   update is the dedupe and it has no processed-event table to purge.
+2. **F11's guard test lives in `tests/Rpg.Hosting.Tests`** (`RetentionRulesTests`), not `Rpg.Contracts.Tests`: that suite references
+   no service, and the rules are the services'. It is an allow-list of 1.1's purgeable tables.
+3. **The relay deletes one row per confirm**, not one statement per batch: each row's delete is fenced by its own lease check, as
+   the mark was.
+4. **Analytics hosts the retention job** for `processed_events` only (DR5 applies to it; DR11 named four services).
+5. **Inbox**: expired mail is hidden on read (not only deleted by the pass); the `mail` rule deletes soft-deleted mail too; a
+   `GiftSent` handled past `MailExpiry` makes no mail (`expired`); `inbox_gift_claims` (a claim seen before its mail) is deleted
+   after `MailExpiry` too (rule `gift_claims`), a table 1.1 does not list.
+6. **A claim naming an expired gift is refused whole (1705)**, even when other gifts of the same claim are young: the client then
+   refreshes the mailbox and claims the rest.
+7. **Challenges `late`**: a fact whose every daily or weekly increment falls in a closed cycle is `late`; one that also counts for
+   an open cycle (a `once` entry) is counted for that and drops the closed ones.
+8. **`RetentionRule`** carries `Tables` (what it deletes from or clears, for the guard) and `Result` (`expired` for gift expiry);
+   `RetentionContext` can count other results and keeps state across a pass's batches.
+9. **`rpg_kafka_topic_bytes` is not built.** The .NET Kafka admin client has no log-dir call and Redpanda's public metrics hold no
+   size per topic, so Prometheus scrapes Redpanda's internal `/metrics` for `vectorized_storage_log_partition_size` only (job
+   `redpanda-storage`) and the Overview graphs it by topic.
+10. **Runs' one-time delete of its published rows** stays in PR 2's migration 0025 (as 3.2 says): between the PRs the old published
+   rows remain, read by nothing.
+11. **`Inbox:SweepInterval` is gone** (the shared `Retention:Interval` runs it); `Inbox:MailExpiry` and `Economy:GiftExpiry` are
+   new (30 days each).
+12. **Runs' final facts are written once on the live path** (`RunFacts`, from the review): writing `RunVerified` / `RunRejected` again
+   relied on the published outbox row making the insert a no-op, which delete on confirm ends. A repeated live call (`Again`)
+   now writes nothing; the backfills (with their own time) still write, as 0021's claimed-but-unwritten `RunRejected` needs.
+   **The forced fact backfill is refused** (`POST /api/v1/admin/analytics/backfill?force=true` → 400, nothing starts; user,
+   2026-12-14): it relied on the published rows to skip facts already sent, so it would send them all again past every
+   watermark. Every other outbox write was checked: each follows a one-time effect (a guarded status or prefix change, a ledger
+   or completion key, a request log, `expired_at` set once), and both backfills keep their progress in their own tables.
+13. **The gap check asks the broker** when librdkafka has no end for the partition yet (`QueryWatermarkOffsets`, 1 s: it blocks the consume loop), and an
+   end still unknown processes the message instead of skipping it, counted as `result="watermark_unknown"` with a warning
+   (review, user 2026-12-14). It should almost never move (a fetch carries the end); no alert reads it. A fetched end is always
+   above its messages' offsets, so a cached end can't make a recreated topic's message skip. The known limit is in F12.
+

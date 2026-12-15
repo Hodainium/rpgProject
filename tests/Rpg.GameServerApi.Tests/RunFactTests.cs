@@ -213,10 +213,11 @@ public class RunFactTests(StackFixture stack)
         var runId = Guid.Parse(run.RunId);
         await client.SendActionsAsync(run.RunId, RunLog.Batch([RunLog.Start(), .. Rooms(2, 20)]), Ct);
 
+        var restore = await OutboxTests.LoseTheDeleteAsync(factory, $"type = '{FactTypes.RunActionAccepted}'");
         await DrainAsync(factory);
         var first = probe.Read(FactTopics.RunActions, atLeast: 20);
-        await ExecuteAsync(factory, $"UPDATE outbox SET published_at = NULL, leased_until = NULL WHERE type = '{FactTypes.RunActionAccepted}'");
-        await DrainAsync(factory);   // the mark was lost: the whole row again (F12)
+        await restore();
+        await DrainAsync(factory);   // the delete was lost (spec data-retention F3b): the whole row again (F12)
         var all = probe.Read(FactTopics.RunActions, atLeast: 40);
 
         Assert.Equal(20, first.Count);

@@ -40,6 +40,7 @@ public static class RpgTelemetry
                     .AddAspNetCoreInstrumentation()
                     .AddMeter("System.Runtime")
                     .AddMeter(TraceExportMetrics.MeterName)   // PR 3: rpg_trace_export_enabled, for TracesNotExported
+                    .AddMeter(Retention.RetentionMetrics.MeterName)   // spec data-retention 5: rpg_retention_*, rpg_db_table_bytes
                     .AddInstrumentation(sp => new TraceExportMetrics(sp.GetRequiredService<IMeterFactory>(), export));
                 metrics(m);
                 m.AddPrometheusExporter();

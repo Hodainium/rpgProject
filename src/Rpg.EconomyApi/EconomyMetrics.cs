@@ -224,10 +224,10 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
         }
     }
 
-    /// <param name="result">paid | already | paused.</param>
+    /// <param name="result">paid | already | paused | expired (spec data-retention DR15: a claim refused 1705).</param>
     public void GiftClaim(string result, int gifts, int gems)
     {
-        if (gifts > 0 || result == "paused")
+        if (gifts > 0 || result is "paused" or "expired")
         {
             _giftClaims.Add(Math.Max(1, gifts), new KeyValuePair<string, object?>("result", result));
         }

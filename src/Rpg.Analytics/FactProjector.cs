@@ -29,6 +29,10 @@ public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigratio
     Task<IReadOnlyList<string>> IFactHandler.HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct) =>
         ProjectBatchAsync(batch, ct);
 
+    /// <summary>The host's call, with the group's watermark (spec data-retention DR6).</summary>
+    Task<IReadOnlyList<string>> IFactHandler.HandleBatchAsync(IReadOnlyList<FactMessage> batch, IFactWatermark watermark,
+        CancellationToken ct) => ProjectBatchAsync(batch, ct, watermark);
+
     /// <summary>The redrive (G8): one message in the caller's transaction; its boards are written after the commit (G17).</summary>
     async Task<FactHandled> IFactHandler.HandleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         FactMessage message, CancellationToken ct)
@@ -38,18 +42,22 @@ public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigratio
         return new FactHandled(result, (c, token) => leaderboards.WriteTouchesAsync(c, touches, token));
     }
 
-    public async Task<IReadOnlyList<string>> ProjectBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct)
+    /// <param name="watermark">The group's (spec data-retention DR6); none for a direct call (tests).</param>
+    public async Task<IReadOnlyList<string>> ProjectBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct,
+        IFactWatermark? watermark = null)
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
+        var gate = await (watermark ?? NoFactWatermark.Instance).BeginAsync(connection, transaction, batch, ct);
         var results = new List<string>(batch.Count);
         var touches = new LeaderboardTouches();
         foreach (var message in batch)
         {
-            results.Add(await ProjectAsync(connection, transaction, message, ct, touches));
+            results.Add(gate.Applied(message) ? FactResults.Duplicate : await ProjectAsync(connection, transaction, message, ct, touches));
         }
 
+        await gate.AdvanceAsync(ct);
         await transaction.CommitAsync(ct);
         await leaderboards.WriteTouchesAsync(connection, touches, ct);
         return results;

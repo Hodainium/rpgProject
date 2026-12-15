@@ -956,6 +956,119 @@
           "queryType": "serviceMap"
         }
       ]
+    },
+    {
+      "id": 26,
+      "type": "row",
+      "title": "Retention (spec data-retention 5)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 77
+      },
+      "panels": []
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "Table sizes",
+      "description": "pg_total_relation_size of each service's tables named in spec data-retention 1.1, sampled each retention pass. A record table only grows; an operational one levels off once its rule runs.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 78
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (service, table) (rpg_db_table_bytes)",
+          "legendFormat": "{{service}} {{table}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 28,
+      "type": "timeseries",
+      "title": "Retention: rows per rule",
+      "description": "What each rule did per hour (deleted, expired, compacted), or would do under Retention:DryRun (would_delete). busy: another replica held the rule.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 78
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (service, rule, result) (increase(rpg_retention_rows_total[1h]))",
+          "legendFormat": "{{service}} {{rule}} {{result}} / h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 29,
+      "type": "timeseries",
+      "title": "Retention: backlog",
+      "description": "Rows each rule still has to do (counted up to 100,000). It grows under load (retention yields) and drains after; RetentionBacklogGrowing fires if it rises for 6 hours.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 86
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (service, rule) (rpg_retention_backlog)",
+          "legendFormat": "{{service}} {{rule}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 30,
+      "type": "timeseries",
+      "title": "Kafka: topic sizes",
+      "description": "Bytes on disk per topic (Redpanda's internal metric, scraped by the redpanda-storage job): topics keep their own retention (spec data-retention DR10).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 86
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (topic) (vectorized_storage_log_partition_size{namespace=\"kafka\",topic!~\"_.*\"})",
+          "legendFormat": "{{topic}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      }
     }
   ]
 }

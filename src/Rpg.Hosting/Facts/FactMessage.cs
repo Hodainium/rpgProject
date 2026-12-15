@@ -17,6 +17,15 @@ public static class FactResults
     public const string Parked = "parked";
     public const string Ignored = "ignored";
     public const string Unused = "unused";
+
+    /// <summary>Spec data-retention F12: a partition's stored watermark was at or past its end (counted besides the message's own result).</summary>
+    public const string WatermarkGap = "watermark_gap";
+
+    /// <summary>
+    /// Spec data-retention F12 (review): a message at or below its group's watermark whose partition end nobody knew, processed
+    /// unchecked. Should almost never move; if it does for a message older than <c>ProcessedKeep</c>, a duplicate may have got past.
+    /// </summary>
+    public const string WatermarkUnknown = "watermark_unknown";
 }
 
 /// <summary>
@@ -49,6 +58,12 @@ public static class DeterministicIds
 public sealed record FactMessage(string Topic, string Name, int Partition, long Offset, byte[]? Key, byte[] Value,
     IReadOnlyList<KeyValuePair<string, byte[]>> Headers)
 {
+    /// <summary>
+    /// The partition's end (its next offset) as the consumer last saw it, when the message was received; null when unknown (a parked
+    /// message read back, a test). Spec data-retention F12: a stored watermark at or past it is stale.
+    /// </summary>
+    public long? HighWatermark { get; init; }
+
     public string? Header(string name)
     {
         for (var i = Headers.Count - 1; i >= 0; i--)

@@ -65,7 +65,7 @@ public sealed class OutboxTests(StackFixture stack)
         }
 
         Assert.Equal(4, await relay.RunOnceAsync(Ct));
-        Assert.Equal(2, await service.CountAsync($"SELECT count(*) FROM {Table} WHERE published_at IS NOT NULL"));
+        Assert.Equal(2, await service.CountAsync($"SELECT count(*) FROM {Table}"));   // the two dead letters; published rows are deleted (DR4)
         Assert.Equal(1, await service.CountAsync(
             $"SELECT count(*) FROM {Table} WHERE dead_lettered_at IS NOT NULL AND dead_letter_reason = 'unknown topic ''ledger.nowhere'''"));
         Assert.Equal(1, await service.CountAsync(   // a builder's own exception is permanent, never retried forever

@@ -84,9 +84,16 @@ public sealed class OutboxStore(NpgsqlDataSource dataSource, EmbeddedMigrationRu
         WHERE id = $1 AND lease_token = $2 AND published_at IS NULL AND dead_lettered_at IS NULL
         """, ct, row.Id, row.LeaseToken, until.ToUniversalTime()) == 1;
 
-    public Task<int> MarkPublishedAsync(OutboxRow row, DateTimeOffset now, CancellationToken ct) => ExecuteAsync(
-        $"UPDATE {_table} SET published_at = $3, leased_until = NULL WHERE id = $1 AND lease_token = $2 AND published_at IS NULL",
-        ct, row.Id, row.LeaseToken, now.ToUniversalTime());
+    /// <summary>
+    /// Spec data-retention DR4: the broker confirmed the row, so it is deleted (once published, an outbox row is read by nothing).
+    /// Fenced like every follow-up write (F3): a relay whose lease was taken over deletes nothing, and the new holder publishes the
+    /// row again (at-least-once; consumers drop it by event id). A dead-lettered row is never deleted here: it is an open alert and
+    /// the redrive's input. <c>published_at</c> stays in the table, always NULL on a live row, so every <c>published_at IS NULL</c>
+    /// guard still holds.
+    /// </summary>
+    public Task<int> DeleteConfirmedAsync(OutboxRow row, CancellationToken ct) => ExecuteAsync(
+        $"DELETE FROM {_table} WHERE id = $1 AND lease_token = $2 AND published_at IS NULL AND dead_lettered_at IS NULL",
+        ct, row.Id, row.LeaseToken);
 
     /// <summary>The row stays unpublished and invisible until <paramref name="retryAt"/>: the backoff.</summary>
     public Task<int> ScheduleRetryAsync(OutboxRow row, DateTimeOffset retryAt, CancellationToken ct) => ExecuteAsync(

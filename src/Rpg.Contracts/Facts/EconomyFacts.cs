@@ -26,8 +26,11 @@ public static class EconomyFactTypes
     /// <summary>An operator's gift held for a player (spec player-inbox 2.2).</summary>
     public const string GiftSent = "GiftSent";
 
+    /// <summary>A held gift that was never claimed reached its expiry (spec data-retention DR15).</summary>
+    public const string GiftExpired = "GiftExpired";
+
     public static readonly IReadOnlyList<string> All =
-        [GemsCredited, PackBought, PackOpened, PackRefunded, CardDusted, CardCrafted, PlayerSessionStarted, GiftSent];
+        [GemsCredited, PackBought, PackOpened, PackRefunded, CardDusted, CardCrafted, PlayerSessionStarted, GiftSent, GiftExpired];
 }
 
 /// <summary>Why gems were credited (<see cref="GemsCredited.Reason"/>): a small fixed set.</summary>
@@ -132,3 +135,11 @@ public sealed record PlayerSessionStarted(long Session,
 /// version: the Inbox turns it into mail.
 /// </summary>
 public sealed record GiftSent(Guid GiftId, int Gems, string Title, string Body, string Sender);
+
+/// <summary>
+/// v1. A gift never claimed reached <c>Economy:GiftExpiry</c> (spec data-retention DR15): it can no longer be claimed and its gems
+/// were never paid. Written once per gift by Economy's <c>gift_expiry</c> retention rule (id <c>gift-expired:{giftId}</c>), keyed by
+/// the player as <see cref="GiftSent"/>. The rule may run up to one interval after the expiry: <paramref name="ExpiredAt"/> is when
+/// it ran; the claim is refused from <paramref name="SentAt"/> + the expiry whether or not this fact exists yet.
+/// </summary>
+public sealed record GiftExpired(Guid GiftId, int Gems, DateTimeOffset SentAt, DateTimeOffset ExpiredAt);

@@ -1067,7 +1067,8 @@ Decisions (agreed with the user 2026-12-07, after review):
 - No fact counters of "written" (`rpg_facts_written`) for Economy: the relay's publish counter and the outbox gauges cover it, and
   nothing is counted before a commit.
 
-Open: `economy_outbox` keeps published rows (no retention, as Runs' outbox: 7b).
+~~Open: `economy_outbox` keeps published rows (no retention, as Runs' outbox: 7b).~~ Closed by spec `data-retention` DR4 (7b): the
+shared relay deletes a row on confirm; migration 0006 deleted the rows published before.
 
 ### PR 6, the contract step and the measurement (built 2026-12-07, `feat/economy-split-contract`)
 What was built:

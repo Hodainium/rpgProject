@@ -368,3 +368,36 @@ groups:
         annotations:
           summary: "{{ $labels.job }} serves requests but none of its spans reach Tempo"
           description: "{{ $labels.job }} exports traces (OTEL_EXPORTER_OTLP_ENDPOINT is set) and served requests in the last 10 minutes, but Tempo's span metrics show none of its spans. Traces are missing, nothing else is (export is off the request path). Check Tempo (:3200/ready, docker compose --profile observability ps), the endpoint the service was started with, and Tempo's remote write to Prometheus (a broken metrics generator fires this too)."
+
+  # Spec data-retention 5 (slice 7b): every service's retention job (Rpg.Hosting RetentionHost) and the consumers' watermark.
+  - name: retention
+    rules:
+      # Three passes at the default Retention:Interval (10 min) without a complete pass of the rule. A rule another replica
+      # holds (busy) counts no success on this one, so the max over the service's instances is read.
+      - alert: RetentionStalled
+        expr: time() - max by (service, rule) (rpg_retention_last_success_timestamp_seconds) > 1800
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}'s retention rule {{ $labels.rule }} has not completed a pass for 30 minutes"
+          description: "The rule {{ $labels.rule }} of {{ $labels.service }} has not finished a pass (each one failed) for three passes in a row; a rule that ends its passes on the budget still finishes them, and its growing backlog shows in RetentionBacklogGrowing (Retention:Interval, default 10 min). Nothing is lost: what it deletes or expires waits, and its tables keep growing. Check the service's logs (retention pass failed), its Postgres, and rpg_retention_pass_seconds against Retention:PassBudget."
+      - alert: RetentionBacklogGrowing
+        expr: min_over_time(deriv(rpg_retention_backlog[1h])[6h:30m]) > 0
+        for: 0m
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.service }}'s retention rule {{ $labels.rule }} falls behind"
+          description: "The rows {{ $labels.rule }} of {{ $labels.service }} still has to do kept growing for 6 hours: rows become due faster than the passes delete them (Retention:BatchSize, BatchPause, PassBudget). Under load this is retention yielding by design; if it lasts, raise the batch size or the budget. Its tables grow meanwhile (rpg_db_table_bytes)."
+      # Spec data-retention DR6, F12: a consumer group's stored watermark is at or past its partition's end, as after a topic
+      # was recreated or reset. The message is processed (its processed row still guards it within Retention:ProcessedKeep) and
+      # the watermark reset to it.
+      - alert: FactWatermarkGap
+        expr: sum by (job) (increase({__name__=~"rpg_economy_consumer_events_total|rpg_inbox_facts_total|rpg_challenge_facts_total|rpg_analytics_events_total",result="watermark_gap"}[10m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} found a consumer watermark past its partition's end"
+          description: "A consumer group of {{ $labels.job }} stored an applied offset at or past the end of its topic partition (the topic was recreated or reset). It processed the message and reset the watermark; a redelivery older than Retention:ProcessedKeep could apply twice until then. Check the service's logs (watermark gap: group, topic, partition, offsets) and why the topic was reset."

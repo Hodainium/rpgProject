@@ -23,21 +23,29 @@ public abstract class TableFactProjector(NpgsqlDataSource dataSource, AnalyticsM
     async Task<IReadOnlyList<string>> IFactHandler.HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct) =>
         await ProjectBatchAsync(batch, ct);
 
+    /// <summary>The host's call, with the group's watermark (spec data-retention DR6).</summary>
+    async Task<IReadOnlyList<string>> IFactHandler.HandleBatchAsync(IReadOnlyList<FactMessage> batch, IFactWatermark watermark,
+        CancellationToken ct) => await ProjectBatchAsync(batch, ct, watermark);
+
     async Task<FactHandled> IFactHandler.HandleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         FactMessage message, CancellationToken ct) => new(await ProjectAsync(connection, transaction, message, ct));
 
     /// <summary>Projects a batch in one transaction; returns each message's result, in order. Throws as a whole.</summary>
-    public async Task<IReadOnlyList<string>> ProjectBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct)
+    /// <param name="watermark">The group's (spec data-retention DR6); none for a direct call (tests).</param>
+    public async Task<IReadOnlyList<string>> ProjectBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct,
+        IFactWatermark? watermark = null)
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
+        var gate = await (watermark ?? NoFactWatermark.Instance).BeginAsync(connection, transaction, batch, ct);
         var results = new List<string>(batch.Count);
         foreach (var message in batch)
         {
-            results.Add(await ProjectAsync(connection, transaction, message, ct));
+            results.Add(gate.Applied(message) ? FactResults.Duplicate : await ProjectAsync(connection, transaction, message, ct));
         }
 
+        await gate.AdvanceAsync(ct);
         await transaction.CommitAsync(ct);
         return results;
     }
@@ -288,6 +296,24 @@ public sealed class EconomyFactProjector(NpgsqlDataSource dataSource, AnalyticsM
                 Add(batch,
                     "INSERT INTO gifts_sent (gift_id, player_id, gems, occurred_at) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
                     gift.GiftId, fact.PlayerId, gift.Gems, Utc(fact.OccurredAt));
+                break;
+            }
+            case EconomyFactTypes.GiftExpired:
+            {
+                // Spec data-retention DR15: idempotent by the gift's id; counted by the day of expiry.
+                var fact = Read<GiftExpired>(type, value);
+                var gift = fact.Payload;
+                if (gift.GiftId == Guid.Empty)
+                {
+                    throw new PoisonFactException("a GiftExpired without its gift id");
+                }
+
+                Add(batch,
+                    """
+                    INSERT INTO gifts_expired (gift_id, player_id, gems, sent_at, expired_at) VALUES ($1, $2, $3, $4, $5)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    gift.GiftId, fact.PlayerId, gift.Gems, Utc(gift.SentAt), Utc(gift.ExpiredAt));
                 break;
             }
             default:

@@ -434,8 +434,10 @@ public static class RunFacts
         }
 
         var claim = await ClaimFinalAsync(connection, transaction, runId, FinalVerified, ct);
-        if (claim is FinalClaim.Taken)
+        if (claim is FinalClaim.Taken || (claim is FinalClaim.Again && verifiedAt is null))
         {
+            // Spec data-retention DR4: on the live path the fact was written with the claim; its outbox row is deleted once
+            // published, so writing it again would publish it again (the id no longer makes it a no-op).
             return false;
         }
 
@@ -481,7 +483,7 @@ public static class RunFacts
 
     /// <summary>
     /// Claims the run's one final fact for <paramref name="kind"/>: <c>New</c> when this call set it, <c>Again</c> when it was
-    /// set to the same kind before (the fact's id makes the write a no-op), <c>Taken</c> when the run has the other one.
+    /// set to the same kind before (the live path then writes nothing: spec data-retention DR4), <c>Taken</c> when the run has the other one.
     /// </summary>
     private static async Task<FinalClaim> ClaimFinalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
         string kind, CancellationToken ct)
@@ -516,8 +518,9 @@ public static class RunFacts
         }
 
         var claim = await ClaimFinalAsync(connection, transaction, runId, FinalRejected, ct);
-        if (claim is FinalClaim.Taken)
+        if (claim is FinalClaim.Taken || (claim is FinalClaim.Again && rejectedAt is null))
         {
+            // DR4, as RunVerified above. The backfill (rejectedAt set) still writes the facts 0021 claimed without writing them.
             return false;
         }
 

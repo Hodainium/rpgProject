@@ -110,6 +110,7 @@ public sealed class InboxFactory(string database, string kafka, string prefix, I
             var values = new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Inbox"] = database,
+                ["Retention:Enabled"] = "false",   // spec data-retention: tests run a pass themselves (RetentionHost.RunPassAsync)
                 ["Kafka:BootstrapServers"] = kafka,
                 ["Kafka:TopicPrefix"] = prefix,
                 ["Kafka:SessionTimeoutMs"] = "6000",

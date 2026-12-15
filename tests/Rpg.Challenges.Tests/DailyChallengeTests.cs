@@ -60,6 +60,7 @@ public class DailyChallengeTests(StackFixture stack)
         await PinAsync(factory, "2026-12-13", Keys.Id);
         var (player, run) = (Guid.NewGuid(), Guid.NewGuid());
         var fact = Stats(player, run, 4, [("Stat.Keys.Found", 3)], Noon);
+        factory.Clock.Now = Noon.AddMinutes(1);   // DR7: the day is open
 
         Assert.Equal([ChallengeResults.Counted, ChallengeResults.Duplicate], await factory.HandleAsync(fact, fact));
         Assert.Equal([ChallengeResults.Duplicate], await factory.HandleAsync(fact));
@@ -107,7 +108,9 @@ public class DailyChallengeTests(StackFixture stack)
         var (player, run) = (Guid.NewGuid(), Guid.NewGuid());
         var last = new DateTimeOffset(2026, 12, 13, 23, 59, 59, TimeSpan.Zero);
 
+        factory.Clock.Now = last;   // DR7: handled before the day closes
         await factory.HandleAsync(Stats(player, run, 1, [("Stat.Keys.Found", 3)], last));   // verified later: occurred-at is now
+        factory.Clock.Now = last.AddSeconds(2);
         await factory.HandleAsync(Stats(player, run, 2, [("Stat.Keys.Found", 1)], last.AddSeconds(1)));
 
         Assert.Equal(3, await factory.ProgressAsync(player, Keys.Id, "2026-12-13"));
@@ -126,9 +129,10 @@ public class DailyChallengeTests(StackFixture stack)
         var (player, run) = (Guid.NewGuid(), Guid.NewGuid());
         var midnight = new DateTimeOffset(2026, 12, 14, 0, 0, 0, TimeSpan.Zero);
 
-        await factory.HandleAsync(
-            Stats(player, run, 1, [("Stat.Keys.Found", 2), ("Stat.Shop.Bought", 1)], midnight.AddMinutes(-10)),
-            Stats(player, run, 2, [("Stat.Keys.Found", 2), ("Stat.Shop.Bought", 1)], midnight.AddMinutes(10)));
+        factory.Clock.Now = midnight.AddMinutes(-5);   // DR7: each handled while its day is open
+        await factory.HandleAsync(Stats(player, run, 1, [("Stat.Keys.Found", 2), ("Stat.Shop.Bought", 1)], midnight.AddMinutes(-10)));
+        factory.Clock.Now = midnight.AddMinutes(15);
+        await factory.HandleAsync(Stats(player, run, 2, [("Stat.Keys.Found", 2), ("Stat.Shop.Bought", 1)], midnight.AddMinutes(10)));
 
         Assert.Equal((2L, 2L), (await factory.ProgressAsync(player, Keys.Id, "2026-12-13"), await factory.ProgressAsync(player, Keys.Id, "2026-12-14")));
         Assert.Equal(1, await factory.ProgressAsync(player, Shop.Id, "2026-12-13"));
@@ -158,6 +162,7 @@ public class DailyChallengeTests(StackFixture stack)
         var player = Guid.NewGuid();
         var drawn = ChallengeWeeks.DrawEntries("2026-12-13", Entries.Where(e => e.DailyPool).Select(e => e.Id), 3);
         var stats = new (string, int)[] { ("Stat.Keys.Found", 1), ("Stat.Shop.Bought", 1), ("Stat.Battles.Won", 1) };
+        factory.Clock.Now = Noon.AddMinutes(1);   // DR7: the day is open
 
         await factory.HandleAsync(Stats(player, Guid.NewGuid(), 1, stats, Noon));
 
@@ -174,6 +179,7 @@ public class DailyChallengeTests(StackFixture stack)
         await using var factory = await ReadyAsync();
         await PinAsync(factory, "2026-12-13", Keys.Id);
         var player = Guid.NewGuid();
+        factory.Clock.Now = Noon.AddMinutes(2);   // DR7: the day is open
         await factory.HandleAsync(Stats(player, Guid.NewGuid(), 1, [("Stat.Keys.Found", 1), ("Stat.Shop.Bought", 1)], Noon));
 
         await factory.ExecuteAsync("UPDATE challenge_days SET entry_ids = ARRAY['daily.shop'] WHERE day_key = '2026-12-13'");
@@ -191,6 +197,7 @@ public class DailyChallengeTests(StackFixture stack)
         await PinAsync(factory, "2026-12-13", Win.Id);
         var player = Guid.NewGuid();
         var ended = new DateTimeOffset(2026, 12, 13, 23, 59, 0, TimeSpan.Zero);
+        factory.Clock.Now = ended.AddSeconds(30);   // DR7: the day is open
 
         await factory.HandleAsync(Run(player, Guid.NewGuid(), RunStatus.Won, ["warrior"], 9, endedAt: ended));
 

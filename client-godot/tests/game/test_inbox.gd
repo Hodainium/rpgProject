@@ -374,6 +374,24 @@ func test_claims_paused_says_so_and_claims_nothing() -> void:
 	eq([shown["message"], shown["mail"][0]["claimed"], shown["gems"]], ["Claiming is paused right now.", false, 120], "nothing claimed")
 
 
+## Spec data-retention DR15: a gift past its 30 days is refused 1705; the mailbox is read again (its mail is gone), no error.
+func test_expired_gift_refreshes_the_mailbox() -> void:
+	var bridge := _bridge()
+	bridge.answers["GetInboxMail"] = [_page([_mail(8, 50, true, false, GIFT_A), _mail(7, 0, true)]), _page([_mail(7, 0, true)])]
+	bridge.answers["ClaimGifts"] = [[false, {"status": 409, "errorCode": 1705, "title": "Gift expired", "detail": ""}]]
+	var game := _game(bridge)
+	var screen := await _open_screen(game)
+	var refused: Array = []
+	GameplayMessages.listen(&"Message.Ui.Refused", func(_c: StringName, m: Variant) -> void: refused.append(m),
+		GameplayMessageRouter.Match.EXACT, null, screen)
+	await screen.claim_open()
+	await _frames(2)
+	var shown: Dictionary = screen.shown()
+	eq([bridge.count("GetInboxMail"), shown["mail"].map(func(m: Dictionary) -> int: return m["id"]), shown["message"], shown["gems"]],
+		[2, [7], "That gift has expired (gifts last 30 days).", 120], "read again: the expired gift is gone, nothing paid")
+	eq(refused.size(), 0, "not refused: no error sound")
+
+
 func test_delete_only_read_and_claimed_and_delete_read() -> void:
 	var bridge := _bridge()
 	bridge.answers["GetInboxMail"] = [_page([_mail(9, 0, false), _mail(8, 50, true, false, GIFT_A), _mail(7, 50, true, true, GIFT_B),

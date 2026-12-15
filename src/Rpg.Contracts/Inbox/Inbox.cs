@@ -40,11 +40,14 @@ public sealed record InboxPromptDto(long Id, string ChallengeId,
 /// <summary>A mail message. GiftId and Gems only when gems are attached; ClaimedAt once Economy paid them.</summary>
 /// <param name="Gems">0 for text-only mail.</param>
 /// <param name="GiftId">The Economy gift to claim (<c>POST /api/v1/economy/gifts/claim</c>); null for text-only mail.</param>
+/// <param name="ExpiresAt">Spec data-retention DR15: <c>CreatedAt</c> + <c>Inbox:MailExpiry</c> (30 days). The message is deleted then,
+/// read or not, claimed or not; an unclaimed gift can no longer be claimed (Economy answers 1705).</param>
 public sealed record InboxMailDto(long Id, string Sender, string Title, string Body, int Gems,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? GiftId,
     DateTimeOffset CreatedAt,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ReadAt,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ClaimedAt);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ClaimedAt,
+    DateTimeOffset ExpiresAt);
 
 /// <summary>GET /api/v1/inbox/summary (2.4): the waiting prompts (oldest first, at most 20), the mail waiting and the mail kept.</summary>
 /// <param name="MailWaiting">Mail unread, or with gems not claimed yet: the n of "Inbox (n)".</param>

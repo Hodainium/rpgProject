@@ -35,7 +35,7 @@ public class StaleStepTests(StackFixture stack)
         var run = await client.StartFencedRunAsync(
             new RunStartRequest(ApiFactory.TestRuleset, "descent", ["warrior"], Session: null), Ct);
         await ExecuteAsync(factory, "UPDATE run_steps SET created_at = now() - interval '1 hour'");
-        await ExecuteAsync(factory, "UPDATE outbox SET published_at = now()");   // reached Kafka once, gone since
+        await ExecuteAsync(factory, "DELETE FROM outbox");   // reached Kafka once (deleted on confirm), gone since
         return (factory, Guid.Parse(run.RunId), factory.Services.GetRequiredService<StaleStepSweeper>());
     }
 
@@ -147,7 +147,10 @@ public class StaleStepTests(StackFixture stack)
     }
 
     [Theory]
-    [InlineData("UPDATE outbox SET published_at = NULL", "an unpublished outbox row")]
+    [InlineData("""
+                INSERT INTO outbox (id, destination, topic, key, type, payload)
+                SELECT gen_random_uuid(), 'kafka', 'verify.steps', run_id::text || '/0/0', 'VerifyStepJob', '{}' FROM runs
+                """, "an unpublished outbox row")]
     [InlineData("UPDATE run_steps SET dead_lettered_at = now(), dead_letter_reason = 'attempts'", "a dead-lettered step")]
     [InlineData("UPDATE runs SET epoch = 1", "a step of a voided epoch")]
     [InlineData("UPDATE runs SET status = 'Abandoned'", "a step of an ended run")]
@@ -175,7 +178,7 @@ public class StaleStepTests(StackFixture stack)
         await using var _ = factory;
         await sweeper.SweepOnceAsync(Ct);
         Assert.Equal(1, await sweeper.SweepOnceAsync(Ct));
-        await ExecuteAsync(factory, "UPDATE outbox SET published_at = now()");   // lost again
+        await ExecuteAsync(factory, "DELETE FROM outbox");   // published (deleted on confirm) and lost again
 
         Assert.Equal(0, await sweeper.SweepOnceAsync(Ct));
         Assert.Equal(0, await sweeper.SweepOnceAsync(Ct));   // quiet twice, but the 10 min backoff has not passed

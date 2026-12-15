@@ -19,6 +19,8 @@ public class DashboardContractTests
     public static TheoryData<string, object> Goldens() => new()
     {
         { "now.json", new NowResponse(AsOf, 12, 7, 31, 2, 1, AsOf.AddSeconds(-3)) },
+        // Spec data-retention DR15: the gifts row with expired gifts, out of the unclaimed totals.
+        { "gifts.json", new GiftStat(5, 250, 2, 100, 1, 50, 2, 100) },
         {
             // One item of each kind, newest first; the second player has no name yet (F16).
             "feed.json",

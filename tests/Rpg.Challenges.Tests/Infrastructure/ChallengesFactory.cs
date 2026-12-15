@@ -167,6 +167,12 @@ public sealed class ChallengesFactory(string database, string kafka, string pref
     }
 
     /// <summary>Hands the facts to the handler as one batch, as the consumer would.</summary>
+    /// <summary>
+    /// The service's clock: the system's unless a test pins it. Spec data-retention DR7: a fact is counted only while its cycle is
+    /// open, so a test whose facts carry a fixed date pins the clock inside that cycle.
+    /// </summary>
+    public TestClock Clock { get; } = new();
+
     public Task<IReadOnlyList<string>> HandleAsync(params FactMessage[] facts) =>
         Handler.HandleBatchAsync(facts, TestContext.Current.CancellationToken);
 
@@ -184,6 +190,7 @@ public sealed class ChallengesFactory(string database, string kafka, string pref
             var values = new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Challenges"] = database,
+                ["Retention:Enabled"] = "false",   // spec data-retention: tests run a pass themselves (RetentionHost.RunPassAsync)
                 ["Kafka:BootstrapServers"] = kafka,
                 ["Kafka:TopicPrefix"] = prefix,
                 ["Kafka:SessionTimeoutMs"] = "6000",
@@ -211,6 +218,7 @@ public sealed class ChallengesFactory(string database, string kafka, string pref
                 jwt.Configuration = configuration;
                 jwt.ConfigurationManager = new StaticConfigurationManager<OpenIdConnectConfiguration>(configuration);
             });
+            services.AddSingleton<TimeProvider>(Clock);
             TestServices?.Invoke(services);
         });
     }
@@ -346,4 +354,12 @@ public static class Eventually
             await Task.Delay(200, TestContext.Current.CancellationToken);
         }
     }
+}
+
+/// <summary>A clock a test can pin (<see cref="Now"/>); the system's time while it is null.</summary>
+public sealed class TestClock : TimeProvider
+{
+    public DateTimeOffset? Now { get; set; }
+
+    public override DateTimeOffset GetUtcNow() => Now ?? System.GetUtcNow();
 }

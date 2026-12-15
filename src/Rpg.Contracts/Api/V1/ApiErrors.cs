@@ -46,4 +46,5 @@ public static class ApiErrors
     public const int InboxSendInvalid = 1702;         // 400: no players or more than 100, a title or body too long, an unknown sender
     public const int GiftInvalid = 1703;              // 400 (Economy): gems out of range, the text limits, no gift ids or more than 100
     public const int ClaimsPaused = 1704;             // 409 (Economy): settlement is paused, nothing claimed
+    public const int GiftExpired = 1705;              // 409 (Economy, spec data-retention DR15): a gift older than Economy:GiftExpiry; nothing paid
 }

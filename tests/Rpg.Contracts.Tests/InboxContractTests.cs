@@ -21,8 +21,10 @@ public class InboxContractTests
 
     private static InboxPromptDto BossPrompt => new(41, "boss/lich", null, null, true, 75, At, 2);
     private static InboxPromptDto TierPrompt => new(42, "challenge/slime_slayer", 3, 5, false, 120, At, 1);
-    private static InboxMailDto GiftMail => new(7, "developers", "Sorry for the downtime", "Thanks for playing.", 50, Gift, At, At, null);
-    private static InboxMailDto TextMail => new(6, "support", "Your ticket", "We fixed it.", 0, null, At, null, null);
+    private static InboxMailDto GiftMail => new(7, "developers", "Sorry for the downtime", "Thanks for playing.", 50, Gift, At, At, null,
+        At.AddDays(30));
+    private static InboxMailDto TextMail => new(6, "support", "Your ticket", "We fixed it.", 0, null, At, null, null,
+        At.AddDays(30));
 
     public static TheoryData<string, object> Goldens() => new()
     {
@@ -83,9 +85,9 @@ public class InboxContractTests
             (InboxConsumers.EconomyGroup, InboxConsumers.ChallengesGroup, InboxConsumers.DeadLetter));
         Assert.Equal("challenge_reward", InboxPromptKinds.ChallengeReward);
         Assert.Equal(("gift", "message"), (InboxMailKinds.Gift, InboxMailKinds.Message));
-        Assert.Equal((1701, 1702, 1703, 1704), (Rpg.Contracts.Api.V1.ApiErrors.InboxRequestInvalid,
+        Assert.Equal((1701, 1702, 1703, 1704, 1705), (Rpg.Contracts.Api.V1.ApiErrors.InboxRequestInvalid,
             Rpg.Contracts.Api.V1.ApiErrors.InboxSendInvalid, Rpg.Contracts.Api.V1.ApiErrors.GiftInvalid,
-            Rpg.Contracts.Api.V1.ApiErrors.ClaimsPaused));
+            Rpg.Contracts.Api.V1.ApiErrors.ClaimsPaused, Rpg.Contracts.Api.V1.ApiErrors.GiftExpired));
     }
 
     private static string ReadGolden(string name, object record) => FactContractTests.ReadGolden(name, record);

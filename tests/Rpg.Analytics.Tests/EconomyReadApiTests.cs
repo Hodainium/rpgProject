@@ -38,8 +38,9 @@ public sealed class EconomyReadApiTests(StackFixture stack)
         }, kafkaTopics: false);
         await factory.MigrateAsync();
         var stream = new EconomyStream();
-        Guid a = Guid.NewGuid(), b = Guid.NewGuid(), gift1 = Guid.NewGuid();
+        Guid a = Guid.NewGuid(), b = Guid.NewGuid(), gift1 = Guid.NewGuid(), gift3 = Guid.NewGuid();
 
+        stream.Gift(b, 30, gift3, On(Day, 8));                                                                       // expires (DR15)
         stream.Gift(a, 50, gift1, On(Day, 9));
         stream.Credit(a, 500, GemsCreditedReasons.CompletionMark, "boss/lich", characterId: "warrior", at: On(Day, 10));
         stream.Buy(a, "descent-pack", 2, 100, at: On(Day, 11));
@@ -59,6 +60,7 @@ public sealed class EconomyReadApiTests(StackFixture stack)
         stream.Grant(b, "slime_slayer", 1, 100, "2026-W41", at: On(Next, 6, 0, 1));
         stream.Credit(b, 10, GemsCreditedReasons.AdminGrant, at: On(Next, 7));
         stream.Session(b, at: On(Next, 8));
+        stream.Expired(b, gift3, 30, On(Day, 8), On(Next, 9));
 
         foreach (var group in stream.Facts.GroupBy(f => f.Topic))
         {
@@ -119,7 +121,8 @@ public sealed class EconomyReadApiTests(StackFixture stack)
         Assert.Equal([new BalanceStat("gems", 2, 660, 330, 506, 550), new BalanceStat("dust", 1, 0, 0, 0, 0)],
             (await GetAsync<BalanceStat>(reader, $"balances?{both}")).Rows);
 
-        Assert.Equal([new GiftStat(2, 120, 1, 50, 1, 70)], (await GetAsync<GiftStat>(reader, $"gifts?{both}")).Rows);
+        // Spec data-retention DR15: the expired gift counts by its day of expiry and is no longer unclaimed.
+        Assert.Equal([new GiftStat(3, 150, 1, 50, 1, 30, 1, 70)], (await GetAsync<GiftStat>(reader, $"gifts?{both}")).Rows);
     }
 
     /// <summary>A fact at 23:59:59 UTC is its day's; one at 00:00:00 is the next day's. The unclaimed gifts are as of now, any window.</summary>
@@ -136,8 +139,9 @@ public sealed class EconomyReadApiTests(StackFixture stack)
             (await GetAsync<CardStat>(reader, $"cards?{Window(Next, Next)}")).Rows);
         Assert.Equal([new ChallengeStat("slime_slayer", 1, 1, 1, 100, 100)],
             (await GetAsync<ChallengeStat>(reader, $"challenges?{Window(Day, Day)}")).Rows);
-        Assert.Equal([new GiftStat(1, 50, 0, 0, 1, 70)], (await GetAsync<GiftStat>(reader, $"gifts?{Window(Day, Day)}")).Rows);
-        Assert.Equal([new GiftStat(0, 0, 0, 0, 1, 70)], (await GetAsync<GiftStat>(reader, "gifts?from=2025-01-01&to=2025-01-31")).Rows);
+        Assert.Equal([new GiftStat(2, 80, 0, 0, 0, 0, 1, 70)], (await GetAsync<GiftStat>(reader, $"gifts?{Window(Day, Day)}")).Rows);
+        Assert.Equal([new GiftStat(1, 70, 1, 50, 1, 30, 1, 70)], (await GetAsync<GiftStat>(reader, $"gifts?{Window(Next, Next)}")).Rows);
+        Assert.Equal([new GiftStat(0, 0, 0, 0, 0, 0, 1, 70)], (await GetAsync<GiftStat>(reader, "gifts?from=2025-01-01&to=2025-01-31")).Rows);
         Assert.Empty((await GetAsync<PackStat>(reader, "packs?from=2025-01-01&to=2025-01-31")).Rows);
     }
 
@@ -186,7 +190,7 @@ public sealed class EconomyReadApiTests(StackFixture stack)
 
         using var ops = factory.ClientWith(PlayerAuth.OpsAdminRole);
         Assert.Empty((await GetAsync<BalanceStat>(ops, "balances")).Rows);   // nothing projected yet
-        Assert.Equal([new GiftStat(0, 0, 0, 0, 0, 0)], (await GetAsync<GiftStat>(ops, "gifts")).Rows);
+        Assert.Equal([new GiftStat(0, 0, 0, 0, 0, 0, 0, 0)], (await GetAsync<GiftStat>(ops, "gifts")).Rows);
 
         using var unknown = await ops.GetAsync("/api/v1/analytics/wallets", Ct);
         Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);

@@ -201,15 +201,15 @@ public sealed class FactBackfill(NpgsqlDataSource dataSource, MigrationRunner mi
     }
 
     /// <summary>
-    /// <c>POST</c>: starts the job, or resumes it after a restart (running: no change). A finished job is not started again
-    /// unless <paramref name="force"/>: then it runs from the first run, and every outbox row whose id is already there is
-    /// skipped (the ids are deterministic), so it writes only what is missing. Returns the status and whether it is running.
+    /// <c>POST</c>: starts the job, or resumes it after a restart (running: no change). A finished job is never started again
+    /// (spec data-retention DR4: the outbox deletes a row once sent, so a rerun could no longer skip the facts already sent by
+    /// their ids and would send them all again; the forced rerun is gone). Returns the status and whether it is running.
     /// </summary>
-    public async Task<(BackfillStatus Status, bool Started)> StartJobAsync(bool force, CancellationToken ct)
+    public async Task<(BackfillStatus Status, bool Started)> StartJobAsync(CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var connection = await dataSource.OpenConnectionAsync(ct);
-        if (!force && (await StatusAsync(connection, ct)).State == BackfillStates.Done)
+        if ((await StatusAsync(connection, ct)).State == BackfillStates.Done)
         {
             return (await StatusAsync(connection, ct), false);
         }
@@ -228,7 +228,7 @@ public sealed class FactBackfill(NpgsqlDataSource dataSource, MigrationRunner mi
             await start.ExecuteNonQueryAsync(ct);
         }
 
-        logger.LogInformation("The fact backfill was started{Force}", force ? " (forced)" : "");
+        logger.LogInformation("The fact backfill was started");
         return (await StatusAsync(connection, ct), true);
     }
 
@@ -306,7 +306,8 @@ public static class BackfillEndpoints
 
     public static void MapBackfillEndpoints(this WebApplication app)
     {
-        // 202 started or running; 409 with the status when it already finished (rerun with ?force=true).
+        // 202 started or running; 409 with the status when it already finished. ?force=true is refused (400, nothing started):
+        // spec data-retention DR4, a forced rerun would send every fact again.
         app.MapPost(Route, async (HttpContext context, bool? force, FactBackfill backfill, RpgMetrics metrics, CancellationToken ct) =>
         {
             if (!context.User.IsOpsAdmin())
@@ -314,7 +315,14 @@ public static class BackfillEndpoints
                 return RedriveEndpoints.Forbidden(metrics);
             }
 
-            var (status, started) = await backfill.StartJobAsync(force ?? false, ct);
+            if (force == true)
+            {
+                return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Forced rerun removed",
+                    detail: "The backfill can no longer be forced to run again: sent outbox rows are deleted (spec data-retention "
+                        + "DR4), so a rerun would send every fact again, and consumers past their 7-day receipts would apply them twice.");
+            }
+
+            var (status, started) = await backfill.StartJobAsync(ct);
             return started ? Results.Accepted(Route, status) : Results.Conflict(status);
         }).RequireAuthorization();
 

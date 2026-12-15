@@ -11,8 +11,14 @@ public sealed class InboxOptions
     /// <summary>The most mail a player keeps (I12): a new message beyond it deletes the oldest read and claimed one.</summary>
     public int MaxMail { get; set; } = 100;
 
-    /// <summary>How long an acknowledged prompt is kept before the sweep deletes it (I12).</summary>
+    /// <summary>How long an acknowledged prompt is kept before the retention job deletes it (I12; spec data-retention DR11).</summary>
     public TimeSpan PromptRetention { get; set; } = TimeSpan.FromDays(30);
+
+    /// <summary>
+    /// Spec data-retention DR15: every mail message is deleted this long after it was sent, read or not, claimed or not. An unclaimed
+    /// gift goes with it: Economy refuses its claim from the same age (<c>Economy:GiftExpiry</c>, the same value; Economy decides).
+    /// </summary>
+    public TimeSpan MailExpiry { get; set; } = TimeSpan.FromDays(30);
 
     /// <summary>
     /// How long <c>inbox_processed_events</c> rows are kept (I12). Only a shortcut that skips a redelivered fact early: every write is
@@ -50,9 +56,6 @@ public sealed class InboxOptions
 
     /// <summary>How often the gauges (lag, parked rows) are read.</summary>
     public TimeSpan MonitorInterval { get; set; } = TimeSpan.FromSeconds(15);
-
-    /// <summary>How often the acknowledged prompts past their retention are deleted.</summary>
-    public TimeSpan SweepInterval { get; set; } = TimeSpan.FromHours(1);
 }
 
 /// <summary>The Inbox's migrations: the embedded <c>Migrations/NNNN_name.sql</c> files, applied by the shared runner.</summary>
