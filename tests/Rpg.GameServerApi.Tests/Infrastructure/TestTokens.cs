@@ -36,13 +36,14 @@ public static class TestTokens
         return new Guid(bytes, bigEndian: true);
     }
 
+    /// <summary>A token for <paramref name="name"/>: its id is <paramref name="playerId"/> when given (an API factory's own), else <see cref="IdOf"/>.</summary>
     public static TestToken Issue(string name, IReadOnlyList<string>? roles = null, TimeSpan? lifetime = null,
-        string client = "rpg-game")
+        string client = "rpg-game", Guid? playerId = null)
     {
         var expires = DateTimeOffset.UtcNow + (lifetime ?? TimeSpan.FromMinutes(30));
-        var token = Create(IdOf(name).ToString("D"), name.ToLowerInvariant(), roles ?? [], expires: expires.UtcDateTime,
-            client: client);
-        return new TestToken(token, expires, IdOf(name).ToString("D"));
+        var id = (playerId ?? IdOf(name)).ToString("D");
+        var token = Create(id, name.ToLowerInvariant(), roles ?? [], expires: expires.UtcDateTime, client: client);
+        return new TestToken(token, expires, id);
     }
 
     /// <summary>A token with any of its parts changed (for the validation tests).</summary>

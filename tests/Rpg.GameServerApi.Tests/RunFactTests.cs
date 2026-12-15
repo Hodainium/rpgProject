@@ -82,7 +82,7 @@ public class RunFactTests(StackFixture stack)
         var client = await ClientAsync(factory, "alice");
         var run = await client.StartFencedRunAsync(Start, Ct);
         var runId = Guid.Parse(run.RunId);
-        var player = TestTokens.IdOf("alice");
+        var player = factory.PlayerIdFor("alice");
 
         await client.SendActionsAsync(run.RunId, RunLog.Batch([RunLog.Start(), RunLog.Battle(run.RunId, 2), .. Rooms(3, 4)]), Ct);
         await client.SendActionsAsync(run.RunId, RunLog.Batch([RunLog.Start(), RunLog.Battle(run.RunId, 2), .. Rooms(3, 4)]), Ct);   // a retry
@@ -221,7 +221,7 @@ public class RunFactTests(StackFixture stack)
 
         Assert.Equal(20, first.Count);
         Assert.Equal(40, all.Count);
-        var player = TestTokens.IdOf("alice").ToString("D");
+        var player = factory.PlayerIdFor("alice").ToString("D");
         Assert.All(all, m => Assert.Equal(player, m.Key));
         Assert.Single(all.Select(m => m.Partition).Distinct());
         var ids = Enumerable.Range(1, 20).Select(seq => FactIds.Action(runId, 0, seq).ToString()).ToList();
