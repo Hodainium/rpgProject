@@ -208,6 +208,16 @@ After 5j3 `overtime-all`:
 | A poison message | Retried, then parked on a dead-letter topic; the partition keeps moving |
 | A duplicate or out-of-order message | Idempotent by event or step id; per-player order within a fact partition; a rollback beats a late release |
 
+**Moving to another broker in production** (described, not built; spec `apache-kafka` Q3). Locally, 7b2 swapped Redpanda
+for Apache Kafka on a fresh dev stack. A live system has two usual paths. **MirrorMaker 2:** replicate every topic to the
+new cluster while the old one keeps serving, let MirrorMaker 2's checkpoints translate each consumer group's committed
+offsets to the new cluster's offsets, then move consumers first (they resume at the translated offsets) and producers
+last; the services' watermarks (spec `data-retention` DR6) hold old-cluster offsets, so each consumer resets them when it
+moves, which the processed-event receipts and idempotent handlers make safe. **A drain-and-cutover window:** stop the
+producers (the outboxes simply hold rows), wait until every consumer group, the verifier's included, has lag 0, switch
+the bootstrap address, reset the watermarks, start again; simpler, at the cost of a pause in verification and payouts
+while the outboxes hold everything. Either way the outboxes and idempotent consumers are what make the move safe.
+
 ## 10. Tests that make it convincing
 
 Each lands with its slice, automated:
@@ -224,7 +234,8 @@ Each lands with its slice, automated:
 
 ## 11. Open questions (spec time)
 
-- Apache Kafka (KRaft) or Redpanda (4i). Decided in spec `kafka-jobs` K1: Redpanda for now, kept switchable.
+- Apache Kafka (KRaft) or Redpanda (4i). Decided in spec `kafka-jobs` K1: Redpanda for now, kept switchable. Apache Kafka
+  (KRaft) from slice 7b2 (spec `apache-kafka`), for its free tiered storage.
 - The partition count of `verify.steps` and the consumer settings (4i). Decided in spec `kafka-jobs` K2, K3, K7: 64
   partitions, one job per partition at a time, cooperative-sticky with static membership.
 - The analytics store: a separate Postgres database, or a column store such as ClickHouse (4b).
