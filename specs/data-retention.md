@@ -1,6 +1,6 @@
 # Spec: data-retention: what each service keeps, for how long, and the job that enforces it
 
-Slice 7b (roadmap "Next up" 1; added 2026-11-08, user). Status: **reviewed** (2026-12-14; every decision in section 0 taken by the user); **PR 1 built** 2026-12-14 on `feat/data-retention-host` (section 9; its deviations accepted by the user the same day); PR 2 to do.
+Slice 7b (roadmap "Next up" 1; added 2026-11-08, user). Status: **reviewed** (2026-12-14; every decision in section 0 taken by the user); **PR 1 built** 2026-12-14 on `feat/data-retention-host` (section 9; its deviations accepted by the user the same day); **PR 2 built** 2026-12-14 on `feat/data-retention-runs` (section 10; its deviations to review).
 Builds on `run-verify` (4a: steps, checkpoints, voided archives), `settlement-outbox` / `kafka-jobs` (the outboxes),
 `game-analytics` (4b: the fact topics, kept forever), `economy-split` (4h: the shared `Rpg.Hosting` outbox and
 `FactConsumerHost`), `player-inbox` (4e: the one sweep that exists today), `challenges` / `daily-challenges` (4j, 4l).
@@ -284,6 +284,10 @@ dashboard shows its own rules (checked by `DashboardTests`).
 ### 6.5 End to end (targeted, `tools/e2e.sh`)
 - One scenario: play and verify a run, advance the clock option, run a retention pass, then resume the main
   menu and read the run's battles; the client sees nothing different.
+- **Note for whoever writes it (not built in PR 2):** the stack's cutover is its database's creation, and until the fact backfill is
+  `done` compaction leaves every run started within `Backfill:CutoverMargin` (10 minutes) of it (section 10, deviation 1). Post the
+  backfill (`POST /api/v1/admin/analytics/backfill`, an ops-admin token) before the scenario, or play the run after those minutes. A
+  `chore/` branch will have the dev and e2e scripts post both backfills once the stack is up.
 
 ### 6.6 Suites
 `tools/dotnet_test.sh` and `tools/godot_tests.sh` pass (the Godot suite is touched only by the replay golden's fixture).
@@ -312,6 +316,13 @@ published rows") are updated by PR 1. Applied migrations are not edited.
 - **Cleanup note (user, 2026-12-14):** dropping Analytics' receipts table, relying on its natural keys and the watermark,
   is listed in roadmap slice 10 `cleanup`, not done here.
 - **Q4 Decided (user, 2026-12-14):** no dry run by default; the job deletes from the first deploy (DR13).
+- **Note, not planned (user, 2026-12-15): archiving old runs.** After compaction a run keeps its action log, battles and
+  rollbacks in Postgres for good (DR1), very roughly 40 KB a run (a ballpark from 39 dev runs, so about 40 GB per million
+  runs). If slice 8 shows that growing too large, the standard path is: monthly partitions of the run tables (DR12) first,
+  then export months older than a cutoff (say a year) to object storage and detach and drop those partitions. That would
+  change DR1, so it needs its own spec, and it has costs to decide there: old runs leave the game's API (or need a slower
+  read path), a replay must fetch the files first, and deleting one player's data from archive files is harder than
+  deleting rows. Not a roadmap item; it is triggered only by measured size.
 
 ## 9. PR 1 as built (2026-12-14, `feat/data-retention-host`)
 
@@ -368,3 +379,63 @@ fires on any gap.
    (review, user 2026-12-14). It should almost never move (a fetch carries the end); no alert reads it. A fetched end is always
    above its messages' offsets, so a cached end can't make a recreated topic's message skip. The known limit is in F12.
 
+## 10. PR 2 as built (2026-12-14, `feat/data-retention-runs`)
+
+What PR 2 holds: migration `0025_retention.sql` (the one-time delete of Runs' published outbox rows, `runs.compacted_at`, the
+indexes of 3.2); `src/Rpg.GameServerApi/Runs/RunRetention.cs` with three rules on the shared `RetentionHost`: `run_compaction`
+(DR2, 2.2, result `compacted`, `busy`), `voided_actions` and `voided_battles` (DR3); `RunRetentionOptions` (`Retention:RunCompactAfter`
+7 days, at least 1; `Retention:VoidedKeep` 30 days); the Runs dashboard's Retention row (rows per rule and backlog, pass time,
+table sizes; the alerts of PR 1 already cover every service). Tests: `RunCompactionTests` (compaction with the inputs, the run
+summary and the battle read unchanged, also after a Redis flush; F4 for each blocking condition; a run held by a live transaction;
+F9; dry run; the options check; the window from `final_at`), `VoidedRetentionTests`, `MigrationTests.Migration0025_*`, Runs' rules in `RetentionRulesTests` (F11).
+Also `RunFacts`' final claim stamps `runs.final_at` (deviation 7).
+
+**Deviations from the text above (to review):**
+1. **A run the one-time fact backfill still reads is not compacted.** `FactBackfill` (game-analytics G12) rebuilds the facts of
+   runs started before `fact_cutover.enabled_at + Backfill:CutoverMargin` from their verified steps' verdicts (milestones, stats,
+   the verified time). Until `fact_backfill.state` is `done`, such a run is not compacted; it counts on the backlog (review round 3),
+   so a backfill nobody started shows as a backlog that never shrinks. **To decide:** the backfill starts only on an operator's
+   `POST /api/v1/admin/analytics/backfill`, so on a database where it never runs (a fresh dev or e2e stack: the runs of its first
+   10 minutes) those runs are never compacted.
+2. **A busy run is remembered for the rest of the pass** (`RetentionContext.PassState`) and counts towards the batch size, so a
+   batch of busy runs never stops the pass early and the next batch moves on. Busy runs stay on the backlog gauge.
+3. **The F11 guard accepts a column by name.** `run_compaction` names `run_actions.snapshot` and `run_actions.verified_snapshot`:
+   those two columns are allowed, the table `run_actions` stays a record table.
+4. **The tests age a run in the database** (`ended_at`, `final_at`, `voided_at`), not with a test clock: the pass compares them with the API's
+   clock. Their factories set `Backfill:CutoverMargin` to 0 (the test database's cutover is its creation).
+5. **Two older migration tests stop before 0025** (`Migration0018_*`, `UnpublishedRabbitRows_MoveToKafka`): they read published
+   outbox rows that 0025 now deletes; 0025 has its own test.
+6. **A retry against a compacted run answers as before** (review, user 2026-12-14). The repeat check of an upload or an end
+   compared the stored snapshot, which compaction deletes: a client back after more than 7 days offline with an unacknowledged
+   batch would have got `SequenceConflict`, dropped its save and stopped on a raw "resume: … (1101)". `RunStore`'s repeat check now
+   skips the snapshot when `runs.compacted_at` is set (the action, the state hash and the battle are still compared; the run is
+   final and nothing is written), so the client sees nothing different (section 2). No client change.
+   `RunCompactionTests.ARetriedUploadOrEnd_AnswersTheSame_AfterCompaction`.
+7. **The window counts from `runs.final_at`** (review fix: DR2 says "7 days after it is final"; 2.2 and 3.2 said the end). 0025 adds
+   `final_at`, stamped by `RunFacts`' guarded final claim (the one writer of `final_fact` outside migrations); the age is
+   `COALESCE(final_at, ended_at, started_at)`, so a run final before 0025 counts from its end, and `runs_compactable` indexes that.
+   A run the operator closes long after its end keeps its 7 days.
+8. **Compaction has its own batch size** (review, user 2026-12-14): `Retention:RunCompactBatchRuns`, 50 runs per transaction
+   (about 1,500 checkpoint rows), against 500 rows for the row rules, so the first pass after a deploy (every old run due at once)
+   writes in small bursts. The shared host gained an optional `RetentionRule.BatchSize` (read at each pass); slice 8 tunes the value.
+9. **0025 keeps the published run facts while a one-time backfill is unfinished** (review fix). Both backfills skip a fact already
+   sent by finding its outbox row (insert-if-absent by id); deleted first, it would be sent again past every watermark. So 0025 deletes
+   the published `run.actions` / `run.facts` / `run.verified` rows only if `fact_backfill` is `done` and `final_fact_backfill` has its
+   `done_at`; the job rows always. Rows kept this way are read by nothing else and wait for a later cleanup (slice 10 `cleanup`).
+   The same reliance exists for rows the relay deleted on confirm since PR 1. Checked once on the dev database `rpg_db` (user's
+   request, 2026-12-14): the fact backfill never ran (`idle`), the final-fact backfill finished at the cutover, and the one run both
+   paths send facts for (started inside the cutover margin) still has all 24 of its fact rows, so nothing was sent twice and a
+   backfill posted later skips them. A new deployment starts empty, so no startup warning was added.
+10. **A late job for a compacted step is `run_gone`, not unknown** (review round 4). The step input endpoint answers 409
+   `run_gone` (status Voided, the run no longer needs it) when the step is missing and its run is compacted; a missing step of any
+   other run stays the 404 `unknown_step` that `VerifyJobsForUnknownSteps` alerts on (its comment updated).
+   `RunCompactionTests.ALateJobForACompactedStep_IsRunGone_NotAnUnknownStep`.
+11. **`tools/lost_runs_report.sh`** counted run-verify runs by their `run_steps` rows; it now also counts a compacted run, which
+   keeps none (review round 4), so verified Lost runs older than a week stay in the report.
+
+**The replay golden (6.2)** is `test_step_runner::test_a_compacted_runs_inputs_rebuild_every_checkpoint_on_the_{scripted,keyed}_run`
+(the user's go-ahead, 2026-12-14): the committed fixture runs are cut into steps as the server cuts them, each step after genesis is
+started from the state the previous replay reached (never a stored snapshot) with the actions, claimed hashes, floor seeds and
+battles alone, and every step verifies at the hash the log holds for its checkpoint. It uses the fixture runs of `tests/fixtures/`
+rather than a run stored by the API: the server stores whatever the client claims, so only a run the Godot game played can be
+replayed for real.

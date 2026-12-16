@@ -136,9 +136,9 @@ groups:
           summary: "A verification result could not be applied"
           description: "Runs parked a result from verify.verdicts (see parked_verdicts: its error and attempts). Its step stays Pending and the player waits at the stairs. Fix the cause and re-drive it."
       # Review (user 2026-12-06): a job for a step Runs does not know (404 unknown_step) is dropped with a warning; nothing
-      # else would show it. Runs never deletes steps yet (roadmap 7b, step-table retention), so today any is a bug: a job
-      # that names the wrong run or epoch, or a database that lost rows. Revisit when retention lands (late jobs for purged
-      # steps would be expected then).
+      # else would show it. Retention (spec data-retention DR2) deletes only a compacted run's steps, and a job for one of
+      # those is answered 409 run_gone, not 404; so any 404 is still a bug: a job that names the wrong run or epoch, or a
+      # database that lost rows.
       - alert: VerifyJobsForUnknownSteps
         expr: increase(rpg_step_input_seconds_count{outcome="not_found"}[10m]) > 0
         for: 0m

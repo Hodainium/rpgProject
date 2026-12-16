@@ -188,7 +188,8 @@ public class MigrationTests(StackFixture stack)
             }
         }
 
-        var runner = new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance);
+        // Up to 0024: 0025 deletes the published outbox rows this test reads (spec data-retention DR4; tested on its own).
+        var runner = new RunnerBefore(dataSource, "0025");
         if (markOnALegacyBattle)
         {
             var refused = await Assert.ThrowsAsync<PostgresException>(() => runner.EnsureMigratedAsync(Ct));
@@ -424,8 +425,9 @@ public class MigrationTests(StackFixture stack)
             await ExecuteAsync(connection, "INSERT INTO outbox (id, destination, topic, key, type, payload) VALUES (gen_random_uuid(), 'rabbit', 'battle', 'r/f0/c2', 'VerifyBattleJob', '{}')");
         }
 
-        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
-        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);   // nothing left to do
+        // Up to 0024: 0025 deletes the published outbox rows this test reads (spec data-retention DR4; tested on its own).
+        await new RunnerBefore(dataSource, "0025").EnsureMigratedAsync(Ct);
+        await new RunnerBefore(dataSource, "0025").EnsureMigratedAsync(Ct);   // nothing left to do
 
         Assert.Equal(["r/0/0|kafka|verify.steps|", "r/0/1|rabbit|segment|", "r/0/2|rabbit|segment|dead", "r/f0/c2|rabbit|battle|dead"],
             await ListAsync(dataSource, "SELECT key || '|' || destination || '|' || topic || '|' || CASE WHEN dead_lettered_at IS NULL THEN '' ELSE 'dead' END FROM outbox ORDER BY key"));
@@ -656,6 +658,46 @@ public class MigrationTests(StackFixture stack)
         Assert.Equal(["voided"], await ListAsync(dataSource, "SELECT battle_id FROM battle_sessions_voided"));
         Assert.Equal(["CREATE INDEX battle_sessions_pending ON public.battle_sessions USING btree (submitted_at) WHERE (status = 'Submitted'::text)"],
             await ListAsync(dataSource, "SELECT indexdef FROM pg_indexes WHERE indexname = 'battle_sessions_pending'"));
+    }
+
+    /// <summary>
+    /// 0025 (spec data-retention DR4, DR2): the rows the relay published before delete on confirm go once; a row still waiting and
+    /// a dead-lettered one (an open alert, the redrive's input) stay. A published run fact stays while a one-time backfill is not
+    /// done (it skips a fact already sent by finding its row) and goes once both are. Runs gain <c>compacted_at</c>.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Migration0025_DeletesThePublishedOutboxRows_KeepsTheRest(bool backfillsDone)
+    {
+        await using var dataSource = NpgsqlDataSource.Create(await stack.NewDatabaseAsync());
+        await new RunnerBefore(dataSource, "0025").EnsureMigratedAsync(Ct);
+        await using (var connection = await dataSource.OpenConnectionAsync(Ct))
+        {
+            await ExecuteAsync(connection,
+                """
+                INSERT INTO outbox (id, destination, topic, key, type, payload, published_at, dead_lettered_at) VALUES
+                  ('00000000-0000-0000-0000-000000000001', 'kafka', 'run.facts', 'k', 'RunStarted', '{}', now(), NULL),
+                  ('00000000-0000-0000-0000-000000000002', 'kafka', 'run.facts', 'k', 'RunStarted', '{}', NULL, NULL),
+                  ('00000000-0000-0000-0000-000000000003', 'kafka', 'run.facts', 'k', 'RunStarted', '{}', NULL, now()),
+                  ('00000000-0000-0000-0000-000000000004', 'kafka', 'verify.steps', 'k', 'VerifyStepJob', '{}', now(), NULL);
+                """);
+            if (backfillsDone)
+            {
+                await ExecuteAsync(connection,
+                    "UPDATE fact_backfill SET state = 'done', finished_at = now(); UPDATE final_fact_backfill SET done_at = now()");
+            }
+        }
+
+        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
+
+        Assert.Equal(MigrationRunner.Scripts.Select(s => s.Name), await AppliedAsync(dataSource));
+        Assert.Equal(backfillsDone
+                ? ["00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003"]
+                : ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003"],
+            await ListAsync(dataSource, "SELECT id::text FROM outbox ORDER BY id"));
+        Assert.Equal(["compacted_at"], await ListAsync(dataSource,
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'runs' AND column_name = 'compacted_at'"));
     }
 
     /// <summary>The contract step (spec economy-split E12): the first script that runs without the economy tables.</summary>

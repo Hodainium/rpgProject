@@ -49,7 +49,11 @@ public sealed class StepInputs(StepStore store, MigrationRunner migrations, RpgM
         var step = await store.LoadAsync(runId, epoch, stepNo, ct);
         if (step is null)
         {
-            return new StepInputOutcome.NotFound();
+            // Spec data-retention DR2: a compacted run's steps are deleted (but its Rejected ones). A late or redelivered job for
+            // one is expected and answered like any job its run no longer needs, not as an unknown step (VerifyJobsForUnknownSteps).
+            return await store.RunCompactedAsync(runId, ct)
+                ? Gone("Voided", StepInputReasons.RunGone)
+                : new StepInputOutcome.NotFound();
         }
 
         if (step.Status == "Voided")

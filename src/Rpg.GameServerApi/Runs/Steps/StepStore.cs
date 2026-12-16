@@ -31,6 +31,14 @@ public sealed record StepCommit(bool Committed, AggregateResult? Aggregate, IRea
 /// </summary>
 public sealed class StepStore(NpgsqlDataSource dataSource)
 {
+    /// <summary>Spec data-retention DR2: whether the run was compacted (its steps but the Rejected ones deleted).</summary>
+    public async Task<bool> RunCompactedAsync(Guid runId, CancellationToken ct)
+    {
+        await using var command = dataSource.CreateCommand("SELECT compacted_at IS NOT NULL FROM runs WHERE run_id = $1");
+        command.Parameters.Add(new NpgsqlParameter { Value = runId });
+        return await command.ExecuteScalarAsync(ct) is true;
+    }
+
     public async Task<StepRow?> LoadAsync(Guid runId, int epoch, int stepNo, CancellationToken ct)
     {
         await using var connection = await dataSource.OpenConnectionAsync(ct);

@@ -148,6 +148,7 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
                 ["Kafka:FactDeadLetterPartitions"] = "1",
                 ["Kafka:VerdictPartitions"] = "2",   // spec economy-split E5 (16 in a deployment)
                 ["Verify:StaleStepSweeperEnabled"] = "false",   // StaleStepTests drive the sweeper themselves
+                ["Retention:Enabled"] = "false",   // spec data-retention: tests run a pass themselves (RetentionHost.RunPassAsync)
                 ["Seeds:Secret"] = TestSeedSecret,
                 ["Ruleset:AcceptAny"] = "false",
                 ["Ruleset:Accepted:0"] = TestRuleset,
