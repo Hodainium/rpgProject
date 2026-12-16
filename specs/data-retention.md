@@ -284,10 +284,8 @@ dashboard shows its own rules (checked by `DashboardTests`).
 ### 6.5 End to end (targeted, `tools/e2e.sh`)
 - One scenario: play and verify a run, advance the clock option, run a retention pass, then resume the main
   menu and read the run's battles; the client sees nothing different.
-- **Note for whoever writes it (not built in PR 2):** the stack's cutover is its database's creation, and until the fact backfill is
-  `done` compaction leaves every run started within `Backfill:CutoverMargin` (10 minutes) of it (section 10, deviation 1). Post the
-  backfill (`POST /api/v1/admin/analytics/backfill`, an ops-admin token) before the scenario, or play the run after those minutes. A
-  `chore/` branch will have the dev and e2e scripts post both backfills once the stack is up.
+- **Built** (section 10, deviation 13): `tests/e2e/retention_compaction`, with the harness action `e2e compact`. A new database
+  starts with the fact backfill done (deviation 12), so the scenario needs no backfill post.
 
 ### 6.6 Suites
 `tools/dotnet_test.sh` and `tools/godot_tests.sh` pass (the Godot suite is touched only by the replay golden's fixture).
@@ -432,6 +430,18 @@ Also `RunFacts`' final claim stamps `runs.final_at` (deviation 7).
    `RunCompactionTests.ALateJobForACompactedStep_IsRunGone_NotAnUnknownStep`.
 11. **`tools/lost_runs_report.sh`** counted run-verify runs by their `run_steps` rows; it now also counts a compacted run, which
    keeps none (review round 4), so verified Lost runs older than a week stay in the report.
+12. **A new database starts with the fact backfill done** (2026-12-15, the user's choice over having the dev and e2e scripts post
+   it). Migration 0026 marks `fact_backfill` done when `runs` is empty: every run such a database will hold is written by code
+   that sends its facts live, so there is nothing to backfill, and compaction's backfill gate no longer holds back a new stack's
+   first `Backfill:CutoverMargin` of runs. A database with runs (an upgraded deployment, the dev `rpg_db`) keeps its state and
+   the operator posts the backfill once. `MigrationTests.Migration0026_*`; `BackfillTests` set the state back to idle, as on an
+   upgraded deployment; `RunCompactionTests` no longer zero the cutover margin.
+13. **E2E (6.5) built:** `client-godot/tests/e2e/retention_compaction` plays and verifies a run, reads its battle verdicts, then the
+   new harness action `e2e compact` ages the final runs past `RunCompactAfter` and waits until retention (`Retention__Interval`
+   2 s) compacted them; after a Redis flush the game reads the same verdicts, and the `.sql` checks that the checkpoints and steps
+   are gone and the inputs kept. PR 1's delete on confirm had left five e2e checks reading published outbox rows (`verify_battle`,
+   `outbox_kafka_down`, `challenges`, `challenges_kafka_down`, `daily_challenges`); they now check that the outbox is empty, and
+   `outbox_kafka_down` reads the failed and successful publishes from `rpg_outbox_published_total` (`.metrics`).
 
 **The replay golden (6.2)** is `test_step_runner::test_a_compacted_runs_inputs_rebuild_every_checkpoint_on_the_{scripted,keyed}_run`
 (the user's go-ahead, 2026-12-14): the committed fixture runs are cut into steps as the server cuts them, each step after genesis is

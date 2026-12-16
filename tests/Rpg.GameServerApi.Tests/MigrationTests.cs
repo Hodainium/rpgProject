@@ -700,6 +700,33 @@ public class MigrationTests(StackFixture stack)
             "SELECT column_name FROM information_schema.columns WHERE table_name = 'runs' AND column_name = 'compacted_at'"));
     }
 
+    /// <summary>
+    /// 0026 (spec data-retention deviation 12): a database with no runs has nothing for the fact backfill to send, so it starts done
+    /// (and compaction's backfill gate is open from the first run); one that has runs keeps its idle backfill for the operator.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Migration0026_MarksTheFactBackfillDone_OnlyWithoutRuns(bool hasRuns)
+    {
+        await using var dataSource = NpgsqlDataSource.Create(await stack.NewDatabaseAsync());
+        await new RunnerBefore(dataSource, "0026").EnsureMigratedAsync(Ct);
+        if (hasRuns)
+        {
+            await using var connection = await dataSource.OpenConnectionAsync(Ct);
+            var player = Guid.NewGuid();
+            await ExecuteAsync(connection, $"INSERT INTO players (player_id, display_name, created_at) VALUES ('{player}', 'p', now())");
+            await ExecuteAsync(connection,
+                "INSERT INTO runs (run_id, player_id, ruleset_version, run_structure_id, character_ids, status, started_at) " +
+                $"VALUES (gen_random_uuid(), '{player}', 'r', 'descent', ARRAY['warrior'], 'Abandoned', now())");
+        }
+
+        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
+
+        Assert.Equal([hasRuns ? "idle|false" : "done|true"],
+            await ListAsync(dataSource, "SELECT state || '|' || (finished_at IS NOT NULL)::text FROM fact_backfill"));
+    }
+
     /// <summary>The contract step (spec economy-split E12): the first script that runs without the economy tables.</summary>
     private const string Contract = "0023";
 

@@ -12,7 +12,7 @@
 # created in rpg-test on first use, with the admin roles a scenario's `server reward` needs), then the scenario's .sql (every line returns t),
 # .metrics (every line is a regex the final server /metrics scrape matches; "! <regex>": nothing may match) and .worker-metrics (the same for the verifier
 # worker's /metrics). Fault steps (`e2e <action>` in a script) reach the control loop here: server-stop, server-start,
-# redis-flush, worker-start, worker-stop (a kill), tamper-battle (spec battle-verify 6), tamper-genesis (spec run-verify 4 F23), tamper-conditions (spec run-verify 4 F15), tamper-wave (spec floor-rooms 5), analytics-stop and analytics-start (spec game-analytics F6; a "#! analytics" scenario), challenges-stop and challenges-start (spec challenges F10; a "#! challenges" scenario), tamper-snapshot-ids (spec hash-id-lists H11), kafka-stop and
+# redis-flush, worker-start, worker-stop (a kill), tamper-battle (spec battle-verify 6), tamper-genesis (spec run-verify 4 F23), tamper-conditions (spec run-verify 4 F15), tamper-wave (spec floor-rooms 5), analytics-stop and analytics-start (spec game-analytics F6; a "#! analytics" scenario), challenges-stop and challenges-start (spec challenges F10; a "#! challenges" scenario), tamper-snapshot-ids (spec hash-id-lists H11), compact (spec data-retention 6.5: the final runs aged past RunCompactAfter, then waits up to 60 s until retention compacted them; set Retention__Interval), kafka-stop and
 # kafka-start (spec kafka-jobs F3, acceptance scenario 3: the shared Redpanda container is stopped, and started again;
 # start returns once the scenario's outbox has drained into it; run such a scenario alone, other scenarios share the
 # broker), keycloak-stop and keycloak-start (spec player-auth 6.4: the shared Keycloak container is stopped while the
@@ -552,6 +552,16 @@ run_scenario() {  # <name> <index 1-15>
 					tamper-snapshot-ids)  # spec hash-id-lists H11: the first stored checkpoint after seq 1 that has a later one and two seen items gets them merged into one id ("a,b"), as a client forging its checkpoint would send it
 						[[ $(psql -d "$db" -c "UPDATE run_actions SET snapshot = jsonb_set(snapshot, '{run,seenItems}', jsonb_build_array((snapshot #>> '{run,seenItems,0}') || ',' || (snapshot #>> '{run,seenItems,1}')) || ((snapshot #> '{run,seenItems}') - 0 - 0)) WHERE seq = (SELECT min(a.seq) FROM run_actions a WHERE a.snapshot IS NOT NULL AND a.seq > 1 AND jsonb_array_length(a.snapshot #> '{run,seenItems}') >= 2 AND EXISTS (SELECT 1 FROM run_actions b WHERE b.snapshot IS NOT NULL AND b.seq > a.seq)) RETURNING 1" 2>&1 | head -1 | tr -d '\r') == 1 ]] \
 							|| answer="no checkpoint with two seen items and a later one to tamper with" ;;
+					compact)  # spec data-retention 6.5: the final runs are aged past RunCompactAfter (7 days), then retention compacts them (the scenario sets Retention__Interval)
+						if [[ $(psql -d "$db" -c "UPDATE runs SET final_at = final_at - interval '8 days', ended_at = ended_at - interval '8 days' WHERE final_fact IS NOT NULL AND compacted_at IS NULL RETURNING 1" 2>&1 | head -1 | tr -d '\r') != 1 ]]; then
+							answer="no final run to compact"
+						else
+							answer="retention did not compact the final runs in 60 s"
+							for _ in $(seq 60); do
+								[[ $(psql -d "$db" -c "SELECT bool_and(compacted_at IS NOT NULL) FROM runs WHERE final_fact IS NOT NULL" 2> /dev/null | tr -d '\r') == t ]] && { answer=ok; break; }
+								sleep 1
+							done
+						fi ;;
 					tamper-pool)  # the run's stored item pool is narrowed, as a client playing with another pool would look to the verifier
 							[[ $(psql -d "$db" -c "UPDATE runs SET card_pool = (SELECT jsonb_agg(v) FROM (SELECT v FROM jsonb_array_elements(card_pool) AS e(v) LIMIT 5) t) WHERE card_pool IS NOT NULL RETURNING 1" 2>&1 | head -1 | tr -d '\r') == 1 ]] \
 								|| answer="no run with a card pool to tamper with" ;;
