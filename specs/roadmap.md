@@ -5,15 +5,14 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 
 ## Next up
 The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12). The table below is sorted by slice number, not by this order.
-1. **7b2 `apache-kafka`** (next)
-2. **7b3 `topic-ids`**
-3. **7c `data-lake`**
-4. **8 `load-and-chaos`**
-5. **9 `ruleset-versioning`**
-6. **10 `cleanup`**
+1. **7b3 `topic-ids`** (next)
+2. **7c `data-lake`**
+3. **8 `load-and-chaos`**
+4. **9 `ruleset-versioning`**
+5. **10 `cleanup`**
 
-Done since the last reorder: 4l `daily-challenges` (#161), 7 `live-dashboard` (#163, #164, follow-ups #165-#169) and 7b
-`data-retention` (#175, #176, #178, #179).
+Done since the last reorder: 4l `daily-challenges` (#161), 7 `live-dashboard` (#163, #164, follow-ups #165-#169), 7b
+`data-retention` (#175, #176, #178, #179) and 7b2 `apache-kafka` (#183).
 Withdrawn: 7a `email-login` (2026-12-14, `specs/email-login.md` section W).
 
 (User, 2026-12-12, after 5k.) Design for 1: `specs/observability.md`, reviewed 2026-12-12, ready for `/implement`. Built and **awaiting the user's playtest**, any time alongside:
@@ -89,7 +88,7 @@ change log together.
 | 7. `live-dashboard` | ✅ Done (merged 2026-12-14; `specs/live-dashboard.md`; designs on https://claude.ai/artifact/GtMQPtDPnivnRR22FAzt1a; used by the user on the live stack): PR 1 #163 (Analytics `/now`, `/feed`, display names, the `rpg-dashboard` client); PR 2 #164 (the React app in `web-dashboard/`, served by Analytics and baked into its image; `tools/dashboard.sh`, `dev_stack.sh --dashboard`, the image check, the `dashboard` e2e scenario). Follow-ups from the user's use: #165 `dev_stack.sh --realm rpg`, #166 a sign-in callback from another tab, #167 rest-stop choices labelled `rest-stop`, #168 zod jitless (no CSP eval report), #169 the banner names a browser blocker | 2026-12-14 |
 | 7a. `email-login` | ❌ Withdrawn (user, 2026-12-14; spec #171, `specs/email-login.md` section W): built and reviewed on a local branch, dropped before any PR. Players keep their unique public username (sign-in by username or email, brute-force protection on); a display name with a tag needed custom code in Keycloak (internal SPIs) for a name only staff see. Private logins come back with a Profile service once players see each other's names | 2026-12-14 |
 | 7b. `data-retention` | ✅ Done: #175, #176, #178, #179 (one-time fact backfills removed); synced (`specs/data-retention.md` 9, 10) | 2026-12-15 |
-| 7b2. `apache-kafka` | 🔨 Built on `feat/apache-kafka` (2026-12-15; spike results in `specs/apache-kafka.md` 9): Redpanda replaced by Apache Kafka 4.4.0 (KRaft) locally, in the tests and in monitoring; dev stack switched (2.2) and the manual checks (6.4) done 2026-12-16; e2e `economy_split`, `analytics`, `upload_plain` and the four `*_kafka_down` (alone) pass; a bot run of The Descent on the dev stack won and was paid | 2026-12-15 |
+| 7b2. `apache-kafka` | ✅ Done: merged #183 2026-12-16, synced (`specs/apache-kafka.md`; spike and check results in its section 9): Redpanda replaced by Apache Kafka 4.4.0 (KRaft) locally, in the tests and in monitoring; dev stack switched (2.2) and the manual checks (6.4) done 2026-12-16; e2e `economy_split`, `analytics`, `upload_plain` and the four `*_kafka_down` (alone) pass; a bot run of The Descent on the dev stack won and was paid | 2026-12-15 |
 | 7b3. `topic-ids` | ⬜ Not started: data-retention F12's known gap closed with Kafka topic ids | |
 | 7c. `data-lake` | ⬜ Not started | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
@@ -416,6 +415,7 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
 - 2026-12-15: slice 7b3 `topic-ids` added after 7b2 and before 7c (user, during the `apache-kafka` review, its Q2): a
   follow-up to `data-retention` that closes F12's known gap with topic ids. Kept out of 7b2 so 7b2 changes no service code,
   and not in slice 8. The 7b2 dev switch starts from a fresh stack (user: no old data is kept; slice 8 makes plenty).
+- 2026-12-16: 7b2 `apache-kafka` merged (#183) and synced; removed from "Next up", where 7b3 `topic-ids` is next.
 
 
 ## Design tuning: any time, not just in breaks
