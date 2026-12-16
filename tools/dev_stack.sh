@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The whole local backend for playing the game in server mode, started and stopped in one command:
-#   docker infra (Postgres, Redis, Redpanda: the Kafka API)  +  Rpg.GameServerApi on :5000  +  the verifier worker on :5100
+#   docker infra (Postgres, Redis, Kafka)  +  Rpg.GameServerApi on :5000  +  the verifier worker on :5100
 #   +  Rpg.Analytics on :5200 with its own Postgres (analytics-postgres on :5433; spec game-analytics)
 #   +  Rpg.EconomyApi on :5400 with its own Postgres (economy-postgres on :5434; spec economy-split: always, the API needs it)
 #   +  Rpg.Inbox on :5500 with its own Postgres (inbox-postgres on :5436; spec player-inbox: without it the inbox paths answer 503)
@@ -133,10 +133,10 @@ ensure_db() {  # DEV_STACK_DB: create the database when it does not exist yet
 infra_up() {
 	docker info > /dev/null 2>&1 || die "docker is not running: start Docker Desktop first"
 	say "starting the docker infra"
-	"${compose[@]}" up -d --remove-orphans postgres redis redpanda keycloak-postgres keycloak mailpit > "$state/docker.log" 2>&1 || die "docker compose up failed, see $state/docker.log"
+	"${compose[@]}" up -d --remove-orphans postgres redis kafka keycloak-postgres keycloak mailpit > "$state/docker.log" 2>&1 || die "docker compose up failed, see $state/docker.log"
 	local service tries status
 	# Keycloak (spec player-auth) imports its realms on a first start: give it up to three minutes.
-	for service in postgres redis redpanda keycloak-postgres keycloak; do
+	for service in postgres redis kafka keycloak-postgres keycloak; do
 		for tries in $(seq 1 180); do
 			status=$(docker inspect -f '{{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '
 ')
@@ -550,7 +550,7 @@ do_status() {
 		echo "challenges $challenges_url  DOWN"
 	fi
 	if docker info > /dev/null 2>&1; then
-		for service in postgres redis redpanda keycloak-postgres keycloak analytics-postgres economy-postgres inbox-postgres challenges-postgres; do
+		for service in postgres redis kafka keycloak-postgres keycloak analytics-postgres economy-postgres inbox-postgres challenges-postgres; do
 			echo "docker   $service  $(docker inspect -f '{{.State.Status}} / {{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '\r' || echo missing)"
 		done
 	else

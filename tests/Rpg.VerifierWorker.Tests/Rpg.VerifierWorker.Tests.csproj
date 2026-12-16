@@ -9,7 +9,7 @@
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="Testcontainers.PostgreSql" />
     <PackageReference Include="Testcontainers.Redis" />
-    <PackageReference Include="Testcontainers.Redpanda" />
+    <PackageReference Include="Testcontainers.Kafka" />
     <PackageReference Include="Confluent.Kafka" />
   </ItemGroup>
 
@@ -30,6 +30,8 @@
     <Using Include="Rpg.Hosting.Outbox" />
     <Using Include="Rpg.Hosting.Facts" />
     <None Include="stubs\**" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Spec apache-kafka AK4: the one broker definition, shared with the other Docker test projects. -->
+    <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\TestKafka.cs" Link="Infrastructure\TestKafka.cs" />
     <!-- Spec economy-split E4: StatelessWorkerTests checks the worker's own settings carry no connection string. -->
     <None Include="..\..\src\Rpg.VerifierWorker\appsettings.json" Link="worker-appsettings.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

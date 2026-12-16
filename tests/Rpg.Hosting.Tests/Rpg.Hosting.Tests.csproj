@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Spec economy-split E14, 6 (PR 1): the shared hosting pieces (the fact consumer loop, parking, redrive, the outbox) run
-       against a second, dummy service: its own tables and topics, not analytics' or Runs'. Real Postgres and Kafka (Redpanda)
+       against a second, dummy service: its own tables and topics, not analytics' or Runs'. Real Postgres and Kafka
        in Docker; Docker is required. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -11,7 +11,7 @@
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="Testcontainers.PostgreSql" />
     <PackageReference Include="Testcontainers.Redis" />
-    <PackageReference Include="Testcontainers.Redpanda" />
+    <PackageReference Include="Testcontainers.Kafka" />
     <PackageReference Include="Confluent.Kafka" />
   </ItemGroup>
 
@@ -33,6 +33,7 @@
   <ItemGroup>
     <!-- The same containers as the API and analytics tests (one definition). -->
     <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\StackFixture.cs" Link="Infrastructure\StackFixture.cs" />
+    <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\TestKafka.cs" Link="Infrastructure\TestKafka.cs" />
   </ItemGroup>
 
   <ItemGroup>

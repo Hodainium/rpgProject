@@ -110,7 +110,7 @@ public class StepConsumerTests(Stack stack)
         using var kafka = await KafkaTools.OpenAsync(stack, worker);
         await worker.StartStepConsumerAsync(Ct);
 
-        await Docker("pause", stack.Redpanda.Id);
+        await Docker("pause", stack.Kafka.Id);
         try
         {
             await kafka.WaitUntilAsync(() => Task.FromResult(!worker.State.Ready), "unready while the broker is gone",
@@ -118,7 +118,7 @@ public class StepConsumerTests(Stack stack)
         }
         finally
         {
-            await Docker("unpause", stack.Redpanda.Id);
+            await Docker("unpause", stack.Kafka.Id);
         }
 
         await kafka.WaitUntilAsync(() => Task.FromResult(worker.State.Ready), "ready once it is back", TimeSpan.FromSeconds(90));

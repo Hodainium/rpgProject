@@ -463,7 +463,7 @@ public sealed class WorkerHarness : IAsyncDisposable
     /// Pays what the verified prefix has reached so far (spec economy-split E3), standing in for the relay, the broker and the
     /// payout consumer: every <c>ActionVerified</c> outbox row written since the last call is split into one message per fact,
     /// with the headers the Kafka sink gives it, and handed to Economy's production consumer (<see cref="RunFactsHandler"/>) as
-    /// one batch. The real path through Redpanda has its own tests (<c>PayoutConsumer_KilledAfterCommit</c>, Economy's suite).
+    /// one batch. The real path through Kafka has its own tests (<c>PayoutConsumer_KilledAfterCommit</c>, Economy's suite).
     /// </summary>
     public async Task<IReadOnlyList<string>> DrainPayoutsAsync(CancellationToken ct)
     {

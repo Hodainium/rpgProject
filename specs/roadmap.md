@@ -89,7 +89,7 @@ change log together.
 | 7. `live-dashboard` | ✅ Done (merged 2026-12-14; `specs/live-dashboard.md`; designs on https://claude.ai/artifact/GtMQPtDPnivnRR22FAzt1a; used by the user on the live stack): PR 1 #163 (Analytics `/now`, `/feed`, display names, the `rpg-dashboard` client); PR 2 #164 (the React app in `web-dashboard/`, served by Analytics and baked into its image; `tools/dashboard.sh`, `dev_stack.sh --dashboard`, the image check, the `dashboard` e2e scenario). Follow-ups from the user's use: #165 `dev_stack.sh --realm rpg`, #166 a sign-in callback from another tab, #167 rest-stop choices labelled `rest-stop`, #168 zod jitless (no CSP eval report), #169 the banner names a browser blocker | 2026-12-14 |
 | 7a. `email-login` | ❌ Withdrawn (user, 2026-12-14; spec #171, `specs/email-login.md` section W): built and reviewed on a local branch, dropped before any PR. Players keep their unique public username (sign-in by username or email, brute-force protection on); a display name with a tag needed custom code in Keycloak (internal SPIs) for a name only staff see. Private logins come back with a Profile service once players see each other's names | 2026-12-14 |
 | 7b. `data-retention` | ✅ Done: #175, #176, #178, #179 (one-time fact backfills removed); synced (`specs/data-retention.md` 9, 10) | 2026-12-15 |
-| 7b2. `apache-kafka` | 📝 Spec written (`specs/apache-kafka.md`, reviewed 2026-12-15; a spike comes first): Redpanda replaced by Apache Kafka (KRaft) locally, in the tests and in monitoring | 2026-12-15 |
+| 7b2. `apache-kafka` | 🔨 Built on `feat/apache-kafka` (2026-12-15; spike results in `specs/apache-kafka.md` 9): Redpanda replaced by Apache Kafka 4.4.0 (KRaft) locally, in the tests and in monitoring; dev stack switched (2.2) and the manual checks (6.4) done 2026-12-16; e2e `economy_split`, `analytics`, `upload_plain` and the four `*_kafka_down` (alone) pass; a bot run of The Descent on the dev stack won and was paid | 2026-12-15 |
 | 7b3. `topic-ids` | ⬜ Not started: data-retention F12's known gap closed with Kafka topic ids | |
 | 7c. `data-lake` | ⬜ Not started | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
@@ -105,7 +105,7 @@ Small known problems outside any slice, parked until there is a reason to fix th
 verification). Fix one when its code is next touched, or batch them in a `fix/` branch; remove the line when it is fixed.
 - **`tools/e2e.sh` with no arguments always fails** (found 2026-11-29, drop-kafka review): the run-alone guard counts
   `outbox_rabbit_down` (it stops the shared RabbitMQ; since spec `kafka-jobs` `outbox_kafka_down`, which stops the shared
-  Redpanda) as a problem whenever more than one scenario is picked, so the default
+  broker) as a problem whenever more than one scenario is picked, so the default
   "every scenario" run exits 1 before starting. Naming the scenarios works. Fix: run the parallel batch, then the run-alone
   scenarios one at a time.
 - **The e2e harness writes its answer file non-atomically** (found 2026-11-29): `printf '%s' "$answer" > "$control/done"`

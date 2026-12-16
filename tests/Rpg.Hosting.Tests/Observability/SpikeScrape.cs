@@ -52,8 +52,9 @@ public static class SpikeScrape
         yield return new("rpg_stairs_gate", $"{Api},result=\"blocked\"", i => 0.05 * Load(i) * Load(i));
         yield return new("redis_keyspace_hits", "job=\"redis\"", i => 50 * Load(i));
         yield return new("redis_keyspace_misses", "job=\"redis\"", i => 2 * Load(i));
-        yield return new("redpanda_kafka_request_bytes", "job=\"redpanda\",redpanda_request=\"produce\",redpanda_topic=\"verify.steps\"", i => 1000 * Load(i));
-        yield return new("redpanda_kafka_request_bytes", "job=\"redpanda\",redpanda_request=\"consume\",redpanda_topic=\"verify.steps\"", i => 2000 * Load(i));
+        // Spec apache-kafka 5: the broker's JMX exporter (job kafka).
+        yield return new("kafka_server_brokertopicmetrics_bytesin", "job=\"kafka\",topic=\"verify.steps\"", i => 1000 * Load(i));
+        yield return new("kafka_server_brokertopicmetrics_bytesout", "job=\"kafka\",topic=\"verify.steps\"", i => 2000 * Load(i));
         // Spec data-retention 5: retention keeps going through the spike (small batches, a pause, a budget).
         yield return new("rpg_retention_rows", "job=\"rpg-economy\",service=\"economy\",rule=\"processed_events\",result=\"deleted\"", _ => 2);
     }
@@ -92,11 +93,10 @@ public static class SpikeScrape
         yield return new("pg_stat_activity_count", "job=\"postgres\",datname=\"rpg_db\",state=\"idle\"", _ => 10);
         yield return new("pg_stat_activity_max_tx_duration", "job=\"postgres\",datname=\"rpg_db\",state=\"active\"", i => 0.05 * Load(i));
         yield return new("redis_memory_used_bytes", "job=\"redis\"", i => 5e6 * Load(i));
-        yield return new("redpanda_kafka_under_replicated_replicas", "job=\"redpanda\",redpanda_topic=\"verify.steps\",redpanda_partition=\"0\"", _ => 0);
+        yield return new("kafka_server_replicamanager_underreplicatedpartitions", "job=\"kafka\"", _ => 0);
         yield return new("rpg_db_table_bytes", "job=\"rpg-economy\",service=\"economy\",table=\"economy_processed_events\"", i => 1e6 + 1e4 * i);
         yield return new("rpg_retention_backlog", "job=\"rpg-economy\",service=\"economy\",rule=\"processed_events\"", Backlog);
-        yield return new("vectorized_storage_log_partition_size",
-            "job=\"redpanda-storage\",namespace=\"kafka\",topic=\"run.verified\",partition=\"0\",shard=\"0\"", i => 1e6 + 5e3 * i * Load(i));
+        yield return new("kafka_log_log_size", "job=\"kafka\",topic=\"run.verified\",partition=\"0\"", i => 1e6 + 5e3 * i * Load(i));
     }
 
     private static IEnumerable<Histogram> Histograms()

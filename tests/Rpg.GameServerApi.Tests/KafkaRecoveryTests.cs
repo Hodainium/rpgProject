@@ -1,9 +1,9 @@
 using System.Net;
 using Rpg.Contracts.Runs;
 using Rpg.GameServerApi.Tests.Infrastructure;
+using Testcontainers.Kafka;
 using Testcontainers.PostgreSql;
 using Testcontainers.Redis;
-using Testcontainers.Redpanda;
 using static Rpg.GameServerApi.Tests.RunTests;
 
 namespace Rpg.GameServerApi.Tests;
@@ -21,30 +21,24 @@ public class KafkaRecoveryTests : IAsyncLifetime
 
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder(StackFixture.PostgresImage).Build();
     private readonly RedisContainer _redis = new RedisBuilder(StackFixture.RedisImage).Build();
-    private readonly RedpandaContainer _redpanda = new RedpandaBuilder(StackFixture.RedpandaImage).Build();
+    private readonly KafkaContainer _kafka = TestKafka.Builder().Build();   // spec apache-kafka AK4: compose's settings
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     public async ValueTask InitializeAsync() =>
-        await Task.WhenAll(_postgres.StartAsync(), _redis.StartAsync(), StartBrokerAsync());
-
-    private async Task StartBrokerAsync()
-    {
-        await _redpanda.StartAsync();
-        await _redpanda.ExecAsync(["rpk", "cluster", "config", "set", "auto_create_topics_enabled", "false"]);   // as compose
-    }
+        await Task.WhenAll(_postgres.StartAsync(), _redis.StartAsync(), _kafka.StartAsync());
 
     public async ValueTask DisposeAsync()
     {
         await _postgres.DisposeAsync();
         await _redis.DisposeAsync();
-        await _redpanda.DisposeAsync();
+        await _kafka.DisposeAsync();
     }
 
     [Fact]
     public async Task KafkaDownDuringUploads_EveryJobIsPublishedOnceItIsBack()
     {
-        var bootstrap = $"{_redpanda.Hostname}:{_redpanda.GetMappedPublicPort(9092)}";
+        var bootstrap = TestKafka.Bootstrap(_kafka);
         await using var factory = new ApiFactory(_postgres.GetConnectionString(), _redis.GetConnectionString() + ",abortConnect=false",
             bootstrap, "Development", new Dictionary<string, string?>
             {
@@ -54,7 +48,7 @@ public class KafkaRecoveryTests : IAsyncLifetime
         var http = factory.CreateClient();
         await ReadyProbe.WaitUntilAsync(http, r => r.Status == "Healthy", TimeSpan.FromSeconds(60));
 
-        await _redpanda.PauseAsync(Ct);
+        await _kafka.PauseAsync(Ct);
         var (downCode, _) = await ReadyProbe.WaitUntilAsync(http, r => r.StatusOf("kafka") == "Unhealthy");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, downCode);
 
@@ -75,7 +69,7 @@ public class KafkaRecoveryTests : IAsyncLifetime
             "SELECT count(*) FROM outbox WHERE published_at IS NULL AND dead_lettered_at IS NULL AND topic = 'run.facts'"));
         Assert.True(await ScalarAsync(factory, "SELECT max(attempts)::bigint FROM outbox") >= 1, "the relay tried during the outage");
 
-        await _redpanda.UnpauseAsync(Ct);
+        await _kafka.UnpauseAsync(Ct);
         await ReadyProbe.WaitUntilAsync(http, r => r.Status == "Healthy", TimeSpan.FromSeconds(60));
         await KafkaProbe.WaitUntilAsync(async () => await ScalarAsync(factory,
             "SELECT count(*) FROM outbox WHERE published_at IS NULL") == 0L, "the outbox to drain", TimeSpan.FromSeconds(60));

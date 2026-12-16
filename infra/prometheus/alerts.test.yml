@@ -441,7 +441,7 @@ tests:
         destination: kafka
       exp_annotations:
         summary: Runs' outbox is more than a minute behind
-        description: "The oldest unpublished row of Runs' outbox is older than 60 s for 5 minutes: step jobs and run facts are not reaching Kafka (the broker is down or slow, or the relay is stuck). Uploads are still stored; verification, payouts, challenges, the inbox and analytics wait. Check Redpanda and the API's relay logs (outbox.publish spans)."
+        description: "The oldest unpublished row of Runs' outbox is older than 60 s for 5 minutes: step jobs and run facts are not reaching Kafka (the broker is down or slow, or the relay is stuck). Uploads are still stored; verification, payouts, challenges, the inbox and analytics wait. Check Kafka and the API's relay logs (outbox.publish spans)."
   - eval_time: 12m
     alertname: RunsOutboxLagging
     exp_alerts: []

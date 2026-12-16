@@ -13,7 +13,7 @@
 # .metrics (every line is a regex the final server /metrics scrape matches; "! <regex>": nothing may match) and .worker-metrics (the same for the verifier
 # worker's /metrics). Fault steps (`e2e <action>` in a script) reach the control loop here: server-stop, server-start,
 # redis-flush, worker-start, worker-stop (a kill), tamper-battle (spec battle-verify 6), tamper-genesis (spec run-verify 4 F23), tamper-conditions (spec run-verify 4 F15), tamper-wave (spec floor-rooms 5), analytics-stop and analytics-start (spec game-analytics F6; a "#! analytics" scenario), challenges-stop and challenges-start (spec challenges F10; a "#! challenges" scenario), tamper-snapshot-ids (spec hash-id-lists H11), compact (spec data-retention 6.5: the final runs aged past RunCompactAfter, then waits up to 60 s until retention compacted them; set Retention__Interval), kafka-stop and
-# kafka-start (spec kafka-jobs F3, acceptance scenario 3: the shared Redpanda container is stopped, and started again;
+# kafka-start (spec kafka-jobs F3, acceptance scenario 3: the shared Kafka container is stopped, and started again;
 # start returns once the scenario's outbox has drained into it; run such a scenario alone, other scenarios share the
 # broker), keycloak-stop and keycloak-start (spec player-auth 6.4: the shared Keycloak container is stopped while the
 # players' tokens are valid, and started again; start returns once it is healthy; run such a scenario alone too). A
@@ -36,7 +36,7 @@
 # monitor settings are Economy's too). Its .economy-sql lines (selects against Economy's database, retried like .sql) and
 # .economy-metrics lines (regexes against Economy's /metrics) are checked after the script; `e2e economy-stop` and
 # `e2e economy-start` stop and start it (spec economy-split F10). Spec economy-split PR 5: .economy-facts lines ("<FactType> <n>")
-# need at least n messages of that type on the scenario's economy.facts (read with rpk, retried for 30 s: nothing consumes it yet).
+# need at least n messages of that type on the scenario's economy.facts (read with kcat, retried for 30 s: nothing consumes it yet).
 # Spec player-inbox 3.7: a "#! inbox" line also runs Rpg.Inbox for the scenario (its own database e2e_<stamp>_<scenario> on
 # inbox-postgres, port 5500 + index, the scenario's topic prefix); its .inbox-sql lines (selects against that database, retried
 # like .sql) are checked after the script; `e2e inbox-stop` and `e2e inbox-start` stop and start it (F9). Every scenario's server
@@ -133,7 +133,7 @@ for name in "${picked[@]}"; do validate "$name"; done
 if (( ! check )) && (( ${#picked[@]} > 1 )); then
 	for name in "${picked[@]}"; do  # a scenario that stops a shared container (`e2e kafka-stop`, `keycloak-stop`) runs alone
 		grep -qE '^e2e (kafka|keycloak)-stop' "$scenarios_dir/$name.txt" 2>/dev/null \
-			&& { echo "e2e.sh: $name stops a shared container (Redpanda or Keycloak): run it alone"; problems=$((problems + 1)); }
+			&& { echo "e2e.sh: $name stops a shared container (Kafka or Keycloak): run it alone"; problems=$((problems + 1)); }
 	done
 fi
 for tool in "$godot" dotnet docker curl; do
@@ -149,13 +149,14 @@ fi
 # --- Infra and shared builds -----------------------------------------------------------------------------------------
 [[ -f $root/infra/.env ]] || { echo "e2e.sh: infra/.env missing (copy infra/.env.example)"; exit 1; }
 { _xtrace=$-; set +x; } 2> /dev/null; set -a; source <(tr -d '\r' < "$root/infra/.env"); set +a; [[ $_xtrace == *x* ]] && set -x   # never traced: infra/.env holds secrets
-for service in postgres redis redpanda; do
+for service in postgres redis kafka; do
 	case $service in
 		postgres) probe=(pg_isready -U "$POSTGRES_USER") ;;
 		redis) probe=(redis-cli ping) ;;
-		redpanda) probe=(sh -c "rpk cluster health | grep -qE 'Healthy:.+true'") ;;   # as the compose healthcheck
+		# as the compose healthcheck (spec apache-kafka AK2: the CLI without the broker's JVM flags)
+		kafka) probe=(env KAFKA_OPTS= KAFKA_HEAP_OPTS=-Xmx256m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092) ;;
 	esac
-	"${compose[@]}" exec -T "$service" "${probe[@]}" > /dev/null 2>&1 \
+	MSYS2_ARG_CONV_EXCL='/opt/kafka/' "${compose[@]}" exec -T "$service" "${probe[@]}" > /dev/null 2>&1 \
 		|| { echo "e2e.sh: $service is not running: cd infra && docker compose up -d"; exit 1; }
 done
 # Spec player-auth: every scenario signs in through Keycloak's test realm (tools/dev_stack.sh starts it).
@@ -235,7 +236,31 @@ echo "e2e.sh: ruleset $ruleset"
 
 # --- Processes -------------------------------------------------------------------------------------------------------
 win() { cygpath -m "$1" 2> /dev/null || echo "$1"; }  # env values are not path-converted by Git Bash
-rpk() { "${compose[@]}" exec -T redpanda rpk "$@" < /dev/null; }   # the one place that names the broker's tool (spec kafka-jobs K1)
+# Spec apache-kafka AK8: the broker's tools, the one place that names them (spec kafka-jobs K1). Admin calls: the Kafka CLI in the
+# kafka container (kafka_cli kafka-topics --list), without the broker's JVM flags (AK2); a JVM per call, about 1.5 s. Reads that
+# stop at the end of a topic: kcat (-e), pinned, on the compose network, its JSON turned into the capture's line shape by
+# tools/kafka_capture.py. Each call is bounded inside its container (a broker that is down never hangs the run).
+# MSYS2_ARG_CONV_EXCL: Git Bash must not turn the container's /opt/kafka paths into Windows paths.
+kcat_image=edenhill/kcat:1.7.1
+kafka_cli() {  # <tool> [args]: /opt/kafka/bin/<tool>.sh --bootstrap-server localhost:9092 [args], at most $kafka_cli_timeout s
+	local tool=$1; shift
+	MSYS2_ARG_CONV_EXCL='/opt/kafka/' "${compose[@]}" exec -T -e KAFKA_OPTS= -e KAFKA_HEAP_OPTS=-Xmx256m kafka \
+		timeout "${kafka_cli_timeout:-60}" "/opt/kafka/bin/$tool.sh" --bootstrap-server localhost:9092 "$@" < /dev/null
+}
+kafka_read() {  # <topic>...: every message of each topic, from the start to its end, as the capture's JSON lines; at most 15 s
+	docker run --rm --network rpg_default --entrypoint sh "$kcat_image" \
+		-c 'for t; do timeout 15 kcat -b kafka:9092 -C -t "$t" -e -J -q -o beginning || exit 1; done' sh "$@" < /dev/null \
+		| python -I "$root/tools/kafka_capture.py"
+	(( PIPESTATUS[0] == 0 && PIPESTATUS[1] == 0 ))
+}
+delete_groups() {  # <group>...: 0 once none of them is left; a group that never existed counts as gone
+	local -a args=()
+	local group out
+	for group in "$@"; do args+=(--group "$group"); done
+	out=$(kafka_cli kafka-consumer-groups --delete "${args[@]}" 2>&1) || return 1
+	# The CLI exits 0 either way: any refusal but "not found" (a group not empty yet, a timeout) is a failure.
+	! grep -E '^\* Group|Exception' <<< "$out" | grep -qv 'GroupIdNotFound'
+}
 keycloak_healthy() {  # <seconds>: waits until the shared Keycloak's healthcheck says healthy
 	local until=$((SECONDS + $1))
 	while (( SECONDS < until )); do
@@ -244,7 +269,7 @@ keycloak_healthy() {  # <seconds>: waits until the shared Keycloak's healthcheck
 	done
 	return 1
 }
-broker_ready() { rpk cluster health 2> /dev/null | grep -qE 'Healthy:.+true'; }   # the exit code alone is no health check
+broker_ready() { kafka_cli_timeout=10 kafka_cli kafka-broker-api-versions > /dev/null 2>&1; }   # a starting broker: retried by the caller
 
 kill_tree() {  # <bash pid>: the whole Windows process tree when there is one
 	local winpid
@@ -509,7 +534,7 @@ run_scenario() {  # <name> <index 1-15>
 					worker-stop)  # the kill came at the first busy slot, in worker-start (start_worker_kill_first)
 						(( killed_first )) || answer="no job was in flight to interrupt" ;;
 					kafka-stop)  # the container itself: compose stop would also stop its dependents (the workers profile's verifier)
-						date +%s > "$dir/kafka-stopped"; docker stop "$("${compose[@]}" ps -q redpanda)" > /dev/null 2>&1 || answer="redpanda did not stop" ;;
+						date +%s > "$dir/kafka-stopped"; docker stop "$("${compose[@]}" ps -q kafka)" > /dev/null 2>&1 || answer="kafka did not stop" ;;
 					kafka-start)  # up again, then wait until this scenario's outbox (its step jobs) has drained into it
 						# Down for 15 s at least: longer than the producer's message.timeout.ms (10 s), so the relay's sends really
 						# fail and its rows back off (spec kafka-jobs F3), as they would in a real outage.
@@ -519,7 +544,7 @@ run_scenario() {  # <name> <index 1-15>
 						# on the host's clock, like the relay's published_at (the database container's clock may drift from it)
 						local mark; mark=$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)
 						psql -d "$db" -c "CREATE TABLE IF NOT EXISTS e2e_marks (name text PRIMARY KEY, at timestamptz NOT NULL); INSERT INTO e2e_marks VALUES ('kafka-start', '$mark') ON CONFLICT (name) DO UPDATE SET at = excluded.at" > /dev/null 2>&1 || answer="could not record the restart time"
-						docker start "$("${compose[@]}" ps -aq redpanda)" > /dev/null 2>&1 || answer="redpanda did not start"
+						docker start "$("${compose[@]}" ps -aq kafka)" > /dev/null 2>&1 || answer="kafka did not start"
 						if [[ $answer == ok ]]; then
 							local drained=0 until=$((SECONDS + 200)) left  # under the script's `e2e kafka-start 240`
 							while (( SECONDS < until )); do  # the broker's boot, then the relay's backoff (capped at Outbox:BackoffCap)
@@ -675,11 +700,10 @@ run_scenario() {  # <name> <index 1-15>
 				while true; do
 					facts_missing=()
 					# Bounded (review): a topic that was never created must fail the check, never hang the run.
-					timeout 15 "${compose[@]}" exec -T redpanda rpk topic consume "${prefix}economy.facts" -o :end -f '%h{%k=%v;}\n' \
-						< /dev/null > "$dir/economy-facts.txt" 2> "$dir/economy-facts.err"
+					kafka_read "${prefix}economy.facts" > "$dir/economy-facts.jsonl" 2> "$dir/economy-facts.err"
 					while IFS=' ' read -r fact_type fact_count || [[ -n $fact_type ]]; do
 						fact_count=${fact_count%$'\r'}; [[ -z $fact_type ]] && continue
-						local seen; seen=$(grep -c "fact-type=$fact_type;" "$dir/economy-facts.txt")
+						local seen; seen=$(grep -c "\"key\":\"fact-type\",\"value\":\"$fact_type\"" "$dir/economy-facts.jsonl")
 						(( seen >= fact_count )) || facts_missing+=("economy facts: $seen $fact_type, at least $fact_count expected $(head -2 "$dir/economy-facts.err" | tr '\n' ' ')")
 					done < "$scenarios_dir/$name.economy-facts"
 					(( ${#facts_missing[@]} == 0 )) || (( SECONDS >= facts_until )) && break
@@ -760,7 +784,7 @@ run_scenario() {  # <name> <index 1-15>
 				(( trace_code == 0 )) || failures+=("traces: $(grep -E '^trace_check: (missing|Tempo|trace)' "$dir/traces.txt" | tr '\n' ' ')")
 			fi
 			if (( analytics )); then  # the scenario's facts, in topic and offset order (the golden stream's capture)
-				rpk topic consume "${prefix}run.actions" "${prefix}run.facts" "${prefix}run.verified" -o :end --format json --pretty-print=false \
+				kafka_read "${prefix}run.actions" "${prefix}run.facts" "${prefix}run.verified" \
 					> "$dir/facts.jsonl" 2> "$dir/facts.err" || failures+=("could not read the fact topics: $(head -3 "$dir/facts.err" | tr '\n' ' ')")
 			fi
 			if (( ${#failures[@]} == 0 )); then echo ok > "$result"
@@ -782,10 +806,10 @@ run_scenario() {  # <name> <index 1-15>
 		fi
 		if (( analytics )); then
 			(( keep )) || apsql -d rpg_analytics -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
-			rpk group delete "${prefix}rpg-analytics" > /dev/null 2>&1
+			delete_groups "${prefix}rpg-analytics" > /dev/null 2>&1
 		fi
 		if [[ -f $dir/kafka-stopped ]]; then  # never leave the shared broker down; up before its topics are deleted below
-			docker start "$("${compose[@]}" ps -aq redpanda)" > /dev/null 2>&1
+			docker start "$("${compose[@]}" ps -aq kafka)" > /dev/null 2>&1
 			local ping=0
 			until (( ping >= 60 )) || broker_ready; do
 				ping=$((ping + 1)); sleep 1
@@ -798,7 +822,7 @@ run_scenario() {  # <name> <index 1-15>
 		if (( ! keep )); then psql -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1; fi
 		redis -n "$index" FLUSHDB > /dev/null 2>&1
 		# This scenario's topics and groups only: [.] so the dots are literal (card_pack. must never match card_pack_bloodmoon.).
-		rpk topic delete -r "^${prefix//./[.]}.*" > /dev/null 2>&1
+		kafka_cli kafka-topics --delete --if-exists --topic "^${prefix//./[.]}.*" > /dev/null 2>&1
 		# A killed static member stays in its group until the session timeout (10 s): retry the delete past it.
 		local gone=0 group_tries
 		local -a groups=("${prefix}rpg-verifier" "${prefix}rpg-verifier-retry" "${prefix}rpg-runs-verdicts" "${prefix}rpg-economy-runs"
@@ -806,8 +830,7 @@ run_scenario() {  # <name> <index 1-15>
 		(( inbox )) && groups+=("${prefix}rpg-inbox-economy" "${prefix}rpg-inbox-challenges")
 		(( challenges )) && groups+=("${prefix}rpg-challenges")
 		for group_tries in $(seq 1 30); do
-			local out; out=$(rpk group delete "${groups[@]}" 2>&1) \
-				&& ! grep -qiE "NON_EMPTY|not empty|error" <<< "$out" && { gone=1; break; }
+			delete_groups "${groups[@]}" && { gone=1; break; }
 			sleep 1
 		done
 		(( gone )) || echo "[e2e] the consumer groups of $prefix were not deleted" >> "$dir/control.log"
@@ -843,13 +866,13 @@ cleanup() {
 	# This run's topics and consumer groups (every name starts e2e_<stamp>_), as each scenario's teardown deletes them: the topics
 	# in one call; the groups once a second for up to 20 s for the whole run (a killed member stays in its group until its session
 	# times out, so a group can't be deleted at once; one it still misses is empty and Kafka expires it).
-	rpk topic delete -r "^e2e_${stamp}_.*" > /dev/null 2>&1
+	kafka_cli kafka-topics --delete --if-exists --topic "^e2e_${stamp}_.*" > /dev/null 2>&1
 	local -a groups
 	local tries
 	for tries in $(seq 1 20); do
-		mapfile -t groups < <(rpk group list 2> /dev/null | grep -oE "e2e_${stamp}_[A-Za-z0-9_]+[.][A-Za-z0-9_-]+")
+		mapfile -t groups < <(kafka_cli kafka-consumer-groups --list 2> /dev/null | tr -d '\r' | grep -oE "e2e_${stamp}_[A-Za-z0-9_]+[.][A-Za-z0-9_-]+")
 		(( ${#groups[@]} )) || break
-		rpk group delete "${groups[@]}" > /dev/null 2>&1
+		delete_groups "${groups[@]}" > /dev/null 2>&1
 		sleep 1
 	done
 }

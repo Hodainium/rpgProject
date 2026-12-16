@@ -10,7 +10,8 @@ namespace Rpg.Analytics.Tests;
 /// <summary>
 /// Spec game-analytics 6.3, the golden stream: <c>tests/fixtures/analytics/stream-1.jsonl</c> holds the facts of the e2e
 /// scenario <c>analytics</c> as Runs really wrote them (a Won run rolled back once, a Lost run, an abandoned run), captured
-/// with <c>rpk topic consume --format json</c> (<c>tools/e2e.sh analytics</c> writes facts.jsonl). Projected, its views equal
+/// as JSON lines (first with Redpanda's own CLI; since spec apache-kafka AK8 with kcat through <c>tools/kafka_capture.py</c>, the
+/// same line shape; <c>tools/e2e.sh analytics</c> writes facts.jsonl). Projected, its views equal
 /// <c>stream-1.expected.json</c> (written with <c>RPG_WRITE_GOLDENS=1</c> when missing: review it, then commit); in shuffled
 /// orders too (F8), and the derivation agrees with its verified stream (F21).
 /// </summary>

@@ -373,7 +373,7 @@ public class OutboxTests(StackFixture stack)
         Assert.Equal(1, await relay.RunOnceAsync(Ct));
         Assert.Equal(0L, await ScalarAsync(factory, "SELECT count(*) FROM outbox"));   // DR4: deleted on confirm
 
-        await Docker("pause", stack.Redpanda.Id);
+        await Docker("pause", stack.Kafka.Id);
         try
         {
             for (var step = 1; step <= 3; step++)
@@ -388,7 +388,7 @@ public class OutboxTests(StackFixture stack)
         }
         finally
         {
-            await Docker("unpause", stack.Redpanda.Id);
+            await Docker("unpause", stack.Kafka.Id);
         }
 
         var deadline = DateTime.UtcNow.AddSeconds(90);

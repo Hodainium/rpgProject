@@ -1,7 +1,7 @@
 # Spec challenges F8 (acceptance scenario 3): Kafka is down while a run is played. The uploads commit and the verification
 # jobs wait in Runs' outbox; once Kafka is back every step is verified, the facts reach Challenges, its completions leave
 # through its outbox, and each tier is counted and paid exactly once (.challenges-sql, .economy-sql). Stops the shared
-# Redpanda: run it alone.
+# Kafka: run it alone.
 #! worker
 #! inbox
 #! challenges

@@ -12,7 +12,7 @@ using Rpg.GameServerApi.Tests.Infrastructure;
 namespace Rpg.Analytics.Tests;
 
 /// <summary>
-/// Spec analytics-economy 6.2 "Consumer wiring", with Redpanda in the path: facts on economy.facts and challenge.facts are projected
+/// Spec analytics-economy 6.2 "Consumer wiring", with Kafka in the path: facts on economy.facts and challenge.facts are projected
 /// by their own groups (AE2); a poison economy fact parks into economy_parked_events and analytics.dlq (F3), and the redrive projects
 /// it after a fix while the run consumer's parked rows go to the run projector (AE3); the parked gauge is the sum of the tables; the
 /// lag gauge has both new topics (F6); a database that is down pauses the economy consumer without parking (F5).

@@ -42,7 +42,7 @@ scrape_configs:
       - targets: ['keycloak:9000']
 
   # Spec observability O11: the stores and the broker (the Overview's "Stores and broker" row). The exporters run in compose under
-  # the observability profile; Redpanda serves its own metrics on its admin port.
+  # the observability profile; Kafka's come from the JMX exporter agent inside the broker (spec apache-kafka AK5).
   - job_name: 'postgres'
     static_configs:
       - targets: ['postgres-exporter:9187']
@@ -51,18 +51,9 @@ scrape_configs:
     static_configs:
       - targets: ['redis-exporter:9121']
 
-  - job_name: 'redpanda'
-    metrics_path: /public_metrics
+  # Spec apache-kafka AK5, section 5 (was the jobs redpanda and redpanda-storage): the broker's JMX exporter, an allowlist of
+  # bytes in and out per topic, under-replicated partitions and the log size per topic partition (data-retention DR10), plus the
+  # agent's JVM metrics. Port 9404 is not published; only Prometheus reads it.
+  - job_name: 'kafka'
     static_configs:
-      - targets: ['redpanda:9644']
-
-  # Spec data-retention 5, DR10: bytes per topic partition. Only Redpanda's internal endpoint has it (the public one and the
-  # Kafka admin API don't), so this job keeps that one series family and drops the rest.
-  - job_name: 'redpanda-storage'
-    metrics_path: /metrics
-    static_configs:
-      - targets: ['redpanda:9644']
-    metric_relabel_configs:
-      - source_labels: [__name__, namespace]
-        regex: 'vectorized_storage_log_partition_size;kafka'
-        action: keep
+      - targets: ['kafka:9404']

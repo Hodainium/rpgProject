@@ -9,7 +9,7 @@
     <!-- Server -->
     <PackageVersion Include="Npgsql" Version="10.0.3" />
     <PackageVersion Include="StackExchange.Redis" Version="3.4.5" />
-    <!-- Spec kafka-jobs K1: the verification jobs on the Kafka API (Redpanda locally). -->
+    <!-- Spec kafka-jobs K1: the verification jobs on the Kafka API (Apache Kafka since apache-kafka, 7b2). -->
     <PackageVersion Include="Confluent.Kafka" Version="2.16.0" />
     <!-- Spec economy-split E2: the API forwards the economy paths to the Economy service. -->
     <PackageVersion Include="Yarp.ReverseProxy" Version="2.3.0" />
@@ -31,6 +31,6 @@
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.13" />
     <PackageVersion Include="Testcontainers.PostgreSql" Version="4.16.0" />
     <PackageVersion Include="Testcontainers.Redis" Version="4.16.0" />
-    <PackageVersion Include="Testcontainers.Redpanda" Version="4.16.0" />
+    <PackageVersion Include="Testcontainers.Kafka" Version="4.16.0" />
   </ItemGroup>
 </Project>

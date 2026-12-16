@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Schema;
+using DotNet.Testcontainers.Builders;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Rpg.Client;
@@ -391,14 +392,29 @@ public class RunFactTests(StackFixture stack)
     }
 
     /// <summary>
-    /// G11's Docker half: every committed version of each fact type is registered in Redpanda's schema registry in order under
+    /// G11's Docker half: every committed version of each fact type is registered in a schema registry in order under
     /// BACKWARD compatibility, then the schema the record defines now must be compatible with the latest. The last case proves
-    /// the registry really checks: a new required field is refused.
+    /// the registry really checks: a new required field is refused. Spec apache-kafka AK6: the registry is a Confluent Schema
+    /// Registry of this test's own, started beside the shared broker on the fixture's network (it keeps its schemas in a topic
+    /// there); none runs in compose, since producers and consumers never call it.
     /// </summary>
     [Fact]
     public async Task TheCommittedSchemas_AreBackwardCompatible_InTheSchemaRegistry()
     {
-        using var http = new HttpClient { BaseAddress = new Uri(stack.Redpanda.GetSchemaRegistryAddress()) };
+        await using var registry = new ContainerBuilder(SchemaRegistryImage)
+            .WithNetwork(stack.Network)
+            .WithPortBinding(SchemaRegistryPort, true)
+            .WithEnvironment("SCHEMA_REGISTRY_HOST_NAME", "schema-registry")
+            .WithEnvironment("SCHEMA_REGISTRY_LISTENERS", $"http://0.0.0.0:{SchemaRegistryPort}")
+            .WithEnvironment("SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS", $"PLAINTEXT://{StackFixture.KafkaNetworkAddress}")
+            .WithWaitStrategy(Wait.ForUnixContainer()
+                .UntilHttpRequestIsSucceeded(r => r.ForPort(SchemaRegistryPort).ForPath("/subjects")))
+            .Build();
+        await registry.StartAsync(Ct);
+        using var http = new HttpClient
+        {
+            BaseAddress = new Uri($"http://{registry.Hostname}:{registry.GetMappedPublicPort(SchemaRegistryPort)}"),
+        };
         var run = Guid.NewGuid().ToString("N");
         foreach (var (type, envelope) in Envelopes)
         {
@@ -423,6 +439,9 @@ public class RunFactTests(StackFixture stack)
         breaking["properties"]!["payload"]!["required"]!.AsArray().Add("region");
         Assert.False(await CompatibleAsync(http, started, breaking.ToJsonString()));
     }
+
+    private const string SchemaRegistryImage = "confluentinc/cp-schema-registry:8.4.1";   // spec apache-kafka AK6, pinned
+    private const int SchemaRegistryPort = 8081;
 
     private static readonly (string Type, Type Envelope)[] Envelopes =
     [
