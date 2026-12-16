@@ -5,10 +5,11 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 
 ## Next up
 The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12). The table below is sorted by slice number, not by this order.
-1. **7c `data-lake`** (next)
-2. **8 `load-and-chaos`**
-3. **9 `ruleset-versioning`**
-4. **10 `cleanup`**
+1. **7b4 `api-gateway`** (next; spec `specs/api-gateway.md`, approved 2026-12-16)
+2. **7c `data-lake`**
+3. **8 `load-and-chaos`**
+4. **9 `ruleset-versioning`**
+5. **10 `cleanup`**
 
 Done since the last reorder: 4l `daily-challenges` (#161), 7 `live-dashboard` (#163, #164, follow-ups #165-#169), 7b
 `data-retention` (#175, #176, #178, #179) and 7b2 `apache-kafka` (#183).
@@ -89,6 +90,7 @@ change log together.
 | 7b. `data-retention` | ✅ Done: #175, #176, #178, #179 (one-time fact backfills removed); synced (`specs/data-retention.md` 9, 10) | 2026-12-15 |
 | 7b2. `apache-kafka` | ✅ Done: merged #183 2026-12-16, synced (`specs/apache-kafka.md`; spike and check results in its section 9): Redpanda replaced by Apache Kafka 4.4.0 (KRaft) locally, in the tests and in monitoring; dev stack switched (2.2) and the manual checks (6.4) done 2026-12-16; e2e `economy_split`, `analytics`, `upload_plain` and the four `*_kafka_down` (alone) pass; a bot run of The Descent on the dev stack won and was paid | 2026-12-15 |
 | 7b3. `topic-ids` | ✅ Done: merged #186 2026-12-16, synced: a `topic_id` per watermark row (four migrations), looked up on assignment, when offsets go backwards and on a partition's first message; a recreate is `topic_recreated` (alert `FactTopicRecreated`), an unknown id holds (`FactTopicIdUnknown`). Limits L4 (a refill outrunning a running consumer) and L5 (prefetched old-life messages after a running recreate) kept, prevented by L1 (`specs/topic-ids.md` 4, 9) | 2026-12-16 |
+| 7b4. `api-gateway` | ⬜ Not started (spec `specs/api-gateway.md`, approved 2026-12-16) | |
 | 7c. `data-lake` | ⬜ Not started | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
 | 9. `ruleset-versioning` | ⬜ Not started | |
@@ -417,6 +419,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
 - 2026-12-16: 7b2 `apache-kafka` merged (#183) and synced; removed from "Next up", where 7b3 `topic-ids` is next.
 - 2026-12-16: 7b3 `topic-ids` merged (#186) and synced; removed from "Next up", where 7c `data-lake` is next (its L1 rule:
   restores only into fresh consumers, which also prevents limits L4 and L5).
+- 2026-12-16: slice 7b4 `api-gateway` added before 7c (user): a thin YARP gateway on :5000 in front of Runs (:5600),
+  Economy, Inbox and Challenges; replaces `economy-split` E2's proxy inside Runs. Next up: 7b4, then 7c.
 
 
 ## Design tuning: any time, not just in breaks
@@ -1123,6 +1127,15 @@ gap and skips the new messages up to its watermark (DR6). Fix: a `topic_id` colu
 that topic's watermark and counts as `topic_recreated` with its own alert (spec `topic-ids` Q2, in place of `watermark_gap`). Docker test: the consumer stopped, its topic deleted, recreated and
 refilled past the old offset, then started: every message is processed. F12's known-limit text in `specs/data-retention.md`
 is updated. 7b2's spike checks first that Confluent.Kafka 2.16 gets a topic id from the pinned Kafka 4.x.
+
+### 7b4. `api-gateway`
+Added 2026-12-16 (user): `Rpg.GameServerApi` is Runs **and** the edge (authentication, rate limits, presence, the YARP
+proxies to Economy, Inbox and Challenges), so a Runs outage takes the wallet, inbox and challenges with it and another
+team's endpoint is a Runs change. Split: a thin config-driven YARP `Rpg.Gateway` on :5000 (the game's URL, unchanged)
+with early token validation, the per-player rate limits, a coarse body cap, presence and 503 1501 per service; Runs
+behind it on :5600, keeping its exact upload limits and decompression. Every service still validates tokens. No logic in
+the gateway, no rename of `Rpg.GameServerApi` in this slice. Before 7c so slice 8 measures the final topology. Spec:
+`specs/api-gateway.md`.
 
 ### 7c. `data-lake`
 Added 2026-12-14 (user, during the `data-retention` review, its DR10): a local data lake, so the fact topics can expire
