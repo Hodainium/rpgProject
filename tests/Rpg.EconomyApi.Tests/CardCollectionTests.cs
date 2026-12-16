@@ -1056,7 +1056,7 @@ public class CardCollectionTests(StackFixture stack)
     {
         // infra/economy/card_economy.json is what a fresh server seeds (Cards:SeedFile): it must parse, pass every rule and give a
         // drawable pack. Run over the fixture catalog (same set and rarities), not the demo's content.
-        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "infra", "economy", "card_economy.json");
+        var path = Path.Combine(CopyTests.RepoRoot(), "infra", "economy", "card_economy.json");   // any output folder (bin/alt too)
         var seed = System.Text.Json.JsonSerializer.Deserialize<CardEconomySeed>(await File.ReadAllTextAsync(path, Ct),
             Rpg.Contracts.Serialization.RpgJson.Options)!;
         await using var factory = await EconomyFactory.CreateAsync(stack);
