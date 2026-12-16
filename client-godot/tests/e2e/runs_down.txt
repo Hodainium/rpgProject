@@ -1,0 +1,15 @@
+# Spec api-gateway F1, 6.4 (the reason for the slice): Runs stops behind a running gateway. The main menu's other services keep
+# working: the wallet (Economy), the inbox and the challenges load. A run start is answered 503 1501 by the gateway (it never
+# reached Runs) and the game waits under the connecting pop-up, asking again; once Runs is back the run starts, once.
+#! inbox
+#! challenges
+#! env Monitors__Interval=00:00:01
+server wallet
+e2e api-stop
+server wallet
+inbox prompts
+challenges
+new fixture.character.titan run=fixture.run.two_floors
+wait popup retrying 60
+e2e api-start
+wait run 120

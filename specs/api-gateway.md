@@ -358,11 +358,24 @@ files it under `RequestTimedOut` (and a cancellation never counts as the client 
 runs each scenario's gateway on its port (5100 + index, the game's URL) and Runs on **5700 + index**; the gateway's
 clusters point at the scenario's own Runs, Economy, Inbox and Challenges ports; `#! env` lines reach the gateway too.
 New control actions: `api-stop` / `api-start` (Runs alone) and `gateway-stop` / `gateway-start`; `server-stop` /
-`server-start` stop and start both, so the existing scenarios keep their meaning (the game reaches nothing).
+`server-start` stop and start both, so the existing scenarios keep their meaning (the game reaches nothing); `runs-hold` locks
+the scenario's `runs` table for 10 s (past a lowered gateway runs timeout, under Economy:RunWriteTimeout). The game's `e2e`
+dev command knows the new actions. **`runs_slow_start`**: the runs timeout set to 3 s, `runs-hold`, a start → the game sees
+the 504 and has no run; Runs commits the held start (one run, one Economy lock, one `created` start: never repeated), the
+gateway counted one 504 for `runs` and no 503 or 502 for it. **`runs_down`**: `api-stop`; the wallet, inbox prompts and
+challenges load; a start waits under "…retrying"; `api-start`; the run starts once (one run, one lock, one `created`), the
+gateway counted 503s for `runs` and 2xx for `economy`, `inbox` and `challenges`.
 `.gateway-metrics`: `full_run` (players online), `economy_split` (the economy proxy count) and `auth_keycloak_down` (no 401
 at the gateway, its scrape proven by `rpg_build_info`; the Runs line stays); `traces.traces` expects the gateway's span.
 `Rpg.Hosting.Tests` lists the gateway among the services (telemetry setup, the dashboards' instruments);
 `infra/grafana/not_graphed.md` lists `rpg_proxy_unavailable_total` until PR 2 graphs it.
+
+**Results (2026-12-16):** the two new scenarios, the targeted list of 6.4 (each alone where it stops a shared container), the
+full batch (53 scenarios, `-j 4`) and the five that stop Kafka or Keycloak, each alone, all pass; `challenges_kafka_down`
+once missed its 60 s wait for the fifth prompt after Kafka came back (its consumers rejoining) and passed on a rerun.
+Godot suite 1605/1605. A smart-bot run of The Descent on the dev stack through the gateway: won, every battle verified, paid
+4010 gems; the gateway counted no 503/504/502, no 401, 403 or 429 (its 56 `4xx` on `runs` were the stairs' 409 while a floor
+was verified, Runs' own answer passed through).
 
 **Deviations from this spec (all confirmed, user, 2026-12-16):**
 - **D1. Accepted (user, 2026-12-16).** The `economy` cluster's `ActivityTimeout` is **30 s**, not 10 s: GW7 says "as today", and today's

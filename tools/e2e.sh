@@ -15,7 +15,7 @@
 # for the gateway's /metrics: presence, rate limits, the proxied requests; spec api-gateway 6.4) and .worker-metrics (the same for
 # the verifier worker's /metrics). Fault steps (`e2e <action>` in a script) reach the control loop here: server-stop and
 # server-start (the gateway and Runs together: the game reaches nothing, as before spec api-gateway), api-stop and api-start (Runs
-# alone, behind a running gateway), gateway-stop and gateway-start,
+# alone, behind a running gateway), gateway-stop and gateway-start, runs-hold (Runs' run writes held up 10 s: a slow start),
 # redis-flush, worker-start, worker-stop (a kill), tamper-battle (spec battle-verify 6), tamper-genesis (spec run-verify 4 F23), tamper-conditions (spec run-verify 4 F15), tamper-wave (spec floor-rooms 5), analytics-stop and analytics-start (spec game-analytics F6; a "#! analytics" scenario), challenges-stop and challenges-start (spec challenges F10; a "#! challenges" scenario), tamper-snapshot-ids (spec hash-id-lists H11), compact (spec data-retention 6.5: the final runs aged past RunCompactAfter, then waits up to 60 s until retention compacted them; set Retention__Interval), kafka-stop and
 # kafka-start (spec kafka-jobs F3, acceptance scenario 3: the shared Kafka container is stopped, and started again;
 # start returns once the scenario's outbox has drained into it; run such a scenario alone, other scenarios share the
@@ -550,6 +550,14 @@ run_scenario() {  # <name> <index 1-15>
 					api-start) start_server || answer="runs not ready" ;;
 					gateway-stop) stop_gateway ;;   # F4: every call is a refused connection; the services carry on
 					gateway-start) start_gateway || answer="gateway not ready" ;;
+					runs-hold)  # spec api-gateway F3: Runs' run writes held up 10 s (a lock on the runs table): past the gateway's
+						# runs timeout (the scenario sets it lower), under Economy:RunWriteTimeout (20 s), so the held start commits late
+						(psql -d "$db" -c "BEGIN; LOCK TABLE runs IN SHARE ROW EXCLUSIVE MODE; SELECT pg_sleep(10); COMMIT;" > /dev/null 2>&1 &)
+						answer="the runs table was not locked in 10 s"
+						for _ in $(seq 50); do   # held once Postgres shows the lock, so the step after it meets it
+							[[ $(psql -d "$db" -c "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname = 'runs' AND l.mode = 'ShareRowExclusiveLock' AND l.granted AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())" 2> /dev/null | tr -d '\r') == 1 ]] && { answer=ok; break; }
+							sleep 0.2
+						done ;;
 					redis-flush) redis -n "$index" FLUSHDB > /dev/null || answer="flush failed" ;;
 					worker-start)
 						if (( kill_first && ! killed_first )); then start_worker_kill_first || answer="no job came to the worker to interrupt"

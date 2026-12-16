@@ -1,0 +1,2 @@
+rpg_run_starts_total\{[^}]*result="created"[^}]*\} 1( |$)
+! rpg_run_starts_total\{[^}]*result="write_timeout"
