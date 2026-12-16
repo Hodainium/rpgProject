@@ -32,8 +32,6 @@ public class RunCompactionTests(StackFixture stack)
         ["Outbox:Enabled"] = "false",
         ["Monitors:Interval"] = "01:00:00",
         ["Verdicts:Enabled"] = "false",
-        // The test database's cutover is its creation: with no margin, a run started after it is not the fact backfill's input.
-        ["Backfill:CutoverMargin"] = "00:00:00",
     };
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -257,7 +255,9 @@ public class RunCompactionTests(StackFixture stack)
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
         var runId = await FinalRunAsync(factory, "alice", TimeSpan.FromDays(8));
-        await ExecuteAsync(factory, "UPDATE fact_cutover SET enabled_at = now() + interval '1 hour'");   // the run predates it
+        // An upgraded deployment (a new database starts with the backfill done, migration 0026) whose run predates the cutover.
+        await ExecuteAsync(factory,
+            "UPDATE fact_backfill SET state = 'idle', finished_at = NULL; UPDATE fact_cutover SET enabled_at = now() + interval '1 hour'");
 
         var waiting = await PassAsync(factory);
         Assert.Equal(1L, RetentionMetrics.LastBacklog(RunRetention.Service, Rule));   // held, but visible on the backlog

@@ -45,6 +45,18 @@ public class BackfillTests(StackFixture stack)
         return settings;
     }
 
+    /// <summary>
+    /// A deployment that had runs before the fact writers shipped: its backfill is idle. A new database starts with it done
+    /// (migration 0026, spec data-retention deviation 12), so these tests set it back, as on such a deployment.
+    /// </summary>
+    private static async Task<ApiFactory> UpgradedAsync(StackFixture stack, Dictionary<string, string?> settings)
+    {
+        var factory = await ApiFactory.RunsAsync(stack, settings: settings);
+        await factory.Services.GetRequiredService<Rpg.GameServerApi.Migrations.MigrationRunner>().EnsureMigratedAsync(Ct);
+        await ExecuteAsync(factory, "UPDATE fact_backfill SET state = 'idle', finished_at = NULL WHERE id = 1");
+        return factory;
+    }
+
     private static FactBackfill Job(ApiFactory factory) => factory.Services.GetRequiredService<FactBackfill>();
 
     private static HttpClient Http(ApiFactory factory, string player)
@@ -136,7 +148,7 @@ public class BackfillTests(StackFixture stack)
     [Fact]
     public async Task TheBackfill_NeedsTheOpsAdminRole_AndStartsIdle()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Settings());
+        await using var factory = await UpgradedAsync(stack, Settings());
         using var player = Http(factory, "alice");
         using (var post = await player.PostAsync(BackfillEndpoints.Route, null, Ct))
         {
@@ -160,7 +172,7 @@ public class BackfillTests(StackFixture stack)
     [Fact]
     public async Task TheBackfill_WritesTheLivePathsMessages_WithTheSameIdsAndEpochs_AndARerunWritesNothing()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Settings());
+        await using var factory = await UpgradedAsync(stack, Settings());
         var alice = await ClientAsync(factory, "alice");
         var first = await alice.StartFencedRunAsync(Start, Ct);
         await alice.SendActionsAsync(first.RunId, RunLog.Batch(RunLog.Start(), RunLog.Battle(first.RunId, 2)), Ct);
@@ -218,7 +230,7 @@ public class BackfillTests(StackFixture stack)
     [Fact]
     public async Task TheBackfill_SendsOnlyRunsAndActionsFromBeforeTheCutover()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Settings(("Backfill:CutoverMargin", "00:00:00")));
+        await using var factory = await UpgradedAsync(stack, Settings(("Backfill:CutoverMargin", "00:00:00")));
         var alice = await ClientAsync(factory, "alice");
         var old = await alice.StartFencedRunAsync(Start, Ct);
         await alice.SendActionsAsync(old.RunId, RunLog.Batch(RunLog.Start(), RunLog.Room(2), RunLog.Room(3), RunLog.Room(4)), Ct);
@@ -250,7 +262,7 @@ public class BackfillTests(StackFixture stack)
     [Fact]
     public async Task TheBackfill_WritesARejectedRunsRunRejected()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Settings());
+        await using var factory = await UpgradedAsync(stack, Settings());
         var old = await (await ClientAsync(factory, "alice")).StartFencedRunAsync(Start, Ct);
         var endedAt = new DateTimeOffset(2026, 12, 2, 9, 30, 0, TimeSpan.Zero);
         await ExecuteAsync(factory,
@@ -336,7 +348,7 @@ public class BackfillTests(StackFixture stack)
     [Fact]
     public async Task AVerifiedRun_GetsItsVerifiedFacts()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Settings());
+        await using var factory = await UpgradedAsync(stack, Settings());
         var alice = await ClientAsync(factory, "alice");
         var run = await alice.StartFencedRunAsync(Start, Ct);
         await alice.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start(), RunLog.Battle(run.RunId, 2), RunLog.Room(3)), Ct);
@@ -377,7 +389,7 @@ public class BackfillTests(StackFixture stack)
     [InlineData("count")]
     public async Task TheBackfill_WaitsWhileTheOutboxIsBehind(string why)
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: why == "age"
+        await using var factory = await UpgradedAsync(stack, why == "age"
             ? Settings(("Backfill:MaxOutboxAge", "00:00:05"))
             : Settings(("Backfill:MaxUnpublished", "1")));
         var alice = await ClientAsync(factory, "alice");
@@ -410,7 +422,7 @@ public class BackfillTests(StackFixture stack)
     [Fact]
     public async Task TheBackfill_WaitsUntilTheCutoverMarginHasPassed()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Settings(("Backfill:CutoverMargin", "00:10:00")));
+        await using var factory = await UpgradedAsync(stack, Settings(("Backfill:CutoverMargin", "00:10:00")));
         var alice = await ClientAsync(factory, "alice");
         await alice.StartFencedRunAsync(Start, Ct);
         await ExecuteAsync(factory, "DELETE FROM outbox; UPDATE fact_cutover SET enabled_at = now()");
@@ -431,7 +443,7 @@ public class BackfillTests(StackFixture stack)
     [Fact]
     public async Task ABatch_IsSkippedWhileAnotherInstanceHoldsTheJob()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Settings());
+        await using var factory = await UpgradedAsync(stack, Settings());
         var alice = await ClientAsync(factory, "alice");
         await alice.StartFencedRunAsync(Start, Ct);
         await ExecuteAsync(factory, "DELETE FROM outbox");

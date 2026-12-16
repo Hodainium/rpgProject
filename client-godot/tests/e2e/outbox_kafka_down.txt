@@ -5,6 +5,8 @@
 # The party is the fixtures' titan, which no fixture enemy can beat, so the end is deterministic. Run it alone: the Redpanda
 # container is shared with the other scenarios. Spec game-analytics 6.4: Rpg.Analytics runs too; its facts wait in the outbox
 # with the jobs, and once Kafka is back the run lands in its views as an uninterrupted run would (.analytics-sql).
+# Spec data-retention DR4: the relay deletes each row once Kafka confirms it, so the outbox ends empty (none dead-lettered), and the
+# publishes that failed while Kafka was down are counted on rpg_outbox_published_total (.metrics).
 #! worker
 #! analytics
 #! env Monitors__Interval=00:00:01
