@@ -1,8 +1,7 @@
 # Spec data-retention 6.5 (DR1, DR2): a run that is final is compacted a week later, and the game never sees it. A whole run
 # is played and verified on the real stack (as verify_battle), the server reads its battles' verdicts, then the harness ages the
 # final run past Retention:RunCompactAfter and retention compacts it (checkpoints cleared, steps deleted, inputs kept). With
-# Redis flushed, so every read comes from Postgres, the game reads the same battle verdicts again. A new database starts with
-# the fact backfill done (migration 0026), so nothing holds the run back.
+# Redis flushed, so every read comes from Postgres, the game reads the same battle verdicts again.
 #! worker
 #! env Monitors__Interval=00:00:01
 #! env Retention__Interval=00:00:02

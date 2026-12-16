@@ -284,8 +284,8 @@ dashboard shows its own rules (checked by `DashboardTests`).
 ### 6.5 End to end (targeted, `tools/e2e.sh`)
 - One scenario: play and verify a run, advance the clock option, run a retention pass, then resume the main
   menu and read the run's battles; the client sees nothing different.
-- **Built** (section 10, deviation 13): `tests/e2e/retention_compaction`, with the harness action `e2e compact`. A new database
-  starts with the fact backfill done (deviation 12), so the scenario needs no backfill post.
+- **Built** (section 10, deviation 13): `tests/e2e/retention_compaction`, with the harness action `e2e compact`. With the backfills
+  removed (deviation 12), nothing holds a run back.
 
 ### 6.6 Suites
 `tools/dotnet_test.sh` and `tools/godot_tests.sh` pass (the Godot suite is touched only by the replay golden's fixture).
@@ -389,7 +389,7 @@ F9; dry run; the options check; the window from `final_at`), `VoidedRetentionTes
 Also `RunFacts`' final claim stamps `runs.final_at` (deviation 7).
 
 **Deviations from the text above (to review):**
-1. **A run the one-time fact backfill still reads is not compacted.** `FactBackfill` (game-analytics G12) rebuilds the facts of
+1. **(Removed by deviation 12, with the backfills.) A run the one-time fact backfill still reads is not compacted.** `FactBackfill` (game-analytics G12) rebuilds the facts of
    runs started before `fact_cutover.enabled_at + Backfill:CutoverMargin` from their verified steps' verdicts (milestones, stats,
    the verified time). Until `fact_backfill.state` is `done`, such a run is not compacted; it counts on the backlog (review round 3),
    so a backfill nobody started shows as a backlog that never shrinks. **To decide:** the backfill starts only on an operator's
@@ -430,12 +430,13 @@ Also `RunFacts`' final claim stamps `runs.final_at` (deviation 7).
    `RunCompactionTests.ALateJobForACompactedStep_IsRunGone_NotAnUnknownStep`.
 11. **`tools/lost_runs_report.sh`** counted run-verify runs by their `run_steps` rows; it now also counts a compacted run, which
    keeps none (review round 4), so verified Lost runs older than a week stay in the report.
-12. **A new database starts with the fact backfill done** (2026-12-15, the user's choice over having the dev and e2e scripts post
-   it). Migration 0026 marks `fact_backfill` done when `runs` is empty: every run such a database will hold is written by code
-   that sends its facts live, so there is nothing to backfill, and compaction's backfill gate no longer holds back a new stack's
-   first `Backfill:CutoverMargin` of runs. A database with runs (an upgraded deployment, the dev `rpg_db`) keeps its state and
-   the operator posts the backfill once. `MigrationTests.Migration0026_*`; `BackfillTests` set the state back to idle, as on an
-   upgraded deployment; `RunCompactionTests` no longer zero the cutover margin.
+12. **The one-time fact backfills are removed** (user, 2026-12-15: old runs need not reach Analytics). Both jobs go: the fact
+   backfill (game-analytics G12: `FactBackfill`, `POST /api/v1/admin/analytics/backfill`, `BackfillStatus`, the `Backfill`
+   settings) and the startup `RunRejected` backfill (economy-split E19: `FinalFactBackfill`), with their code in `RunFacts` and
+   `FactIds` and their tests. Migration 0027 drops `fact_backfill`, `final_fact_backfill` and `fact_cutover`, and deletes the
+   published fact rows 0025 kept for them. Compaction loses its backfill gate (deviation 1): a final run is compacted on age
+   alone, so no stack has to post anything first. `MigrationTests.Migration0027_*`. (Migration 0026, merged in #178 before
+   this decision, marked the backfill done on a database without runs; it stays, as merged migrations do, and 0027 supersedes it.)
 13. **E2E (6.5) built:** `client-godot/tests/e2e/retention_compaction` plays and verifies a run, reads its battle verdicts, then the
    new harness action `e2e compact` ages the final runs past `RunCompactAfter` and waits until retention (`Retention__Interval`
    2 s) compacted them; after a Redis flush the game reads the same verdicts, and the `.sql` checks that the checkpoints and steps

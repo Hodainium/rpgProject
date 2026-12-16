@@ -306,33 +306,6 @@ public class PayoutTests(Stack stack)
         Assert.Equal(0, await WalletAsync(worker, run.PlayerId));
     }
 
-    /// <summary>
-    /// Review (PR 3): the one-time backfill (G12) re-emits history from before the cutover, which the old path paid. Its facts
-    /// carry no Facts or Outcome (F5's "pre-4h facts"), so they pay nothing, whatever marks exist.
-    /// </summary>
-    [Fact]
-    public async Task TheBackfill_WritesNoFacts_SoItPaysNothing()
-    {
-        await using var worker = await WorkerHarness.CreateAsync(stack);
-        worker.AutoPay = false;
-        var run = await RunWithAPaidBossAsync(worker);
-        await worker.ExecuteAsync("DELETE FROM outbox WHERE type <> 'VerifyStepJob'");   // as if the run were from before the cutover
-
-        await using (var connection = await worker.Data.OpenConnectionAsync(Ct))
-        await using (var transaction = await connection.BeginTransactionAsync(Ct))
-        {
-            await RunFacts.BackfillRunAsync(connection, transaction, run.RunId, DateTimeOffset.UtcNow.AddMinutes(1), DateTimeOffset.UtcNow, Ct);
-            await transaction.CommitAsync(Ct);
-        }
-
-        var messages = await VerifiedMessagesAsync(worker);
-        Assert.Contains(messages, m => JsonNode.Parse(m.Value)!["payload"]!["action"]!["type"]!.GetValue<string>() == RunActionTypes.Battle);
-        Assert.All(messages, m => Assert.Null(JsonNode.Parse(m.Value)!["payload"]!["facts"]));
-        await worker.Payouts.HandleBatchAsync(messages, Ct);
-        Assert.Equal(0, await WalletAsync(worker, run.PlayerId));
-        Assert.Equal(1, worker.Metrics.Count("rpg.economy_payouts", "result=no_facts"));
-    }
-
     // ---- F6: the deploy -------------------------------------------------------------------------------------------
 
     /// <summary>

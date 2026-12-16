@@ -211,27 +211,6 @@ public enum FeedKind { RunStarted, RunEnded, Battle, Rollback, PackOpened, Chall
 /// <param name="GrafanaUrl">The header's "Open Grafana" link; null hides it.</param>
 public sealed record DashboardConfig(string Authority, string ClientId, string? GrafanaUrl);
 
-/// <summary>
-/// <c>GET</c> and <c>POST /api/v1/admin/analytics/backfill</c> on the game server API (G12, 3.2a, <c>ops-admin</c>): the one-time
-/// backfill of the run facts of the history before the cutover.
-/// </summary>
-/// <param name="State"><c>idle</c> (never started), <c>running</c> or <c>done</c>.</param>
-/// <param name="Cutoff">The cutover plus its margin: runs started and actions received before it are sent.</param>
-/// <param name="LastRunId">The last run finished (runs go in run id order); a restart resumes after it.</param>
-/// <param name="RunsDone">Runs finished so far.</param>
-/// <param name="RowsWritten">Outbox rows written so far (rows skipped as already written are not counted).</param>
-/// <param name="Paused">The job is waiting for the outbox to catch up (the throttle: verification goes first).</param>
-public sealed record BackfillStatus(string State, DateTimeOffset Cutoff, Guid? LastRunId, long RunsDone, long RowsWritten,
-    bool Paused, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt);
-
-/// <summary>The states of <see cref="BackfillStatus.State"/>.</summary>
-public static class BackfillStates
-{
-    public const string Idle = "idle";
-    public const string Running = "running";
-    public const string Done = "done";
-}
-
 /// <summary>Body of <c>POST /api/v1/analytics/admin/redrive</c>: one parked event, or every one (null).</summary>
 public sealed record RedriveRequest(Guid? EventId = null);
 
