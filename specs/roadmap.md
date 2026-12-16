@@ -5,10 +5,11 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 
 ## Next up
 The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12). The table below is sorted by slice number, not by this order.
-1. **7c `data-lake`** (next)
-2. **8 `load-and-chaos`**
-3. **9 `ruleset-versioning`**
-4. **10 `cleanup`**
+1. **7b2 `apache-kafka`** (next)
+2. **7c `data-lake`**
+3. **8 `load-and-chaos`**
+4. **9 `ruleset-versioning`**
+5. **10 `cleanup`**
 
 Done since the last reorder: 4l `daily-challenges` (#161), 7 `live-dashboard` (#163, #164, follow-ups #165-#169) and 7b
 `data-retention` (#175, #176, #178, #179).
@@ -87,6 +88,7 @@ change log together.
 | 7. `live-dashboard` | ✅ Done (merged 2026-12-14; `specs/live-dashboard.md`; designs on https://claude.ai/artifact/GtMQPtDPnivnRR22FAzt1a; used by the user on the live stack): PR 1 #163 (Analytics `/now`, `/feed`, display names, the `rpg-dashboard` client); PR 2 #164 (the React app in `web-dashboard/`, served by Analytics and baked into its image; `tools/dashboard.sh`, `dev_stack.sh --dashboard`, the image check, the `dashboard` e2e scenario). Follow-ups from the user's use: #165 `dev_stack.sh --realm rpg`, #166 a sign-in callback from another tab, #167 rest-stop choices labelled `rest-stop`, #168 zod jitless (no CSP eval report), #169 the banner names a browser blocker | 2026-12-14 |
 | 7a. `email-login` | ❌ Withdrawn (user, 2026-12-14; spec #171, `specs/email-login.md` section W): built and reviewed on a local branch, dropped before any PR. Players keep their unique public username (sign-in by username or email, brute-force protection on); a display name with a tag needed custom code in Keycloak (internal SPIs) for a name only staff see. Private logins come back with a Profile service once players see each other's names | 2026-12-14 |
 | 7b. `data-retention` | ✅ Done: #175, #176, #178, #179 (one-time fact backfills removed); synced (`specs/data-retention.md` 9, 10) | 2026-12-15 |
+| 7b2. `apache-kafka` | ⬜ Not started: Redpanda replaced by Apache Kafka (KRaft) locally, in the tests and in monitoring | |
 | 7c. `data-lake` | ⬜ Not started | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
 | 9. `ruleset-versioning` | ⬜ Not started | |
@@ -403,6 +405,12 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   fact topics can get a finite retention once the lake holds everything.
 - 2026-12-14: slice 10 `cleanup` added after 9 (user): one place that collects outstanding cleanups; the first note comes
   from the `data-retention` review (Analytics' receipts table).
+- 2026-12-15: slice 7b2 `apache-kafka` added before 7c (user): the broker becomes Apache Kafka (KRaft mode) instead of
+  Redpanda, to mirror the target stack. Redpanda's tiered storage needs an Enterprise license; Apache Kafka's (3.9 and later,
+  with an S3 storage plugin) is free, so 7c can use tiered storage to MinIO instead of a custom lake with its own replay and
+  expiry (7c's spec decides). The services keep the same Kafka client; the work is compose, Testcontainers, the scripts' `rpk`
+  calls, and the broker metrics (JMX instead of Redpanda's) in Prometheus, Grafana and the alerts. Slice 8 then measures the
+  real broker. Start with a spike timing Kafka's startup in compose and in a test fixture.
 
 
 ## Design tuning: any time, not just in breaks
