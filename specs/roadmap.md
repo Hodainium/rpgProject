@@ -1131,6 +1131,9 @@ read it (replay into a consumer for a rebuild; a query engine such as DuckDB to 
 the topics. **Rule:** no topic gets a retention before the lake holds all of it and a rebuild of Analytics from the lake
 is proven. Open for its spec: the sink (Kafka Connect's S3 sink or Redpanda Connect, licences checked), the file format
 (Parquet or JSON), the topics' new retention.
+**Rule (user, 2026-12-16, spec `topic-ids` L1):** a restore from the lake goes only into fresh consumers (an empty
+database), never into a recreated live topic: a consumer's watermark starts fresh on a new topic id, so old facts copied
+there would apply twice once their receipts are purged.
 
 ### 8. `load-and-chaos`
 Locust profiles (`/stress`); scripted chaos runs for scenarios 2, 3, 4; **scenario 7** (spike → backpressure →
