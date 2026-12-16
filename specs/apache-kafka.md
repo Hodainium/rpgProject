@@ -1,6 +1,6 @@
 # Spec: apache-kafka: the broker becomes Apache Kafka (KRaft) instead of Redpanda
 
-Slice 7b2 (roadmap "Next up" 1; added 2026-12-15, user, roadmap PR #181). Status: **reviewed** (2026-12-15: AK3, AK6 and Q1-Q3 decided by the user, review fixes 1-4 applied); a spike (6.1) comes before the build.
+Slice 7b2 (roadmap "Next up" 1; added 2026-12-15, user, roadmap PR #181). Status: **built** on `feat/apache-kafka` (2026-12-15; reviewed the same day: AK3, AK6 and Q1-Q3 decided by the user, review fixes 1-4 applied); the spike's results are section 9.
 Builds on `kafka-jobs` (4i: Kafka in, K1 "Redpanda for now, kept switchable"), `game-analytics` (4b: the fact topics, the
 schema-registry check G11, the console G21), `economy-split` (4h: Kafka transactions, E6), `observability` (6: the
 "Stores and broker" row, O11), `data-retention` (7b: topic sizes, the consumers' watermark DR6 / F12).
@@ -162,7 +162,9 @@ On the pinned `apache/kafka` 4.x and Confluent.Kafka 2.16.0:
 `tools/dotnet_test.sh` (all projects; the seven Docker projects now on Kafka, two at a time as usual) and
 `tools/godot_tests.sh` (unchanged, must pass). New pure tests in `tests/Rpg.Contracts.Tests`:
 - **`KafkaPinTests.TheComposeImage_AndTheTestImage_AreTheSameKafka`**: the `FROM` tag of `infra/kafka/Dockerfile` equals
-  `StackFixture.KafkaImage` (read as text from the linked file).
+  the tests' image constant (read as text from the linked file). Built: AK4's "shared constants file" option, `TestKafka.Image`
+  in `tests/Rpg.GameServerApi.Tests/Infrastructure/TestKafka.cs` (with the builder and its settings), linked into all seven
+  Docker test projects; the verifier's `Stack.cs` could not link `StackFixture.cs` (two collections named `stack`).
 - **`KafkaPinTests.NoScriptOrTest_CallsRpk_OrRunsRedpanda`**: no tracked file under `tools/`, `infra/`, `tests/`, `src/`
   calls `rpk` or names the `redpandadata/redpanda` image (the console image is allowed by name).
 - **`KafkaPinTests.TheComposeFile_SetsNoContainerWideKafkaOpts`** (F6): the `kafka` service in compose sets neither
@@ -193,4 +195,32 @@ Commit `feat:`; the docs in the same PR (CLAUDE.md rows it makes stale are fixed
   checkpoint-based offset translation, or a drain-and-cutover window). Not on the README.
 
 ## 9. Spike results
-To be filled by the spike (6.1) before the PR.
+Run 2026-12-15 on this machine (Docker 29.8.2), Confluent.Kafka 2.16.0, Testcontainers 4.16.0.
+
+| Question | Result | Decision |
+|---|---|---|
+| Version (AK1, Q1) | Latest 4.x on Docker Hub: **`apache/kafka:4.4.0`** (JDK 25). `apache/kafka-native:4.4.0` exists too | 4.4.0, pinned in `infra/kafka/Dockerfile` and `TestKafka.Image` |
+| Test fixture start (AK4) | Testcontainers start to ready: Redpanda (start + `rpk cluster config set`) **2.9 s**, `apache/kafka:4.4.0` **4.9-5.2 s** (three runs each), `apache/kafka-native:4.4.0` 2.9 s | JVM image kept: +2 s per fixture, far under the 10 s bar; kafka-native not used |
+| Testcontainers.Kafka 4.16.0 (AK4) | Runs the `apache/kafka` image in KRaft (vendor detected from the image name); environment settings applied, read back from the broker: `auto.create.topics.enable=false`, `group.initial.rebalance.delay.ms=0`, `offsets.topic.num.partitions=1`, `transaction.state.log.num.partitions=1`, replication 1, min ISR 1. A produce to a missing topic fails (no auto-create). `GetBootstrapAddress()` returns `plaintext://127.0.0.1:<port>/`, so `TestKafka.Bootstrap` builds `host:port` itself | Module used, no plain `ContainerBuilder` |
+| A listener for other containers (AK4, AK6) | `WithListener("kafka:19094")` adds a `TC-0` listener and the network alias `kafka`; a container on the fixture's network reaches the broker there | `StackFixture.Network` and `StackFixture.KafkaNetworkAddress` |
+| Transactions (F1) | `KafkaTransactionSpikeTests`: 3 of 3 pass unchanged on Kafka. The first `InitTransactions` logs one "Coordinator load in progress: retrying" and succeeds (1.2 s) | No change |
+| The registry (AK6) | `confluentinc/cp-schema-registry:8.4.1` on the fixture's network, store on `kafka:19094`: ready in **3.7 s**; JSON schema registered; a new required field answers `is_compatible: false`. G11's test passes (with the recovery test: 2 tests in 34 s) | Confluent; Apicurio not needed |
+| Topic ids (7b3) | `DescribeTopicsAsync` returns a topic id from Kafka 4.4.0; deleted and recreated, the topic gets a new id | 7b3 can build on it |
+| Compose start (2.1) | Built image, `docker compose up -d --wait` to healthy: **5.5 s cold** (first format), **4.8 s warm** (restart). The healthcheck runs every 1 s while starting (`start_interval`), then every 10 s (a JVM per check) | As in compose |
+| JVM flags (AK2, F6) | In the running container `KAFKA_OPTS` and `KAFKA_HEAP_OPTS` are empty; the broker process runs with `-Xms1g -Xmx1g` and the agent; a `kafka-topics.sh` started by `docker compose exec` runs with `-Xmx256m` and no agent. The image's one-off storage setup step (`KafkaDockerWrapper setup`, before the broker, same process tree) also gets the two flags; it exits before the broker starts, so nothing holds 9404. The agent makes the JVM print a harmless class-data-sharing warning (`jdk.module.addmods` differs from the archive's) at start | As built; the warning is accepted |
+| The tools (AK8) | One `kafka-topics.sh --list` through `docker compose exec`: **1.5 s**. End-of-topic read: **kcat 1.0 s** per call, ten runs byte-identical, headers present (`-J`: a flat `[k, v, ...]` array); the CLI way (`kafka-get-offsets.sh`, then `kafka-console-consumer.sh --max-messages`) **3.8 s**, headers only as text. A missing topic: kcat exits 1 at once. The Kafka CLI exits 0 even when it refuses (a missing or non-empty group, a failed reset): the scripts read its output. Git Bash turns `/opt/kafka/...` arguments into Windows paths: the wrappers set `MSYS2_ARG_CONV_EXCL=/opt/kafka/` | **kcat** (`edenhill/kcat:1.7.1`) through `tools/kafka_capture.py`; admin on the CLI |
+| The agent (AK5) | `prometheus/jmx_exporter` 1.7.0 (jar sha256 `0ad84326…b3a9`, checked by `ADD --checksum`). On :9404: `kafka_server_brokertopicmetrics_bytesin_total{topic}`, `…_bytesout_total{topic}` (once something fetched), `kafka_server_replicamanager_underreplicatedpartitions`, `kafka_log_log_size{topic,partition}`, plus 94 `jvm_*` lines; about 200 lines in all | As section 5 |
+
+**Dev stack switched and 6.4 checked 2026-12-16** (the user's OK): `docker compose down`, the six volumes removed, the
+real accounts' server-mode `run.json` removed (`Hodain`, `dev`, `buildcheck`; the e2e and load test accounts' saves kept,
+their scenarios run on throwaway databases). `tools/dev_stack.sh start --observability`: every service up, 19 topics
+created; Prometheus target `kafka` up, the three broker panels' queries return data (17 topics in log size); Redpanda
+Console connects ("kafka_version v4.4", 19 topics). E2e on the core stack: `economy_split`, `analytics` (78 facts
+captured by kcat), `upload_plain` pass together; `outbox_kafka_down`, `completion_kafka_down`, `challenges_kafka_down`,
+`inbox_kafka_down` pass, each alone. `tools/analytics_rebuild.sh --yes` passes (three groups reset; the dev groups had no
+committed offsets yet, and `AutoOffsetReset.Earliest` replays them). **A run to its payout, by the bot** (instead of a
+manual play): `dev_run.tscn --server` with the smart bot on The Descent (real content; Warrior, Cleric, Arcanist, Bard, a
+fresh account `kafka-demo`): **won**, 115 battles, every verdict Verified, the run final (`final_fact` verified); Economy
+paid 56 completion marks (1080 gems) and 33 challenge grants (3300 gems); Analytics, Challenges and the Inbox (47
+prompts, 0 parked) consumed it. Every consumer group at lag 0 except `rpg-runs-verdicts` at 1: the transaction commit
+marker that ends `verify.verdicts` (Kafka counts it in the end offset; a read-committed consumer never receives it).

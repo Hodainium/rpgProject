@@ -1,7 +1,7 @@
 # Spec run-completion F3, acceptance scenario 3 at the end of a run: Kafka is down while the party falls. The death is accepted
 # (the API needs only Postgres), its verification job waits in the outbox, and the player waits on "Waiting for the server…".
 # Once Kafka is back the job drains, the worker verifies the step, the run becomes final once and the end screen shows. Run it
-# alone: the Redpanda container is shared with the other scenarios.
+# alone: the Kafka container is shared with the other scenarios.
 #! worker
 #! env Monitors__Interval=00:00:01
 new fixture.character.medic run=fixture.run.two_floors

@@ -2,7 +2,7 @@
 # first floor. The uploads are still accepted (the API needs only Postgres), each step and its verification job commit in one
 # transaction, and the jobs wait in the outbox; the stairs wait (1107, retried) because nothing can verify the floor. Once
 # Kafka is back the jobs drain, the worker reconnects, every step is verified, the boss settles once and the run is Won.
-# The party is the fixtures' titan, which no fixture enemy can beat, so the end is deterministic. Run it alone: the Redpanda
+# The party is the fixtures' titan, which no fixture enemy can beat, so the end is deterministic. Run it alone: the Kafka
 # container is shared with the other scenarios. Spec game-analytics 6.4: Rpg.Analytics runs too; its facts wait in the outbox
 # with the jobs, and once Kafka is back the run lands in its views as an uninterrupted run would (.analytics-sql).
 # Spec data-retention DR4: the relay deletes each row once Kafka confirms it, so the outbox ends empty (none dead-lettered), and the

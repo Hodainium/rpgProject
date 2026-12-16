@@ -58,7 +58,7 @@ if (( no_build || no_build_forced )); then "$dev_stack" start --no-build || exit
 else "$dev_stack" start || exit 1; fi
 (( no_build_forced )) && [[ -z $transport ]] && { echo "load_baseline: with DEV_STACK, name the --transport" >&2; exit 2; }
 if [[ -z $transport ]]; then  # what the stack runs on: the broker container that is up (asked once the stack is started)
-	docker inspect -f '{{.State.Running}}' rpg-redpanda-1 2> /dev/null | grep -q true && transport=kafka || transport=rabbit
+	docker inspect -f '{{.State.Running}}' rpg-kafka-1 2> /dev/null | grep -q true && transport=kafka || transport=rabbit
 fi
 
 restart_worker() {

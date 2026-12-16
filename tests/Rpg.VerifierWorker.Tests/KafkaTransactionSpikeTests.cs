@@ -5,7 +5,8 @@ using Rpg.VerifierWorker.Tests.Infrastructure;
 namespace Rpg.VerifierWorker.Tests;
 
 /// <summary>
-/// Spec economy-split E6, the spike that comes first in PR 2: on the pinned Redpanda (v26.2.7) and Confluent.Kafka (2.16.0),
+/// Spec economy-split E6, the spike that comes first in PR 2 (run then on Redpanda v26.2.7; since spec apache-kafka F1 on the
+/// pinned Apache Kafka of <see cref="Rpg.GameServerApi.Tests.Infrastructure.TestKafka"/>), with Confluent.Kafka (2.16.0):
 /// a consume → produce transaction carries the input offset (<c>SendOffsetsToTransaction</c> with the consumer's group
 /// metadata) and commits or aborts it with the output; a <c>read_committed</c> reader never sees an aborted or open output; a
 /// producer whose <c>transactional.id</c> was taken over is refused; offsets sent with a consumer's metadata from before a

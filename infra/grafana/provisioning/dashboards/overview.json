@@ -871,8 +871,8 @@
     {
       "id": 22,
       "type": "timeseries",
-      "title": "Redpanda: produce and fetch bytes per second",
-      "description": "Bytes produced to and fetched from the broker, every topic (Redpanda's /public_metrics).",
+      "title": "Kafka: produce and fetch bytes per second",
+      "description": "Bytes produced to and fetched from the broker, every topic (the broker's JMX exporter, spec apache-kafka 5).",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -882,8 +882,13 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (redpanda_request) (rate(redpanda_kafka_request_bytes_total[1m]))",
-          "legendFormat": "{{redpanda_request}}"
+          "expr": "sum(rate(kafka_server_brokertopicmetrics_bytesin_total{topic!=\"\"}[1m]))",
+          "legendFormat": "produce"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(kafka_server_brokertopicmetrics_bytesout_total{topic!=\"\"}[1m]))",
+          "legendFormat": "fetch"
         }
       ],
       "fieldConfig": {
@@ -896,7 +901,7 @@
     {
       "id": 23,
       "type": "timeseries",
-      "title": "Redpanda: under-replicated partitions",
+      "title": "Kafka: under-replicated partitions",
       "description": "Always 0 on the one-broker dev stack; a production cluster of three shows a lost broker here.",
       "gridPos": {
         "h": 8,
@@ -907,7 +912,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(redpanda_kafka_under_replicated_replicas)",
+          "expr": "sum(kafka_server_replicamanager_underreplicatedpartitions)",
           "legendFormat": "under-replicated"
         }
       ],
@@ -1049,7 +1054,7 @@
       "id": 30,
       "type": "timeseries",
       "title": "Kafka: topic sizes",
-      "description": "Bytes on disk per topic (Redpanda's internal metric, scraped by the redpanda-storage job): topics keep their own retention (spec data-retention DR10).",
+      "description": "Bytes on disk per topic (the broker's JMX exporter, spec apache-kafka 5): topics keep their own retention (spec data-retention DR10).",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -1059,7 +1064,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (topic) (vectorized_storage_log_partition_size{namespace=\"kafka\",topic!~\"_.*\"})",
+          "expr": "sum by (topic) (kafka_log_log_size{topic!~\"_.*\"})",
           "legendFormat": "{{topic}}"
         }
       ],

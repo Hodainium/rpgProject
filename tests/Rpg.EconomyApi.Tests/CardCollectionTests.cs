@@ -16,7 +16,7 @@ namespace Rpg.EconomyApi.Tests;
 /// Spec card-collection (slice 5): the catalog, pack opening with pity, dust and the run lock, craft, the rules admin, the run's
 /// pool, idempotency and the ledger invariants. Ported from the API suite (spec economy-split 4b) onto the Economy service and its
 /// own tables; the 15 tests already ported in <see cref="CardRuleTests"/> are not repeated here. A run start is Economy's
-/// run-start call and a run's end its RunEnded fact (<see cref="RunCalls"/>). Real Postgres, Redis and Kafka (Redpanda); the
+/// run-start call and a run's end its RunEnded fact (<see cref="RunCalls"/>). Real Postgres, Redis and Kafka; the
 /// card fixtures, never the demo content.
 /// </summary>
 [Collection(StackCollection.Name)]

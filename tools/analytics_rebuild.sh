@@ -4,7 +4,7 @@
 # economy.facts and challenge.facts, so the database can be thrown away and replayed:
 #   1. stop Rpg.Analytics (the dev_stack.sh process, or the compose container of profile analytics),
 #   2. drop and recreate its database (rpg_analytics; DEV_STACK_DB=<name>: rpg_analytics_<name>),
-#   3. reset its consumer groups to the earliest offsets (rpk group seek --to start: <prefix>rpg-analytics,
+#   3. reset its consumer groups to the earliest offsets (kafka-consumer-groups.sh --reset-offsets --to-earliest: <prefix>rpg-analytics,
 #      <prefix>rpg-analytics-economy and <prefix>rpg-analytics-challenges; the database is dropped, so every group replays),
 #   4. delete its leaderboard keys (<prefix>analytics:lb:*), so no board outlives the data it came from,
 #   5. start it again the way it ran. It replays every topic from offset 0 and migrates the new database; the views
@@ -40,7 +40,7 @@ groups=("${prefix}rpg-analytics" "${prefix}rpg-analytics-economy" "${prefix}rpg-
 keys="${prefix}analytics:lb:*"          # Analytics:RedisKeyPrefix + lb:
 
 docker info > /dev/null 2>&1 || die "docker is not running"
-for service in analytics-postgres redpanda redis; do
+for service in analytics-postgres kafka redis; do
 	[[ $(docker inspect -f '{{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '\r') == healthy ]] \
 		|| die "$service is not running and healthy: start the stack first (tools/dev_stack.sh start)"
 done
@@ -81,14 +81,24 @@ say "recreated the database $database"
 
 # 3. From the first offset of every topic, for every group. A group that never committed has nothing to seek (it starts at
 #    the earliest).
+#    Spec apache-kafka AK8: the Kafka CLI in the broker's container, without the broker's JVM flags (AK2). It exits 0 even when
+#    it refuses, so its output decides.
+kafka_cli() {  # <tool> [args]
+	local tool=$1; shift
+	MSYS2_ARG_CONV_EXCL='/opt/kafka/' "${compose[@]}" exec -T -e KAFKA_OPTS= -e KAFKA_HEAP_OPTS=-Xmx256m kafka \
+		timeout 60 "/opt/kafka/bin/$tool.sh" --bootstrap-server localhost:9092 "$@" < /dev/null 2>&1
+}
 for group in "${groups[@]}"; do
-	if "${compose[@]}" exec -T redpanda rpk group describe "$group" < /dev/null > /dev/null 2>&1; then
-		"${compose[@]}" exec -T redpanda rpk group seek "$group" --to start < /dev/null > /dev/null \
-			|| die "rpk group seek $group --to start failed (is an analytics instance still a member?)"
-		say "reset the group $group to the start"
-	else
+	described=$(kafka_cli kafka-consumer-groups --describe --group "$group") || die "could not describe the group $group"
+	if grep -qE 'GroupIdNotFound|does not exist' <<< "$described"; then   # 4.4.0 says the first (spike); older CLIs the second
 		say "the group $group has no offsets yet"
+		continue
 	fi
+	reset=$(kafka_cli kafka-consumer-groups --reset-offsets --group "$group" --all-topics --to-earliest --execute)
+	if [[ $? -ne 0 ]] || grep -qE 'Error|Exception' <<< "$reset"; then
+		die "resetting $group to the earliest offsets failed (is an analytics instance still a member?): $(grep -m1 -E 'Error|Exception' <<< "$reset")"
+	fi
+	say "reset the group $group to the start"
 done
 
 # 4. The boards (and their empty markers).

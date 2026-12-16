@@ -1,53 +1,58 @@
 using System.Net;
 using System.Net.Sockets;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Networks;
 using Npgsql;
+using Testcontainers.Kafka;
 using Testcontainers.PostgreSql;
-using Testcontainers.Redpanda;
 using Testcontainers.Redis;
 
 namespace Rpg.GameServerApi.Tests.Infrastructure;
 
 /// <summary>
-/// Real Postgres, Redis and Kafka (Redpanda) in Docker, using the same images as infra/docker-compose.yml.
+/// Real Postgres, Redis and Kafka in Docker, using the same images as infra/docker-compose.yml (the broker: <see cref="TestKafka"/>).
 /// Docker is required: these tests fail (not skip) without it (spec project-skeleton, Decisions 2).
 /// </summary>
 public sealed class StackFixture : IAsyncLifetime
 {
     public const string PostgresImage = "postgres:16-alpine";
     public const string RedisImage = "redis:7-alpine";
-    public const string RedpandaImage = "docker.redpanda.com/redpandadata/redpanda:v26.2.7";   // spec kafka-jobs K1, pinned
 
+    /// <summary>
+    /// Spec apache-kafka AK4, AK6: the broker's address for other containers on <see cref="Network"/> (G11's schema registry keeps
+    /// its schemas in a topic of this broker).
+    /// </summary>
+    public const string KafkaNetworkAddress = "kafka:19094";
+
+    /// <summary>A Docker network of this fixture's own, which the broker joins under the alias <c>kafka</c>.</summary>
+    public INetwork Network { get; } = new NetworkBuilder().Build();
     public PostgreSqlContainer Postgres { get; } = new PostgreSqlBuilder(PostgresImage).Build();
     public RedisContainer Redis { get; } = new RedisBuilder(RedisImage).Build();
-    public RedpandaContainer Redpanda { get; } = new RedpandaBuilder(RedpandaImage).Build();
+    public KafkaContainer Kafka { get; }
+
+    public StackFixture() =>
+        Kafka = TestKafka.Builder().WithNetwork(Network).WithListener(KafkaNetworkAddress).Build();
 
     public string PostgresConnectionString => Postgres.GetConnectionString();
     public string RedisConnectionString => Redis.GetConnectionString() + ",abortConnect=false";
     /// <summary>host:port of the broker. Every ApiFactory isolates on a topic prefix of its own.</summary>
-    public string KafkaBootstrap => $"{Redpanda.Hostname}:{Redpanda.GetMappedPublicPort(9092)}";
+    public string KafkaBootstrap => TestKafka.Bootstrap(Kafka);
 
     public async ValueTask InitializeAsync() =>
         await Task.WhenAll(Postgres.StartAsync(), Redis.StartAsync(), StartBrokerAsync());
 
-    /// <summary>
-    /// Like infra/docker-compose.yml: auto-create off (spec kafka-jobs 2, "Startup"), so a misspelt or deleted topic is an
-    /// error, never a new one-partition topic.
-    /// </summary>
     private async Task StartBrokerAsync()
     {
-        await Redpanda.StartAsync();
-        var result = await Redpanda.ExecAsync(["rpk", "cluster", "config", "set", "auto_create_topics_enabled", "false"]);
-        if (result.ExitCode != 0)
-        {
-            throw new InvalidOperationException($"Redpanda config failed: {result.Stderr}");
-        }
+        await Network.CreateAsync();
+        await Kafka.StartAsync();
     }
 
     public async ValueTask DisposeAsync()
     {
         await Postgres.DisposeAsync();
         await Redis.DisposeAsync();
-        await Redpanda.DisposeAsync();
+        await Kafka.DisposeAsync();
+        await Network.DisposeAsync();
     }
 
     /// <summary>

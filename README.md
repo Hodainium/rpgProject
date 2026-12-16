@@ -43,7 +43,7 @@ The game is both the frontend and the traffic generator for the backend.
 | Verification | Headless Godot workers (also as a Linux Docker image) consuming jobs from Kafka |
 | Database | PostgreSQL 16 (source of truth: runs, action logs, verdicts, ledgers, outbox) |
 | Cache / coordination | Redis 7 (cache-aside with Postgres fallback, presence, Lua token-bucket rate limiting) |
-| Job transport | Kafka API on Redpanda (keyed partitions, offsets committed after the database commit, retry and dead-letter topics) |
+| Job transport | Apache Kafka in KRaft mode (keyed partitions, offsets committed after the database commit, retry and dead-letter topics) |
 | Observability | OpenTelemetry .NET, Prometheus, Grafana |
 | Testing | Microsoft.Testing.Platform, Testcontainers, an in-house GDScript test runner, end-to-end scripts driving the real game headless |
 | Infrastructure | Docker Compose |
@@ -57,7 +57,7 @@ flowchart LR
     API --> PG[(PostgreSQL)]
     API <--> R[(Redis)]
     API -- outbox --> RELAY[Outbox relay]
-    RELAY --> MQ[[Kafka / Redpanda]]
+    RELAY --> MQ[[Apache Kafka]]
     MQ --> W[Verifier workers<br/>headless Godot]
     W -- verdict + settlement<br/>in one transaction --> PG
     API & W --> PROM[Prometheus / Grafana]
@@ -98,7 +98,7 @@ workers. The detailed build order is in [`specs/roadmap.md`](specs/roadmap.md).
 | `src/Rpg.Economy/` | Rewards, challenges, wallet ledger, cards |
 | `src/Rpg.Verification/` | Messaging and outbox code shared by the API and the worker |
 | `tests/` | .NET test projects |
-| `infra/` | Docker Compose for Postgres, Redis, Redpanda (Kafka), Prometheus, Grafana and the verifier |
+| `infra/` | Docker Compose for Postgres, Redis, Apache Kafka, Prometheus, Grafana and the verifier |
 | `specs/` | Specifications (spec-driven development: every feature has a spec before code) and the roadmap |
 | `tools/` | Test runners, exports, the local dev stack and end-to-end scripts |
 
@@ -111,7 +111,7 @@ dotnet build && dotnet test                  # build and test the .NET side
 
 cd infra
 cp .env.example .env                         # then edit
-docker compose up -d                         # Postgres, Redis, Redpanda
+docker compose up -d                         # Postgres, Redis, Kafka
 docker compose --profile observability up -d # + Prometheus (9090) and Grafana (3000)
 ```
 

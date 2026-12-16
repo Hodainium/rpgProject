@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Spec player-inbox 6 (slice 4e): the Inbox service alone against real Postgres and Kafka (Redpanda) in Docker. Docker is required. -->
+  <!-- Spec player-inbox 6 (slice 4e): the Inbox service alone against real Postgres and Kafka in Docker. Docker is required. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
@@ -10,7 +10,7 @@
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Testcontainers.PostgreSql" />
     <PackageReference Include="Testcontainers.Redis" />
-    <PackageReference Include="Testcontainers.Redpanda" />
+    <PackageReference Include="Testcontainers.Kafka" />
     <PackageReference Include="Confluent.Kafka" />
   </ItemGroup>
 
@@ -22,6 +22,7 @@
   <ItemGroup>
     <!-- The same containers and test tokens as the API tests (one definition of each). -->
     <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\StackFixture.cs" Link="Infrastructure\StackFixture.cs" />
+    <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\TestKafka.cs" Link="Infrastructure\TestKafka.cs" />
     <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\TestTokens.cs" Link="Infrastructure\TestTokens.cs" />
   </ItemGroup>
 

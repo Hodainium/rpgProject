@@ -1,6 +1,6 @@
 # Local dev infrastructure. Secrets come from infra/.env (copy .env.example).
-#   Core only:            docker compose up -d   (Postgres, Redis, Redpanda, Keycloak + its Postgres, Mailpit)
-#   With Prom + Grafana:  docker compose --profile observability up -d   (also Redpanda Console on 127.0.0.1:8088 and
+#   Core only:            docker compose up -d   (Postgres, Redis, Kafka, Keycloak + its Postgres, Mailpit)
+#   With Prom + Grafana:  docker compose --profile observability up -d   (also Redpanda Console, the topic UI, on 127.0.0.1:8088 and
 #                         Tempo, the trace store: OTLP on 127.0.0.1:4317/4318, its API on 127.0.0.1:3200; and the
 #                         postgres and redis exporters, read by Prometheus only)
 #   With Analytics:       docker compose --profile analytics up -d   (its own Postgres and the service on :5200)
@@ -37,31 +37,51 @@ services:
       timeout: 3s
       retries: 10
 
-  # Spec kafka-jobs K1: the verification jobs' broker, the Kafka API on Redpanda (one broker locally). Topics are created by
-  # the API and the worker (auto-create off, so a misspelt topic is an error). Inspect with `docker compose exec redpanda rpk`.
+  # Spec apache-kafka AK1, AK2 (was Redpanda until slice 7b2): the broker, Apache Kafka in KRaft combined mode (broker and
+  # controller in one process, node 1), built from infra/kafka/Dockerfile (the pinned apache/kafka image plus the JMX exporter,
+  # AK5). Topics are created by the services (auto-create off, so a misspelt topic is an error). Inspect with the image's CLI:
+  #   docker compose exec -e KAFKA_OPTS= -e KAFKA_HEAP_OPTS=-Xmx256m kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
   # Replication factor 1 here; a production setting would be 3 brokers with min.insync.replicas=2. Local only: no auth, bound to
   # 127.0.0.1; a shared deployment needs SASL/SCRAM or mTLS and ACLs (the relay may only write verify.steps, the worker may read
-  # it and write the retry and dead-letter topics).
-  redpanda:
-    image: docker.redpanda.com/redpandadata/redpanda:v26.2.7
-    command:
-      - redpanda
-      - start
-      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
-      - --advertise-kafka-addr internal://redpanda:9092,external://127.0.0.1:19092
-      - --smp 1
-      - --memory 1G
-      - --mode dev-container
-      - --set redpanda.auto_create_topics_enabled=false
+  # it and write the retry and dead-letter topics). The heap and the metrics agent reach the broker process only, through
+  # RPG_BROKER_HEAP / RPG_BROKER_AGENT read by infra/kafka/broker.sh: never set KAFKA_OPTS or KAFKA_HEAP_OPTS here (every CLI
+  # started in the container would inherit them; KafkaPinTests checks it). The metrics port 9404 is not published.
+  kafka:
+    build:
+      context: ./kafka
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,EXTERNAL://0.0.0.0:19092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://127.0.0.1:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # A lone consumer is assigned at once (Kafka's default waits 3 s for more members: every start and test would wait; F3).
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "1"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      CLUSTER_ID: eV8RdNNpTqul_VOA7Ta4Kw   # fixed: the KRaft log on kafkadata is formatted with it on the first start
+      RPG_BROKER_HEAP: -Xms1g -Xmx1g
+      RPG_BROKER_AGENT: -javaagent:/opt/rpg/jmx_prometheus_javaagent.jar=9404:/etc/kafka/jmx-exporter.yml
     ports:
       - "127.0.0.1:19092:19092"
     volumes:
-      - redpandadata:/var/lib/redpanda/data
+      - kafkadata:/var/lib/kafka/data
     healthcheck:
-      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]
-      interval: 5s
-      timeout: 5s
+      # A JVM per check (about 1.5 s), so checked every 10 s once up, every second while it starts.
+      test: ["CMD-SHELL", "KAFKA_OPTS= KAFKA_HEAP_OPTS=-Xmx256m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 10s
+      timeout: 10s
       retries: 20
+      start_period: 60s
+      start_interval: 1s
 
   # Spec player-auth A2: Keycloak's own Postgres server (its own version, volume and credentials; not published to the host,
   # only Keycloak reaches it). Target architecture: each service owns its database.
@@ -195,8 +215,8 @@ services:
       - "127.0.0.1:4318:4318"   # OTLP HTTP
 
   # Spec observability O11 (user, 2026-12-12): the stores' load beside the services', for the Overview's "Stores and broker"
-  # row. The Runs Postgres only (the other four are quiet until a load test shows a reason); Redpanda needs no exporter
-  # (Prometheus scrapes its /public_metrics). Not published to the host: only Prometheus reads them.
+  # row. The Runs Postgres only (the other four are quiet until a load test shows a reason); Kafka needs no exporter
+  # container (its JMX exporter runs as a Java agent in the broker, spec apache-kafka AK5). Not published to the host: only Prometheus reads them.
   postgres-exporter:
     image: prometheuscommunity/postgres-exporter:v0.21.1
     profiles: ["observability"]
@@ -218,19 +238,18 @@ services:
         condition: service_healthy
 
   # Spec game-analytics G21: Redpanda Console, to inspect the topics (verify.steps, the fact topics, analytics.dlq), their
-  # messages and headers, the consumer groups and their lag, and the schemas in Redpanda's built-in registry. Read-only by
-  # convention; no auth, bound to 127.0.0.1 like Grafana (Keycloak holds 8080, so it is on 8088).
+  # messages and headers, and the consumer groups and their lag. A Kafka client UI, so it stays on Apache Kafka (spec
+  # apache-kafka AK7); no schema registry in compose since AK6 (G11's CI check starts its own). Read-only by convention; no auth,
+  # bound to 127.0.0.1 like Grafana (Keycloak holds 8080, so it is on 8088).
   redpanda-console:
     image: docker.redpanda.com/redpandadata/console:v3.15.0
     profiles: ["observability"]
     environment:
-      KAFKA_BROKERS: redpanda:9092
-      SCHEMAREGISTRY_ENABLED: "true"
-      SCHEMAREGISTRY_URLS: http://redpanda:8081
+      KAFKA_BROKERS: kafka:9092
     ports:
       - "127.0.0.1:8088:8080"
     depends_on:
-      redpanda:
+      kafka:
         condition: service_healthy
 
   # Spec battle-verify 3.7, run-verify 3.4: the verifier worker (headless Godot per step). Not started by default.
@@ -248,7 +267,7 @@ services:
     # the dev stack) with a client-credentials token of rpg-verifier (the test realm's fixed, non-production secret; a
     # deployment sets RUNS_BASE_URL, VERIFIER_TOKEN_ENDPOINT and VERIFIER_CLIENT_SECRET).
     environment:
-      Kafka__BootstrapServers: redpanda:9092
+      Kafka__BootstrapServers: kafka:9092
       Runs__BaseUrl: ${RUNS_BASE_URL:-http://host.docker.internal:5000}
       Runs__TokenEndpoint: ${VERIFIER_TOKEN_ENDPOINT:-http://keycloak:8080/realms/rpg-test/protocol/openid-connect/token}
       Runs__ClientSecret: ${VERIFIER_CLIENT_SECRET:-rpg-verifier-secret-not-for-production}
@@ -260,7 +279,7 @@ services:
     ports:
       - "127.0.0.1:5100:5100"
     depends_on:
-      redpanda:
+      kafka:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:5100/health/ready || exit 1"]
@@ -298,7 +317,7 @@ services:
     environment:
       ConnectionStrings__Analytics: Host=analytics-postgres;Database=rpg_analytics;Username=analytics;Password=${ANALYTICS_POSTGRES_PASSWORD:-}
       ConnectionStrings__Redis: redis:6379,abortConnect=false   # G9: the leaderboards, keys under analytics:
-      Kafka__BootstrapServers: redpanda:9092
+      Kafka__BootstrapServers: kafka:9092
       Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
       Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
       Auth__RequireHttpsMetadata: "false"
@@ -312,7 +331,7 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      redpanda:
+      kafka:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:5200/health/ready || exit 1"]
@@ -353,7 +372,7 @@ services:
     environment:
       ConnectionStrings__Economy: Host=economy-postgres;Database=rpg_economy;Username=economy;Password=${ECONOMY_POSTGRES_PASSWORD:-}
       ConnectionStrings__Redis: redis:6379,abortConnect=false   # E17: its caches, keys under economy:
-      Kafka__BootstrapServers: redpanda:9092
+      Kafka__BootstrapServers: kafka:9092
       Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
       Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
       Auth__RequireHttpsMetadata: "false"
@@ -378,7 +397,7 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      redpanda:
+      kafka:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:5400/health/ready || exit 1"]
@@ -415,7 +434,7 @@ services:
       dockerfile: infra/inbox/Dockerfile
     environment:
       ConnectionStrings__Inbox: Host=inbox-postgres;Database=rpg_inbox;Username=inbox;Password=${INBOX_POSTGRES_PASSWORD:-}
-      Kafka__BootstrapServers: redpanda:9092
+      Kafka__BootstrapServers: kafka:9092
       Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
       Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
       Auth__RequireHttpsMetadata: "false"
@@ -427,7 +446,7 @@ services:
     depends_on:
       inbox-postgres:
         condition: service_healthy
-      redpanda:
+      kafka:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:5500/health/ready || exit 1"]
@@ -466,7 +485,7 @@ services:
       dockerfile: infra/challenges/Dockerfile
     environment:
       ConnectionStrings__Challenges: Host=challenges-postgres;Database=rpg_challenges;Username=challenges;Password=${CHALLENGES_POSTGRES_PASSWORD:-}
-      Kafka__BootstrapServers: redpanda:9092
+      Kafka__BootstrapServers: kafka:9092
       Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
       Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
       Auth__RequireHttpsMetadata: "false"
@@ -480,7 +499,7 @@ services:
     depends_on:
       challenges-postgres:
         condition: service_healthy
-      redpanda:
+      kafka:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:5300/health/ready || exit 1"]
@@ -493,8 +512,8 @@ volumes:
   challengesdata:
   economydata:
   inboxdata:
+  kafkadata:
   pgdata:
   keycloakdata:
   grafanadata:
-  redpandadata:
   tempodata:

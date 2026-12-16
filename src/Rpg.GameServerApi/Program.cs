@@ -41,7 +41,7 @@ builder.Services.AddSingleton(sp => NpgsqlDataSource.Create(
     ?? throw new InvalidOperationException("ConnectionStrings:Postgres is not configured.")));
 builder.Services.AddSingleton<RedisConnection>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RedisConnection>());
-// Spec kafka-jobs: the verification jobs' broker (Kafka API; Redpanda locally).
+// Spec kafka-jobs: the verification jobs' broker (Apache Kafka; spec apache-kafka).
 builder.Services.AddOptions<KafkaOptions>().BindConfiguration(KafkaOptions.Section);
 builder.Services.AddSingleton<KafkaConnection>();
 builder.Services.AddSingleton<IOutboxKafka>(sp => sp.GetRequiredService<KafkaConnection>());
