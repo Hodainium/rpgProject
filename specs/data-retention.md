@@ -1,6 +1,6 @@
 # Spec: data-retention: what each service keeps, for how long, and the job that enforces it
 
-Slice 7b (roadmap "Next up" 1; added 2026-11-08, user). Status: **reviewed** (2026-12-14; every decision in section 0 taken by the user); **PR 1 built** 2026-12-14 on `feat/data-retention-host` (section 9; its deviations accepted by the user the same day); **PR 2 built** 2026-12-14 on `feat/data-retention-runs` (section 10; its deviations to review).
+Slice 7b (roadmap "Next up" 1; added 2026-11-08, user). Status: **reviewed** (2026-12-14; every decision in section 0 taken by the user); **PR 1 built** 2026-12-14 on `feat/data-retention-host` (section 9; its deviations accepted by the user the same day); **PR 2 built** 2026-12-14 on `feat/data-retention-runs` (section 10). **Done** 2026-12-15: #175, #176, #178, #179 merged (section 7); synced the same day.
 Builds on `run-verify` (4a: steps, checkpoints, voided archives), `settlement-outbox` / `kafka-jobs` (the outboxes),
 `game-analytics` (4b: the fact topics, kept forever), `economy-split` (4h: the shared `Rpg.Hosting` outbox and
 `FactConsumerHost`), `player-inbox` (4e: the one sweep that exists today), `challenges` / `daily-challenges` (4j, 4l).
@@ -11,9 +11,9 @@ The Godot client changes only for mail expiry (DR15): a claim answered 1705 refr
 | # | Decision | Recommendation | Why |
 |---|---|---|---|
 | DR1 | What "the record" of a run is | **A run's inputs are its record and are kept for ever:** `runs`, `run_floors` (floor seeds), `run_actions` rows (action, state hash, times), `battle_sessions` (seed, conditions, action log, verdict), `run_rollbacks`. **Checkpoints are derived data:** `run_actions.snapshot` and `verified_snapshot` are what a replay of those inputs produces (the genesis state is rebuilt by the server, run-verify 2.0), so they may go once nothing will verify the run again | The roadmap rule (user, 2026-11-29): *no history is purged before 4b's aggregates or an archive cover it.* Nothing here is purged that cannot be rebuilt by replaying the kept inputs on the build the run was played on. **No old build is kept running to do it** (user, 2026-12-14, Q2): a final run is never verified again, and replaying one is a manual, offline step with that build checked out. Measured on the old dev database `rpg_db` (39 runs): snapshots are 8.5 MB of 11.4 MB of payload (75%), step verdicts 1.4 MB (12%), battles 1.1 MB (10%), actions 0.4 MB (4%) |
-| DR2 | When a run is compacted | **Decided (user, 2026-12-14): 7 days after it is final** (`runs.final_fact IS NOT NULL` and `COALESCE(ended_at, started_at) < now() - Retention:RunCompactAfter`), with no `Pending` step, no undecided dead-lettered step and no `parked_verdicts` row. Compaction, in one transaction per batch of runs under each run's row lock: `snapshot` and `verified_snapshot` set to NULL; `run_steps` of the run deleted except `Rejected` ones (evidence of a 2002, a few rows); `runs.compacted_at` set | A final run is never verified again: `final_fact` is written once (game-analytics G22), the operator reject only takes runs without one (economy-split E19), the verifier only asks for `Pending` steps. Nothing reads a final run's snapshots: not the verifier, not resume, not the dashboards (they read Analytics, which keeps what happened, never the snapshots). The 7 days are only for looking at a fresh incident with the full run in place; after that a replay of the kept inputs rebuilds any state. The job does it rather than the verdict transaction, which stays as light as it is. `run_steps` is read only by the aggregator, the sweeper, the redrive and the Development-only `GET /runs/{id}/steps` |
+| DR2 | When a run is compacted | **Decided (user, 2026-12-14): 7 days after it is final** (`runs.final_fact IS NOT NULL` and `COALESCE(final_at, ended_at, started_at) < now() - Retention:RunCompactAfter`; `final_at` is when the final fact was claimed, section 10 deviation 7), with no `Pending` step, no undecided dead-lettered step and no `parked_verdicts` row. Compaction, in one transaction per batch of runs under each run's row lock: `snapshot` and `verified_snapshot` set to NULL; `run_steps` of the run deleted except `Rejected` ones (evidence of a 2002, a few rows); `runs.compacted_at` set | A final run is never verified again: `final_fact` is written once (game-analytics G22), the operator reject only takes runs without one (economy-split E19), the verifier only asks for `Pending` steps. Nothing reads a final run's snapshots: not the verifier, not resume, not the dashboards (they read Analytics, which keeps what happened, never the snapshots). The 7 days are only for looking at a fresh incident with the full run in place; after that a replay of the kept inputs rebuilds any state. The job does it rather than the verdict transaction, which stays as light as it is. `run_steps` is read only by the aggregator, the sweeper, the redrive and the Development-only `GET /runs/{id}/steps` |
 | DR3 | Voided archives | **`run_actions_voided` and `battle_sessions_voided` rows deleted 30 days after `voided_at`, with no archive** (decided, user, 2026-12-14: a delete, not cold storage) (`Retention:VoidedKeep`), only for final runs. `run_rollbacks` stays for ever | The voided tail is evidence for a rollback: what was claimed against what replayed. After 30 days the trail is `run_rollbacks` (here), the `RunRolledBack` fact and the voided actions' `RunActionAccepted` facts on the fact topics (kept until the data lake of 7c holds them, DR10) (`run.facts`, `run.actions`), and Analytics' `rollbacks` table. Roadmap text: "kept N days, then moved to cold storage or dropped"; dropped, because the kept trail (the rejected step's 2002 verdict with its mismatch reason, `run_rollbacks`, the facts, Analytics) answers who, when, why and how often, and an archive would need storage the stack does not have |
-| DR4 | Outboxes (Runs `outbox`, `economy_outbox`, `challenge_outbox`) | **Decided (user, 2026-12-14): delete on confirm.** The relay deletes a row when the broker acknowledges it, instead of setting `published_at`. It's the same fenced write as today's mark: `DELETE ... WHERE id = $1 AND lease_token = $2 AND published_at IS NULL` (one statement for a batch's ids). Dead-lettered rows are not touched: they're an open alert and the redrive's input. Outboxes get no retention rule. The rows already published are deleted once by migration. The `published_at` column stays, always NULL on a live row, so every existing `published_at IS NULL` guard still holds | Every production reader of an outbox reads only unsent rows: the relay's lease and per-key order, the stats and its index (0022), the stale-step sweeper, the backfill's throttle and the redrive. Once published, a row is read by nothing. One write per row instead of two (mark, then a later delete) means fewer dead tuples on the busiest table, and no second process touches it. **Rejected alternative: mark, then a cleanup job deletes marked rows soon after.** It keeps a short window to inspect or re-send, but it costs two writes per row and a job, and the topic and the traces already answer "did it go out". **Accepted cost:** the window to re-send a message the broker acknowledged and then lost. Jobs lose nothing (`run_steps` is the record; the sweeper re-sends a job that is gone from Kafka). For facts the topic becomes the only copy: durable with `acks=all` and replication 3, and accepted for the single-replica local Redpanda |
+| DR4 | Outboxes (Runs `outbox`, `economy_outbox`, `challenge_outbox`) | **Decided (user, 2026-12-14): delete on confirm.** The relay deletes a row when the broker acknowledges it, instead of setting `published_at`. It's the same fenced write as today's mark: `DELETE ... WHERE id = $1 AND lease_token = $2 AND published_at IS NULL` (one statement for a batch's ids). Dead-lettered rows are not touched: they're an open alert and the redrive's input. Outboxes get no retention rule. The rows already published are deleted once by migration. The `published_at` column stays, always NULL on a live row, so every existing `published_at IS NULL` guard still holds | Every production reader of an outbox reads only unsent rows: the relay's lease and per-key order, the stats and its index (0022), the stale-step sweeper and the redrive. Once published, a row is read by nothing. One write per row instead of two (mark, then a later delete) means fewer dead tuples on the busiest table, and no second process touches it. **Rejected alternative: mark, then a cleanup job deletes marked rows soon after.** It keeps a short window to inspect or re-send, but it costs two writes per row and a job, and the topic and the traces already answer "did it go out". **Accepted cost:** the window to re-send a message the broker acknowledged and then lost. Jobs lose nothing (`run_steps` is the record; the sweeper re-sends a job that is gone from Kafka). For facts the topic becomes the only copy: durable with `acks=all` and replication 3, and accepted for the single-replica local Redpanda |
 | DR5 | Processed-event tables | **Decided (user, 2026-12-14): a consumer's processed-event rows are deleted 7 days after `processed_at`, once the consumer is safe without them.** Safe means either (a) every effect of the handler is idempotent by its own key (the Inbox today, I12), or (b) **a per-partition applied-offset watermark**, written in the handler's transaction, drops any redelivered message at or below it (DR6). Every consumer gets a test that re-delivers a fact after its row is gone | Today the rows are the only guard for Challenges' counters, which only add (challenges F6), so a redelivery after a purge would count twice. The danger is real with forever topics: an idle group's committed offsets expire (Redpanda keeps them 7 days by default) and `AutoOffsetReset = Earliest` re-reads every fact since the topic began |
 | DR6 | The watermark | **Decided (user, 2026-12-14).** **`FactConsumerHost<T>` stores the highest applied offset per topic and partition in the consumer's own database (`<prefix>_consumer_offsets`), in the same transaction as the batch.** A message at or below the watermark is skipped (counted `result="duplicate"`). Parked events, redriven out of order, keep their own guard: the parked row is deleted in the redrive's transaction | The classic "offsets stored with the data" pattern: exactly-once for Kafka → Postgres without remembering every event id. Kafka's committed offset stays the fast path; the watermark is what makes a reset to the topic start harmless. One change in the shared host covers Economy, Challenges, Inbox and Analytics |
 | DR7 | Challenges' closed cycles | **Decided (user, 2026-12-14): a hard close, no grace.** When a daily or weekly cycle closes, its `challenge_progress` rows are deleted, and **a fact for a closed cycle is dropped** (acknowledged, counted `result="late"`, no counter, no tier). The `once` cycle never closes. `challenge_completions` are kept for ever | Nothing reads a closed cycle's counter (the tier it reached is in `challenge_completions`), and once a cycle is closed nothing can change it again. **Why the receipts fit:** every fact of a cycle is handled after the cycle opened, and its receipt lives 7 days (DR5), so it outlives a weekly counter (at most 7 days) and any daily one: a duplicate always meets its receipt while its counter is live. **Accepted cost:** a day's or week's progress is keyed by upload time (spec daily-challenges: `DayKey(ReceivedAt)`), but Challenges sees a fact only after verification; an action uploaded just before the close and verified after it does not count for that cycle, and a verifier backlog at midnight or the weekly reset loses that window's progress for the players in it. Paid rewards are never affected |
@@ -54,7 +54,7 @@ on every pass of an irreversible job, and a switch to pause it.
 | Runs `run_actions_voided`, `battle_sessions_voided` | evidence | 30 days after voiding (DR3) |
 | Runs `outbox` | operational | deleted by the relay on confirm (DR4) |
 | Runs `parked_verdicts` | open alert | kept until redriven (as today) |
-| Runs `fact_cutover`, `fact_backfill`, `final_fact_backfill` | one-time | kept (a few rows) |
+| Runs `fact_cutover`, `fact_backfill`, `final_fact_backfill` | one-time | dropped with the backfills (0027, section 10 deviation 12) |
 | Economy ledgers, marks, holdings, wallets, `pack_openings`, `pack_pity`, `gifts` | record | kept |
 | Economy `account_requests` / `run_locks` (ended) | operational | 24 hours (DR8) |
 | Economy `economy_outbox` | operational | deleted by the relay on confirm (DR4) |
@@ -85,7 +85,7 @@ its battles again; `GET /runs/{id}/battles/{seq}` still answers, from `battle_se
 
 ### 2.2 Run compaction (Runs, PR 2)
 
-1. Select final runs past `RunCompactAfter` with `compacted_at IS NULL`, ordered by end time, `SKIP LOCKED` on `runs`.
+1. Select final runs past `RunCompactAfter` with `compacted_at IS NULL`, longest final first (`final_at`, else the end), `SKIP LOCKED` on `runs`.
 2. Per run, check under its row lock: no `run_steps` row `Pending`, no undecided dead-lettered step, no `parked_verdicts`
    row for it. A run that fails the check is left (counted `result="busy"`) and its age shows on the backlog gauge.
 3. `UPDATE run_actions SET snapshot = NULL, verified_snapshot = NULL WHERE run_id = $1 AND (snapshot IS NOT NULL OR verified_snapshot IS NOT NULL)`;
@@ -135,12 +135,16 @@ steps); no DTO changes for it.
 Runs (`src/Rpg.GameServerApi/Migrations/0025_retention.sql`):
 
 ```sql
-ALTER TABLE runs ADD COLUMN compacted_at timestamptz;
-CREATE INDEX runs_compactable ON runs ((COALESCE(ended_at, started_at)))
+ALTER TABLE runs ADD COLUMN final_at timestamptz, ADD COLUMN compacted_at timestamptz;
+CREATE INDEX runs_compactable ON runs ((COALESCE(final_at, ended_at, started_at)))
   WHERE final_fact IS NOT NULL AND compacted_at IS NULL;
 CREATE INDEX run_actions_voided_at ON run_actions_voided (voided_at);
 CREATE INDEX battle_sessions_voided_at ON battle_sessions_voided (voided_at);
 ```
+
+0025 also deletes Runs' published outbox rows once (DR4). Then `0026_fresh_fact_backfill.sql` (#178) and
+`0027_drop_fact_backfills.sql` (#179, section 10 deviation 12): 0027 drops the one-time backfills' tables and the published fact
+rows 0025 kept for them.
 
 Economy (`0006_retention.sql`), Challenges (`0003_retention.sql`), Inbox (`0003_retention.sql`), Analytics
 (`0007_consumer_offsets.sql`): each deletes its outbox's published rows once (DR4; in Runs, `0025` does), and gets a `processed_at`
@@ -172,7 +176,12 @@ by more than the topic could have advanced (`result="watermark_gap"`), so a stal
 
 ```csharp
 public sealed record RetentionRule(string Name, Func<RetentionContext, CancellationToken, Task<int>> RunBatch,
-    Func<RetentionContext, CancellationToken, Task<long>> CountBacklog);
+    Func<RetentionContext, CancellationToken, Task<long>> CountBacklog)
+{
+    public IReadOnlyList<string> Tables { get; init; }        // what it deletes from or clears, for the F11 guard (9, deviation 8)
+    public string Result { get; init; }                        // its count's result label (deleted, compacted, expired)
+    public Func<int>? BatchSize { get; init; }                 // its own batch size, else Retention:BatchSize (10, deviation 8)
+}
 
 public sealed class RetentionOptions
 {
@@ -185,7 +194,8 @@ public sealed class RetentionOptions
 }
 ```
 
-Per service, its own keys in the same `Retention` section: Runs `RunCompactAfter` (7 days), `VoidedKeep` (30 days);
+Per service, its own keys in the same `Retention` section: Runs `RunCompactAfter` (7 days), `VoidedKeep` (30 days),
+`RunCompactBatchRuns` (50 runs per compaction batch);
 Economy `RequestKeep`, `RunLockKeep` (24 hours); Challenges has no window of its own (DR7: counters go at the close); Inbox keeps
 `Inbox:PromptRetention` and `Inbox:ProcessedRetention` (their meaning does not change). Startup validation: every
 window positive, `ProcessedKeep` at least 7 days, `RunCompactAfter` at least 1 day.
@@ -256,8 +266,8 @@ dashboard shows its own rules (checked by `DashboardTests`).
   `tools/e2e.sh`'s outbox drain check (unpublished count reaches 0) stays as it is.
 
 ### 6.2 `tests/Rpg.GameServerApi.Tests`
-- `RunCompactionTests`: a played run through the real endpoints and a fake verifier, made final, aged with the test
-  clock: snapshots NULL, steps gone except `Rejected`, `compacted_at` set; each blocking condition of DR2 keeps the run
+- `RunCompactionTests`: a played run through the real endpoints and a fake verifier, made final, aged in the database
+  (section 10 deviation 4): snapshots NULL, steps gone except `Rejected`, `compacted_at` set; each blocking condition of DR2 keeps the run
   untouched; battle endpoint and run summary answer the same before and after (golden JSON); Redis flushed then read.
 - `VoidedRetentionTests`: 30 days, final runs only.
 - **Replay golden:** a compacted run's kept inputs (floor seeds, actions, battles) are fed to the headless replay
@@ -282,8 +292,8 @@ dashboard shows its own rules (checked by `DashboardTests`).
 - `RetentionRulesTests.no_rule_on_record_tables` (F11) over each service's registered rules.
 
 ### 6.5 End to end (targeted, `tools/e2e.sh`)
-- One scenario: play and verify a run, advance the clock option, run a retention pass, then resume the main
-  menu and read the run's battles; the client sees nothing different.
+- One scenario: play and verify a run, read its battles, age it past `RunCompactAfter` and let retention compact it, then
+  read the run's battles again (after a Redis flush); the client sees nothing different.
 - **Built** (section 10, deviation 13): `tests/e2e/retention_compaction`, with the harness action `e2e compact`. With the backfills
   removed (deviation 12), nothing holds a run back.
 
@@ -291,8 +301,11 @@ dashboard shows its own rules (checked by `DashboardTests`).
 `tools/dotnet_test.sh` and `tools/godot_tests.sh` pass (the Godot suite is touched only by the replay golden's fixture).
 
 ## 7. Delivery
-PR 1 `feat/data-retention-host`: 3.3, DR4-DR8, DR11, DR13, the Inbox move, metrics and alerts.
-PR 2 `feat/data-retention-runs`: DR1-DR3, migration 0025, the replay golden.
+PR 1 `feat/data-retention-host`: 3.3, DR4-DR8, DR11, DR13, the Inbox move, metrics and alerts. **Merged #175.**
+PR 2 `feat/data-retention-runs`: DR1-DR3, migration 0025, the replay golden. **Merged #176.**
+**As delivered, two more** (2026-12-15): #178 `feat/data-retention-e2e` (the 6.5 scenario, migration 0026, five e2e outbox checks
+fixed for delete on confirm) and #179 `feat/remove-fact-backfills` (section 10 deviation 12, migration 0027); plus #177, a test path
+fix found on the way.
 Then `/sync-spec data-retention`, the system map and the root `CLAUDE.md` row for `src/Rpg.GameServerApi/` ("Open: no
 outbox or step-table retention (7b)" goes).
 The outbox texts that say published rows are kept (`settlement-outbox` 7 item 4, `economy-split` "Open: `economy_outbox` keeps
@@ -368,7 +381,7 @@ fires on any gap.
 12. **Runs' final facts are written once on the live path** (`RunFacts`, from the review): writing `RunVerified` / `RunRejected` again
    relied on the published outbox row making the insert a no-op, which delete on confirm ends. A repeated live call (`Again`)
    now writes nothing; the backfills (with their own time) still write, as 0021's claimed-but-unwritten `RunRejected` needs.
-   **The forced fact backfill is refused** (`POST /api/v1/admin/analytics/backfill?force=true` → 400, nothing starts; user,
+   (The backfills were removed later: section 10 deviation 12.) **The forced fact backfill is refused** (`POST /api/v1/admin/analytics/backfill?force=true` → 400, nothing starts; user,
    2026-12-14): it relied on the published rows to skip facts already sent, so it would send them all again past every
    watermark. Every other outbox write was checked: each follows a one-time effect (a guarded status or prefix change, a ledger
    or completion key, a request log, `expired_at` set once), and both backfills keep their progress in their own tables.
@@ -388,7 +401,7 @@ summary and the battle read unchanged, also after a Redis flush; F4 for each blo
 F9; dry run; the options check; the window from `final_at`), `VoidedRetentionTests`, `MigrationTests.Migration0025_*`, Runs' rules in `RetentionRulesTests` (F11).
 Also `RunFacts`' final claim stamps `runs.final_at` (deviation 7).
 
-**Deviations from the text above (to review):**
+**Deviations from the text above (all reviewed and accepted by the user, 2026-12-14 and 2026-12-15):**
 1. **(Removed by deviation 12, with the backfills.) A run the one-time fact backfill still reads is not compacted.** `FactBackfill` (game-analytics G12) rebuilds the facts of
    runs started before `fact_cutover.enabled_at + Backfill:CutoverMargin` from their verified steps' verdicts (milestones, stats,
    the verified time). Until `fact_backfill.state` is `done`, such a run is not compacted; it counts on the backlog (review round 3),
@@ -400,7 +413,7 @@ Also `RunFacts`' final claim stamps `runs.final_at` (deviation 7).
 3. **The F11 guard accepts a column by name.** `run_compaction` names `run_actions.snapshot` and `run_actions.verified_snapshot`:
    those two columns are allowed, the table `run_actions` stays a record table.
 4. **The tests age a run in the database** (`ended_at`, `final_at`, `voided_at`), not with a test clock: the pass compares them with the API's
-   clock. Their factories set `Backfill:CutoverMargin` to 0 (the test database's cutover is its creation).
+   clock.
 5. **Two older migration tests stop before 0025** (`Migration0018_*`, `UnpublishedRabbitRows_MoveToKafka`): they read published
    outbox rows that 0025 now deletes; 0025 has its own test.
 6. **A retry against a compacted run answers as before** (review, user 2026-12-14). The repeat check of an upload or an end
@@ -416,7 +429,7 @@ Also `RunFacts`' final claim stamps `runs.final_at` (deviation 7).
 8. **Compaction has its own batch size** (review, user 2026-12-14): `Retention:RunCompactBatchRuns`, 50 runs per transaction
    (about 1,500 checkpoint rows), against 500 rows for the row rules, so the first pass after a deploy (every old run due at once)
    writes in small bursts. The shared host gained an optional `RetentionRule.BatchSize` (read at each pass); slice 8 tunes the value.
-9. **0025 keeps the published run facts while a one-time backfill is unfinished** (review fix). Both backfills skip a fact already
+9. **(Superseded by deviation 12: 0027 deletes the kept rows with the backfills.) 0025 keeps the published run facts while a one-time backfill is unfinished** (review fix). Both backfills skip a fact already
    sent by finding its outbox row (insert-if-absent by id); deleted first, it would be sent again past every watermark. So 0025 deletes
    the published `run.actions` / `run.facts` / `run.verified` rows only if `fact_backfill` is `done` and `final_fact_backfill` has its
    `done_at`; the job rows always. Rows kept this way are read by nothing else and wait for a later cleanup (slice 10 `cleanup`).
