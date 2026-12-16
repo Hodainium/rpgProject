@@ -650,3 +650,89 @@ tests:
   - eval_time: 20m
     alertname: FactWatermarkGap
     exp_alerts: []
+# FactWatermarkGap: a gap whose series first appears at 1 (an OpenTelemetry counter has no zero sample) fires too.
+- interval: 1m
+  input_series:
+  - series: rpg_inbox_facts_total{job="rpg-inbox",topic="economy.facts",type="GiftSent",result="watermark_gap"}
+    values: _x5 1x20
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: FactWatermarkGap
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-inbox
+      exp_annotations:
+        summary: rpg-inbox found a consumer watermark past its partition's end
+        description: "A consumer group of rpg-inbox stored an applied offset at or past the end of its topic partition (the topic was recreated or reset). It processed the message and reset the watermark; a redelivery older than Retention:ProcessedKeep could apply twice until then. Check the service's logs (watermark gap: group, topic, partition, offsets) and why the topic was reset."
+  - eval_time: 20m
+    alertname: FactWatermarkGap
+    exp_alerts: []
+# FactTopicRecreated: one recreate fires for 10 minutes, whether its series appears at 1 (the usual case: an OpenTelemetry counter
+# has no zero sample) or moves from 0; gaps and duplicates do not.
+- interval: 1m
+  input_series:
+  - series: rpg_economy_consumer_events_total{job="rpg-economy",topic="run.verified",type="ActionVerified",result="topic_recreated"}
+    values: _x5 1x20
+  - series: rpg_challenge_facts_total{job="rpg-challenges",topic="run.verified",type="RunVerified",result="topic_recreated"}
+    values: 0x30 1x20
+  - series: rpg_economy_consumer_events_total{job="rpg-economy",topic="run.verified",type="ActionVerified",result="watermark_gap"}
+    values: 0x5 1x20
+  - series: rpg_inbox_facts_total{job="rpg-inbox",topic="economy.facts",type="GiftSent",result="duplicate"}
+    values: 0+5x25
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: FactTopicRecreated
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-economy
+      exp_annotations:
+        summary: A consumer of rpg-economy found a fact topic recreated
+        description: "A consumer of rpg-economy found a fact topic recreated (a new topic id); it consumed the new topic from its start. The old topic is gone: facts published to it but not yet consumed were lost with it. Check the broker (data loss, a cluster move, a manual delete) and the log line (group, topic, old and new id, old watermark)."
+  - eval_time: 20m
+    alertname: FactTopicRecreated
+    exp_alerts: []
+  - eval_time: 33m
+    alertname: FactTopicRecreated
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-challenges
+      exp_annotations:
+        summary: A consumer of rpg-challenges found a fact topic recreated
+        description: "A consumer of rpg-challenges found a fact topic recreated (a new topic id); it consumed the new topic from its start. The old topic is gone: facts published to it but not yet consumed were lost with it. Check the broker (data loss, a cluster move, a manual delete) and the log line (group, topic, old and new id, old watermark)."
+# FactTopicIdUnknown, sampled every 15 s as the services are scraped (5 s): one failed describe at 5m30s is a blip:
+# pending at 6m, never firing.
+- interval: 15s
+  input_series:
+  - series: rpg_analytics_events_total{job="rpg-analytics",topic="run.facts",type="unknown",result="topic_id_unknown"}
+    values: 0x22 1x38
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: FactTopicIdUnknown
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: FactTopicIdUnknown
+    exp_alerts: []
+# FactTopicIdUnknown: a hold from 5m to 12m (a failed describe every 30 s) fires after two minutes and clears once it answers.
+- interval: 15s
+  input_series:
+  - series: rpg_analytics_events_total{job="rpg-analytics",topic="run.facts",type="unknown",result="topic_id_unknown"}
+    values: 0x20 0.5+0.5x27 14x40
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: FactTopicIdUnknown
+    exp_alerts: []
+  - eval_time: 9m
+    alertname: FactTopicIdUnknown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: rpg-analytics
+      exp_annotations:
+        summary: "A consumer of rpg-analytics is holding its partitions: a topic's id is unknown"
+        description: "A consumer of rpg-analytics has been holding its partitions for about two minutes because the broker will not say a fact topic's id (the describe fails or times out). Nothing is handled, skipped or committed meanwhile; it retries with backoff (1 s doubling to 30 s) and resumes on its own. Check the broker (reachable, the topic exists, the consumer may describe it) and the service's logs (cannot learn the id of …)."
+  - eval_time: 15m
+    alertname: FactTopicIdUnknown
+    exp_alerts: []

@@ -72,7 +72,7 @@ public sealed class InboxRetentionTests(StackFixture stack)
         await using var factory = await MigratedAsync(stack);
         var player = Guid.NewGuid();
         var watermark = factory.Services.GetRequiredService<FactWatermark<InboxFactsHandler>>();
-        var gift = Gift(player, Guid.NewGuid(), 5) with { Offset = 23, HighWatermark = 100 };
+        var gift = Gift(player, Guid.NewGuid(), 5) with { Offset = 23, HighWatermark = 100, TopicId = "ZWNvbm9teS1mYWN0cy0wMg" };
 
         Assert.Equal([InboxResults.Mail], await factory.Handler.HandleBatchAsync([gift], watermark, Ct));
         await factory.ExecuteAsync("DELETE FROM inbox_processed_events");
@@ -81,5 +81,7 @@ public sealed class InboxRetentionTests(StackFixture stack)
 
         Assert.Equal([FactResults.Duplicate], again);
         Assert.Equal(0L, await factory.ScalarAsync<long>("SELECT count(*) FROM inbox_mail"));
+        Assert.Equal(gift.TopicId, await factory.ScalarAsync<string>(   // spec topic-ids 6.3
+            "SELECT topic_id FROM inbox_consumer_offsets WHERE topic = $1 AND partition = $2", gift.Topic, gift.Partition));
     }
 }

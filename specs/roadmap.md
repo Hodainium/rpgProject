@@ -89,7 +89,7 @@ change log together.
 | 7a. `email-login` | ❌ Withdrawn (user, 2026-12-14; spec #171, `specs/email-login.md` section W): built and reviewed on a local branch, dropped before any PR. Players keep their unique public username (sign-in by username or email, brute-force protection on); a display name with a tag needed custom code in Keycloak (internal SPIs) for a name only staff see. Private logins come back with a Profile service once players see each other's names | 2026-12-14 |
 | 7b. `data-retention` | ✅ Done: #175, #176, #178, #179 (one-time fact backfills removed); synced (`specs/data-retention.md` 9, 10) | 2026-12-15 |
 | 7b2. `apache-kafka` | ✅ Done: merged #183 2026-12-16, synced (`specs/apache-kafka.md`; spike and check results in its section 9): Redpanda replaced by Apache Kafka 4.4.0 (KRaft) locally, in the tests and in monitoring; dev stack switched (2.2) and the manual checks (6.4) done 2026-12-16; e2e `economy_split`, `analytics`, `upload_plain` and the four `*_kafka_down` (alone) pass; a bot run of The Descent on the dev stack won and was paid | 2026-12-15 |
-| 7b3. `topic-ids` | ⬜ Not started: data-retention F12's known gap closed with Kafka topic ids | |
+| 7b3. `topic-ids` | 🔨 Built on `feat/topic-ids` (2026-12-16), not merged: a `topic_id` per watermark row (four migrations), looked up on assignment and when offsets go backwards; a recreate is `topic_recreated` (alert `FactTopicRecreated`), an unknown id holds (`FactTopicIdUnknown`). Limits L4 (a refill outrunning a running consumer) and L5 (prefetched old-life messages after a running recreate) kept, prevented by L1 (`specs/topic-ids.md` 4, 9) | |
 | 7c. `data-lake` | ⬜ Not started | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
 | 9. `ruleset-versioning` | ⬜ Not started | |
@@ -1119,7 +1119,7 @@ known limit. Today a consumer that is down while its topic is deleted, recreated
 gap and skips the new messages up to its watermark (DR6). Fix: a `topic_id` column in the four watermark tables
 (`economy_consumer_offsets`, `challenge_consumer_offsets`, `inbox_consumer_offsets`, Analytics' `consumer_offsets`);
 `FactConsumerHost<T>` looks up the topic's id on partition assignment (`DescribeTopicsAsync`), and a changed id resets
-that topic's watermark and counts as `watermark_gap`. Docker test: the consumer stopped, its topic deleted, recreated and
+that topic's watermark and counts as `topic_recreated` with its own alert (spec `topic-ids` Q2, in place of `watermark_gap`). Docker test: the consumer stopped, its topic deleted, recreated and
 refilled past the old offset, then started: every message is processed. F12's known-limit text in `specs/data-retention.md`
 is updated. 7b2's spike checks first that Confluent.Kafka 2.16 gets a topic id from the pinned Kafka 4.x.
 
@@ -1133,7 +1133,8 @@ is proven. Open for its spec: the sink (Kafka Connect's S3 sink or Redpanda Conn
 (Parquet or JSON), the topics' new retention.
 **Rule (user, 2026-12-16, spec `topic-ids` L1):** a restore from the lake goes only into fresh consumers (an empty
 database), never into a recreated live topic: a consumer's watermark starts fresh on a new topic id, so old facts copied
-there would apply twice once their receipts are purged.
+there would apply twice once their receipts are purged. The same rule prevents `topic-ids` L4 and L5: copied into a live topic faster
+than a running consumer fetches, facts below its old position are never read.
 
 ### 8. `load-and-chaos`
 Locust profiles (`/stress`); scripted chaos runs for scenarios 2, 3, 4; **scenario 7** (spike → backpressure →

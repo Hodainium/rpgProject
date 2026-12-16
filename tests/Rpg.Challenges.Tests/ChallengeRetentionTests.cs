@@ -111,7 +111,7 @@ public sealed class ChallengeRetentionTests(StackFixture stack)
         await using var factory = await ReadyAsync();
         var player = Guid.NewGuid();
         var watermark = factory.Services.GetRequiredService<FactWatermark<ChallengeFactsHandler>>();
-        var fact = Kills(player, Guid.NewGuid(), 1, [("enemy.slime", 4)]) with { Offset = 17, HighWatermark = 100 };
+        var fact = Kills(player, Guid.NewGuid(), 1, [("enemy.slime", 4)]) with { Offset = 17, HighWatermark = 100, TopicId = "cnVuLXZlcmlmaWVkLTAwMg" };
 
         Assert.Equal([ChallengeResults.Counted], await factory.Handler.HandleBatchAsync([fact], watermark, Ct));
         await factory.ExecuteAsync("DELETE FROM challenge_processed_events");
@@ -119,5 +119,7 @@ public sealed class ChallengeRetentionTests(StackFixture stack)
 
         Assert.Equal([FactResults.Duplicate], again);
         Assert.Equal(4, await factory.ProgressAsync(player, Slimes.Id));
+        Assert.Equal(fact.TopicId, await factory.ScalarAsync<string>(   // spec topic-ids 6.3
+            "SELECT topic_id FROM challenge_consumer_offsets WHERE topic = $1 AND partition = $2", fact.Topic, fact.Partition));
     }
 }

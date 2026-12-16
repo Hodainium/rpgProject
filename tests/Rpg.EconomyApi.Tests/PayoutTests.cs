@@ -76,7 +76,7 @@ public class PayoutTests(StackFixture stack)
         await using var factory = await RulesAsync(stack);
         var player = Guid.NewGuid();
         var watermark = factory.Services.GetRequiredService<FactWatermark<RunFactsHandler>>();
-        var fact = KafkaFacts.Verified(player, Guid.NewGuid(), 2, Lich) with { Offset = 41, HighWatermark = 100 };
+        var fact = KafkaFacts.Verified(player, Guid.NewGuid(), 2, Lich) with { Offset = 41, HighWatermark = 100, TopicId = "cnVuLXZlcmlmaWVkLTAwMQ" };
 
         Assert.Equal([FactResults.Processed], await factory.Handler.HandleBatchAsync([fact], watermark, Ct));
         await factory.ExecuteAsync("DELETE FROM economy_processed_events");
@@ -86,6 +86,8 @@ public class PayoutTests(StackFixture stack)
         Assert.Equal(10, await WalletAsync(factory, player));
         Assert.Equal(41L, await factory.ScalarAsync<long>(
             "SELECT applied_offset FROM economy_consumer_offsets WHERE topic = $1 AND partition = 0", fact.Topic));
+        Assert.Equal(fact.TopicId, await factory.ScalarAsync<string>(   // spec topic-ids 6.3
+            "SELECT topic_id FROM economy_consumer_offsets WHERE topic = $1 AND partition = 0", fact.Topic));
     }
 
     /// <summary>F3 (acceptance scenario 1): a fact delivered twice is skipped by its id; without that guard the mark and key hold.</summary>

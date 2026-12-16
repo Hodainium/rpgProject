@@ -77,7 +77,7 @@ public static class KafkaClients
         GroupInstanceId = instanceId,
         EnableAutoCommit = false,
         EnableAutoOffsetStore = false,
-        AutoOffsetReset = AutoOffsetReset.Earliest,   // F21: an expired group offset rereads, never skips
+        AutoOffsetReset = AutoOffsetReset.Earliest,   // F21: an expired group offset rereads, never skips; topic-ids TI5 needs it too
         PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
         MaxPollIntervalMs = options.MaxPollIntervalMs,
         SessionTimeoutMs = options.SessionTimeoutMs,

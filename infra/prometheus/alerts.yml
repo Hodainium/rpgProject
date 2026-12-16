@@ -392,12 +392,38 @@ groups:
           description: "The rows {{ $labels.rule }} of {{ $labels.service }} still has to do kept growing for 6 hours: rows become due faster than the passes delete them (Retention:BatchSize, BatchPause, PassBudget). Under load this is retention yielding by design; if it lasts, raise the batch size or the budget. Its tables grow meanwhile (rpg_db_table_bytes)."
       # Spec data-retention DR6, F12: a consumer group's stored watermark is at or past its partition's end, as after a topic
       # was recreated or reset. The message is processed (its processed row still guards it within Retention:ProcessedKeep) and
-      # the watermark reset to it.
+      # the watermark reset to it. A gap is rare: its series usually first appears at 1, where increase() alone reads 0 (spec
+      # topic-ids, review), so a series new in the last 10 minutes fires too.
       - alert: FactWatermarkGap
-        expr: sum by (job) (increase({__name__=~"rpg_economy_consumer_events_total|rpg_inbox_facts_total|rpg_challenge_facts_total|rpg_analytics_events_total",result="watermark_gap"}[10m])) > 0
+        expr: sum by (job) (increase({__name__=~"rpg_economy_consumer_events_total|rpg_inbox_facts_total|rpg_challenge_facts_total|rpg_analytics_events_total",result="watermark_gap"}[10m])) > 0 or sum by (job) ({__name__=~"rpg_economy_consumer_events_total|rpg_inbox_facts_total|rpg_challenge_facts_total|rpg_analytics_events_total",result="watermark_gap"} unless {__name__=~"rpg_economy_consumer_events_total|rpg_inbox_facts_total|rpg_challenge_facts_total|rpg_analytics_events_total",result="watermark_gap"} offset 10m) > 0
         for: 0m
         labels:
           severity: warning
         annotations:
           summary: "{{ $labels.job }} found a consumer watermark past its partition's end"
           description: "A consumer group of {{ $labels.job }} stored an applied offset at or past the end of its topic partition (the topic was recreated or reset). It processed the message and reset the watermark; a redelivery older than Retention:ProcessedKeep could apply twice until then. Check the service's logs (watermark gap: group, topic, partition, offsets) and why the topic was reset."
+      # Spec topic-ids TI4: a consumer found a fact topic recreated (its stored watermark names another topic id). It consumed the
+      # new topic from its start; what the old topic still held unconsumed was lost with it (L2). Its own alert, not a gap: the
+      # check is the broker's, not the consumer's table.
+      - alert: FactTopicRecreated
+        # A recreate is rare: its series usually first appears at 1, where increase() alone reads 0 (as VerdictFactsUnreadable), so
+        # a series new in the last 10 minutes fires too.
+        expr: sum by (job) (increase({__name__=~"rpg_economy_consumer_events_total|rpg_inbox_facts_total|rpg_challenge_facts_total|rpg_analytics_events_total",result="topic_recreated"}[10m])) > 0 or sum by (job) ({__name__=~"rpg_economy_consumer_events_total|rpg_inbox_facts_total|rpg_challenge_facts_total|rpg_analytics_events_total",result="topic_recreated"} unless {__name__=~"rpg_economy_consumer_events_total|rpg_inbox_facts_total|rpg_challenge_facts_total|rpg_analytics_events_total",result="topic_recreated"} offset 10m) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A consumer of {{ $labels.job }} found a fact topic recreated"
+          description: "A consumer of {{ $labels.job }} found a fact topic recreated (a new topic id); it consumed the new topic from its start. The old topic is gone: facts published to it but not yet consumed were lost with it. Check the broker (data loss, a cluster move, a manual delete) and the log line (group, topic, old and new id, old watermark)."
+      # Spec topic-ids TI7: the broker will not say a topic's id, so the consumer holds its partitions (nothing handled, skipped or
+      # committed) and retries with backoff (at least every 30 s). The window is shorter than `for`, so one failed describe (true
+      # for about a minute) never fires; a hold that goes on keeps it true and fires after two minutes. The consumer-lag alerts
+      # follow if it goes on.
+      - alert: FactTopicIdUnknown
+        expr: sum by (job) (increase({__name__=~"rpg_economy_consumer_events_total|rpg_inbox_facts_total|rpg_challenge_facts_total|rpg_analytics_events_total",result="topic_id_unknown"}[1m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A consumer of {{ $labels.job }} is holding its partitions: a topic's id is unknown"
+          description: "A consumer of {{ $labels.job }} has been holding its partitions for about two minutes because the broker will not say a fact topic's id (the describe fails or times out). Nothing is handled, skipped or committed meanwhile; it retries with backoff (1 s doubling to 30 s) and resumes on its own. Check the broker (reachable, the topic exists, the consumer may describe it) and the service's logs (cannot learn the id of …)."

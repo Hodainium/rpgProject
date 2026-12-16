@@ -145,13 +145,19 @@ public sealed class FactConsumerHostTests(StackFixture stack)
 
     // ---- Spec data-retention DR6: the watermark ----------------------------------------------------------------------------
 
-    /// <summary>A fact at a made-up position; its partition's end is 1,000 unless given (a live consumer always reads one).</summary>
+    /// <summary>
+    /// A fact at a made-up position; its partition's end is 1,000 unless given (a live consumer always reads one), its topic id
+    /// <see cref="TopicId"/> (spec topic-ids: the host stamps every message).
+    /// </summary>
     private static FactMessage Fact(LedgerService service, int partition, long offset, string value, long? end = 1_000) =>
         new(service.Prefix + LedgerService.Facts, LedgerService.Facts, partition, offset, null, System.Text.Encoding.UTF8.GetBytes(value),
             [new(FactTopics.MessageIdHeader, System.Text.Encoding.UTF8.GetBytes(Guid.NewGuid().ToString("D")))])
         {
             HighWatermark = end,
+            TopicId = TopicId,
         };
+
+    private const string TopicId = "AAAAAAAAAAAAAAAAAAAAAQ";
 
     private static Task<long> AppliedAsync(LedgerService service) => service.CountAsync("SELECT sum(applied) FROM ledger_effects");
 
