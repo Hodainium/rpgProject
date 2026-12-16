@@ -8,7 +8,7 @@ namespace Rpg.Hosting.Tests;
 public class TelemetrySetupTests
 {
     private static readonly string[] Services =
-        ["Rpg.GameServerApi", "Rpg.VerifierWorker", "Rpg.EconomyApi", "Rpg.Inbox", "Rpg.Challenges", "Rpg.Analytics"];
+        ["Rpg.GameServerApi", "Rpg.VerifierWorker", "Rpg.EconomyApi", "Rpg.Inbox", "Rpg.Challenges", "Rpg.Analytics", "Rpg.Gateway"];
 
     private static string RepoRoot()
     {
@@ -25,7 +25,7 @@ public class TelemetrySetupTests
     public void Every_service_uses_the_shared_telemetry_setup()
     {
         var root = RepoRoot();
-        // Every service project under src/ that has a Program.cs is one of the six (a new service must join the list).
+        // Every service project under src/ that has a Program.cs is one of the seven (a new service must join the list).
         var found = Directory.GetDirectories(Path.Combine(root, "src"))
             .Where(d => File.Exists(Path.Combine(d, "Program.cs")))
             .Select(Path.GetFileName)

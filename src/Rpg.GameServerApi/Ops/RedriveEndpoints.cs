@@ -1,6 +1,5 @@
 using Npgsql;
 using Rpg.Contracts.Api.V1;
-using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Migrations;
 using Rpg.GameServerApi.Observability;
 using Rpg.GameServerApi.Runs;
@@ -35,7 +34,7 @@ public sealed record ParkedRedriveResponse(int Rows, int StillParked);
 /// <item><c>POST /api/v1/admin/verdicts/redrive</c> (spec economy-split E5, F20): the results Runs' verdict consumer parked
 /// (<c>parked_verdicts</c>) are applied again through the shared host's redrive, each in its own transaction; one that
 /// fails again stays parked. A result for a step decided since is a counted duplicate.</item>
-/// <item><c>POST /api/v1/admin/economy-runs/redrive</c> is Economy's since spec economy-split PR 4 (forwarded by the proxy).</item>
+/// <item><c>POST /api/v1/admin/economy-runs/redrive</c> is Economy's since spec economy-split PR 4 (reached through the gateway).</item>
 /// </list>
 /// </summary>
 public static class RedriveEndpoints

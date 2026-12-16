@@ -2,7 +2,6 @@ using Npgsql;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Facts;
 using Rpg.Contracts.Runs;
-using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Migrations;
 using Rpg.GameServerApi.Observability;
 using Rpg.GameServerApi.Runs;

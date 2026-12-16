@@ -72,8 +72,8 @@ public sealed class RunsOptions
 {
     public const string Section = "Runs";
 
-    /// <summary>Runs' base URL (the API), e.g. <c>http://127.0.0.1:5000</c>.</summary>
-    public string BaseUrl { get; set; } = "http://127.0.0.1:5000";
+    /// <summary>Runs' base URL (the API), e.g. <c>http://127.0.0.1:5600</c>.</summary>
+    public string BaseUrl { get; set; } = "http://127.0.0.1:5600";
 
     /// <summary>How long one input request may take before it counts as Runs being unreachable (F17: the next retry tier).</summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(10);

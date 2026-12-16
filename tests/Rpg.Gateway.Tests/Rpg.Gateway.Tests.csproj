@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Testcontainers.Redis" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rpg.Gateway\Rpg.Gateway.csproj" />
+    <ProjectReference Include="..\..\src\Rpg.Client\Rpg.Client.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Spec api-gateway 6.1: the same Keycloak-shaped test tokens as the Runs suite (one key, linked, not copied). -->
+    <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\TestTokens.cs" Link="Infrastructure\TestTokens.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <Using Include="Rpg.Hosting.Auth" />
+  </ItemGroup>
+
+</Project>

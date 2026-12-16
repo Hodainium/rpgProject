@@ -8,7 +8,7 @@ namespace Rpg.Hosting.Tests.Observability;
 public sealed record ExportedInstrument(string Meter, string Instrument, string BaseName, IReadOnlyList<string> SeriesNames);
 
 /// <summary>
-/// Spec observability 6.1: every instrument the six services publish, collected with a <see cref="MeterListener"/> over their
+/// Spec observability 6.1: every instrument the services publish (the gateway's too, spec api-gateway 5.1), collected with a <see cref="MeterListener"/> over their
 /// metrics classes (never by grepping source), and named the way OpenTelemetry's Prometheus exporter names them: dots to
 /// underscores, the unit appended (<c>s</c> → <c>_seconds</c>, <c>By</c> → <c>_bytes</c>), counters <c>_total</c>, histograms
 /// <c>_bucket</c>, <c>_sum</c>, <c>_count</c>.
@@ -23,6 +23,7 @@ public static class Instruments
         Rpg.Inbox.InboxMetrics.MeterName,
         Rpg.Challenges.ChallengeMetrics.MeterName,
         Rpg.Analytics.AnalyticsMetrics.MeterName,
+        Rpg.Gateway.Observability.GatewayMetrics.MeterName,
         Rpg.Hosting.Facts.FactMetrics.MeterName,
         Rpg.Hosting.Telemetry.TraceExportMetrics.MeterName,
         Rpg.Hosting.Retention.RetentionMetrics.MeterName,
@@ -57,6 +58,7 @@ public static class Instruments
         _ = new Rpg.Inbox.InboxMetrics(factory);
         _ = new Rpg.Challenges.ChallengeMetrics(factory);
         _ = new Rpg.Analytics.AnalyticsMetrics(factory);
+        _ = new Rpg.Gateway.Observability.GatewayMetrics(factory, new Rpg.Gateway.Observability.BuildInfo());
         _ = new Rpg.Hosting.Telemetry.TraceExportMetrics(factory, exportEnabled: true);   // every service, from AddRpgTelemetry
         RuntimeHelpers.RunClassConstructor(typeof(Rpg.Hosting.Facts.FactMetrics).TypeHandle);   // published at Start if already run
         RuntimeHelpers.RunClassConstructor(typeof(Rpg.Hosting.Retention.RetentionMetrics).TypeHandle);   // static too

@@ -5,7 +5,6 @@ using System.Text.Json.Nodes;
 using Rpg.Client;
 using Rpg.Client.Auth;
 using Rpg.Client.Testing;
-using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Tests.Infrastructure;
 
 namespace Rpg.GameServerApi.Tests;

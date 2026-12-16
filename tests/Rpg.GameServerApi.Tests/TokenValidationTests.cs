@@ -7,7 +7,6 @@ using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Rpg.Client;
 using Rpg.Contracts.Auth;
-using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Tests.Infrastructure;
 
 namespace Rpg.GameServerApi.Tests;
@@ -127,18 +126,6 @@ public class TokenValidationTests(StackFixture stack)
         }
     }
 
-    /// <summary>A10: the game learns where to sign in from the API, anonymously.</summary>
-    [Fact]
-    public async Task AuthConfig_IsAnonymous_AndNamesTheRealmAndClient()
-    {
-        await using var factory = ApiFactory.AllUp(stack);
-        var config = await new GameServerClient(factory.CreateClient()).GetAuthConfigAsync(Ct);
-
-        Assert.Equal(TestTokens.Issuer, config.Issuer);
-        Assert.Equal("rpg-game", config.ClientId);
-        Assert.Equal(["openid", "offline_access"], config.Scopes);
-    }
-
     /// <summary>F2: with the realm unreachable the API still starts and serves anonymous calls; tokens are refused 401 and
     /// counted as keys_unavailable.</summary>
     [Fact]
@@ -152,7 +139,7 @@ public class TokenValidationTests(StackFixture stack)
             }) { RealIdentityProvider = true };
         using var http = factory.CreateClient();
 
-        Assert.True((await http.GetAsync("/api/v1/auth/config", Ct)).IsSuccessStatusCode);
+        Assert.True((await http.GetAsync("/api/v1/info", Ct)).IsSuccessStatusCode);
         using var request = new HttpRequestMessage(HttpMethod.Get, "/api/v1/runs/current");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer",
             TestTokens.Create(Sub, "val-player", [], issuer: "http://127.0.0.1:1/realms/rpg-test"));

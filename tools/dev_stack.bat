@@ -1,5 +1,5 @@
 @echo off
-rem Runs tools\dev_stack.sh in Git Bash: the whole local backend (docker infra, the game server on :5000, the verifier worker
+rem Runs tools\dev_stack.sh in Git Bash: the whole local backend (docker infra, the gateway on :5000 with the game server behind it on :5600, the verifier worker
 rem on :5100). Usage: dev_stack.bat <start|stop|restart|status|logs> [options]   (see tools\dev_stack.sh for the options)
 rem Double-click dev_stack_start.bat / dev_stack_stop.bat instead. --no-pause: no "press a key" at the end. Set RPG_BASH to
 rem a bash.exe to skip the search. Exit code: dev_stack.sh's.

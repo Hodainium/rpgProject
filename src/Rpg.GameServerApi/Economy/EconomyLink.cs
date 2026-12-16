@@ -19,8 +19,8 @@ public sealed class EconomyOptions
 {
     public const string Section = "Economy";
 
-    /// <summary>The Economy service (:5400). Both the proxy (E2) and the internal calls (E7, E10) go there. Required, no default:
-    /// a deployment without it must not start (Development sets it).</summary>
+    /// <summary>The Economy service (:5400), for Runs' internal calls (E7, E10; the game reaches Economy through the gateway since spec
+    /// api-gateway). Required, no default: a deployment without it must not start (Development sets it).</summary>
     public string BaseUrl { get; set; } = "";
 
     /// <summary>One run-start or fence call, token included (E7: 3 s).</summary>
@@ -39,15 +39,49 @@ public sealed class EconomyOptions
 
     public string ClientSecret { get; set; } = "";
 
-    /// <summary>The proxy's wait for Economy's answer to start (a pack open is a few database writes).</summary>
-    public TimeSpan ProxyTimeout { get; set; } = TimeSpan.FromSeconds(30);
-
     /// <summary>
     /// Spec economy-split E8 (user 2026-12-07): the most Runs' start transaction may take once Economy has locked the run; past it
     /// the transaction is cancelled (503 1501) and the run is never written. Economy drops an unconfirmed lock whose run Runs does
     /// not know only once it is older than its <c>Runs:OrphanAfter</c> (2 min), which must stay well above this.
     /// </summary>
     public TimeSpan RunWriteTimeout { get; set; } = TimeSpan.FromSeconds(20);
+}
+
+/// <summary>
+/// Spec economy-split E7, E10 (PR 4b): Runs calls Economy at a run start and an abandon, behind a circuit breaker, with its own service
+/// token. Spec api-gateway GW9: the forwarder half (E2's proxy of the economy paths) moved to the gateway; these calls are Runs' own.
+/// </summary>
+public static class EconomyLinkExtensions
+{
+    public static IServiceCollection AddEconomyLink(this IServiceCollection services)
+    {
+        services.AddOptions<EconomyOptions>().BindConfiguration(EconomyOptions.Section)
+            .Validate(o => Uri.TryCreate(o.BaseUrl, UriKind.Absolute, out _) && o.Timeout > TimeSpan.Zero
+                           && o.RunWriteTimeout > TimeSpan.Zero && o.BreakerFailures >= 1 && o.BreakerOpenFor > TimeSpan.Zero
+                           && (string.IsNullOrWhiteSpace(o.TokenEndpoint) || Uri.TryCreate(o.TokenEndpoint, UriKind.Absolute, out _)),
+                "Economy: BaseUrl required (an absolute URL), TokenEndpoint empty or absolute, Timeout, RunWriteTimeout and BreakerOpenFor positive, BreakerFailures at least 1.")
+            // Review round 3: a deployment without a token would send Economy unauthenticated calls, each a 401 read as an outage.
+            .Validate<IHostEnvironment>((o, environment) => !(environment.IsProduction() || environment.IsStaging())
+                                                            || (!string.IsNullOrWhiteSpace(o.TokenEndpoint) && !string.IsNullOrWhiteSpace(o.ClientSecret)),
+                "Economy: TokenEndpoint and ClientSecret are required in Production and Staging (the rpg-runs client's credentials).")
+            .ValidateOnStart();
+        services.AddHttpClient(ClientCredentialsTokens.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(10));
+        // A test replaces this primary handler with a stand-in Economy. HttpClient's own propagator carries traceparent into Economy
+        // (spec economy-split 5: traceparent on every hop).
+        services.AddHttpClient(EconomyClient.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                UseProxy = false,
+                AllowAutoRedirect = false,
+                AutomaticDecompression = DecompressionMethods.None,
+                UseCookies = false,
+                ConnectTimeout = TimeSpan.FromSeconds(3),
+            });
+        services.AddSingleton<EconomyTokens>();
+        services.AddSingleton<EconomyBreaker>();
+        services.AddSingleton<EconomyClient>();
+        return services;
+    }
 }
 
 /// <summary>Runs' own service token for Economy (client <c>rpg-runs</c>, role <c>economy-internal</c>; spec economy-split E11).</summary>

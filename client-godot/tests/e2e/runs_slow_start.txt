@@ -1,0 +1,9 @@
+# Spec api-gateway F3, 6.4: a run start reaches Runs, but Runs is held up past the gateway's runs timeout (here 3 s; its run
+# writes wait on a lock for 10 s). The gateway answers 504 ("Runs timed out", no Retry-After), and the game does not repeat
+# the start: a 504 may mean the run was started. Runs finishes the start once the lock is gone (its write is bounded by
+# Economy:RunWriteTimeout, 20 s, not by the gateway's connection), so exactly one run exists, made by one start.
+#! env ReverseProxy__Clusters__runs__HttpRequest__ActivityTimeout=00:00:03
+e2e runs-hold
+new fixture.character.knight run=fixture.run.two_floors
+wait notice 504 30
+expect run ""

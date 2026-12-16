@@ -1,0 +1,1 @@
+rpg_players_online(\{[^}]*\})? 1( |$)

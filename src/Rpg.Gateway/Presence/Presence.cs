@@ -1,13 +1,12 @@
 using Microsoft.Extensions.Options;
 using Rpg.Contracts.Presence;
-using Rpg.GameServerApi.Auth;
-using Rpg.GameServerApi.Infrastructure;
-using Rpg.GameServerApi.Observability;
+using Rpg.Gateway.Infrastructure;
+using Rpg.Gateway.Observability;
 using StackExchange.Redis;
 
-namespace Rpg.GameServerApi.Presence;
+namespace Rpg.Gateway.Presence;
 
-/// <summary>Configuration section <c>Monitors</c>: how often the gauges are recomputed (spec server-authority 5).</summary>
+/// <summary>Configuration section <c>Monitors</c>: how often the presence gauges are recomputed (spec api-gateway 3.2).</summary>
 public sealed class MonitorOptions
 {
     public const string Section = "Monitors";
@@ -16,11 +15,12 @@ public sealed class MonitorOptions
 }
 
 /// <summary>
-/// Live presence (spec server-authority 3.6): sorted sets of player ids scored by last seen (unix seconds).
-/// <c>presence:online</c> is touched on every authenticated request and heartbeat; <c>presence:battle</c> follows the
-/// heartbeat's activity. A hint for live monitoring, never used for decisions; Redis errors are counted and ignored.
+/// Live presence (spec server-authority 3.6; moved from Runs to the gateway by spec api-gateway GW6): sorted sets of player ids
+/// scored by last seen (unix seconds). <c>presence:online</c> is touched on every authenticated request the gateway routes, whatever
+/// service it is for, and on every heartbeat; <c>presence:battle</c> follows the heartbeat's activity. A hint for live monitoring,
+/// never used for decisions; Redis errors are counted and ignored.
 /// </summary>
-public sealed class PresenceTracker(RedisConnection redis, RpgMetrics metrics, TimeProvider clock,
+public sealed class PresenceTracker(RedisConnection redis, GatewayMetrics metrics, TimeProvider clock,
     ILogger<PresenceTracker> logger)
 {
     public const string OnlineKey = "presence:online";
@@ -76,7 +76,7 @@ public sealed class PresenceTracker(RedisConnection redis, RpgMetrics metrics, T
 }
 
 /// <summary>Recomputes rpg_players_online and rpg_players_in_battle; while Redis is down they keep their last value.</summary>
-public sealed class PresenceMonitor(PresenceTracker tracker, RpgMetrics metrics, IOptions<MonitorOptions> options,
+public sealed class PresenceMonitor(PresenceTracker tracker, GatewayMetrics metrics, IOptions<MonitorOptions> options,
     ILogger<PresenceMonitor> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -99,6 +99,16 @@ public sealed class PresenceMonitor(PresenceTracker tracker, RpgMetrics metrics,
 
 public static class PresenceEndpoints
 {
+    /// <summary>
+    /// <c>POST /api/v1/presence</c>, the heartbeat (GW6): answered by the gateway itself, so it works while Runs is down. 204, or 400
+    /// for an unknown activity.
+    /// </summary>
+    /// <summary>
+    /// The heartbeat's body limit, as Runs had it (spec upload-compression U10's 64 KB for a small endpoint): a few bytes of JSON
+    /// are expected, and GW5's 8 MB cap is for the forwarded routes. Routing applies it (413 while reading, declared or streamed).
+    /// </summary>
+    public const long HeartbeatMaxBodyBytes = 64 * 1024;
+
     public static void MapPresenceEndpoints(this WebApplication app) =>
         app.MapPost("/api/v1/presence", async (HttpContext context, PresenceRequest? request, PresenceTracker tracker) =>
         {
@@ -110,14 +120,16 @@ public static class PresenceEndpoints
 
             await tracker.HeartbeatAsync(context.User.Player().Id, request.Activity);
             return Results.NoContent();
-        }).RequireAuthorization();
+        }).RequireAuthorization().WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(HeartbeatMaxBodyBytes));
 
-    /// <summary>Every authenticated request counts as being online (after authentication, before the endpoint).</summary>
+    /// <summary>
+    /// Every authenticated request the gateway routes counts as being online (after authentication and the service-token guard; an
+    /// unrouted path, a 404 that never leaves the gateway, does not).
+    /// </summary>
     public static void UsePresence(this WebApplication app) =>
         app.Use((context, next) =>
         {
-            // A service account on /internal/** (spec economy-split E11) is no player online.
-            if (context.User.PlayerIdOrNull() is { } playerId && !context.Request.Path.StartsWithSegments("/internal"))
+            if (context.GetEndpoint() is not null && context.User.PlayerIdOrNull() is { } playerId)
             {
                 context.RequestServices.GetRequiredService<PresenceTracker>().Touch(playerId);
             }

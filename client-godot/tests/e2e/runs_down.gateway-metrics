@@ -1,0 +1,4 @@
+rpg_proxy_unavailable_total\{[^}]*cluster="runs"[^}]*status="503"[^}]*\} [1-9]
+rpg_proxy_requests_total\{[^}]*route="economy"[^}]*status_class="2xx"[^}]*\} [1-9]
+rpg_proxy_requests_total\{[^}]*route="inbox"[^}]*status_class="2xx"[^}]*\} [1-9]
+rpg_proxy_requests_total\{[^}]*route="challenges"[^}]*status_class="2xx"[^}]*\} [1-9]

@@ -2,11 +2,9 @@ using System.Net;
 using System.Text.Json;
 using Rpg.Client;
 using Rpg.Contracts.Api.V1;
-using Rpg.Contracts.Presence;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
 using Rpg.GameServerApi.Battle;
-using Rpg.GameServerApi.Presence;
 using Rpg.GameServerApi.Tests.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
@@ -16,7 +14,8 @@ namespace Rpg.GameServerApi.Tests;
 
 /// <summary>
 /// Spec server-authority Part B, sections 4 and 6: the action log, the stairs and end gates, run ends, resume, battle
-/// sessions, presence and rate limits, through the real Rpg.Client with dev tokens. A database per test.
+/// sessions, through the real Rpg.Client with dev tokens. A database per test. Presence and rate limits are the gateway's since spec
+/// api-gateway (its own suite); here only that Runs no longer has them.
 /// </summary>
 [Collection(StackCollection.Name)]
 public class RunAuthorityTests(StackFixture stack)
@@ -478,87 +477,78 @@ public class RunAuthorityTests(StackFixture stack)
         Assert.Equal(Json(battle with { Snapshot = null }), Json(resumed.Tail[0]));
     }
 
+    /// <summary>
+    /// Spec api-gateway 6.2: the other teams' paths, the heartbeat and the sign-in configuration are no longer Runs' (the gateway
+    /// routes them to their services or answers them itself): Runs has no endpoint for them.
+    /// </summary>
     [Fact]
-    public async Task RateLimit_Exceeded_Returns429()
+    public async Task Runs_NoLongerServesOtherTeamsPaths()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack);
+        using var http = factory.CreateClient();
+        http.DefaultRequestHeaders.Authorization = new("Bearer", Token(factory, "alice"));
+
+        foreach (var (method, path) in new[]
+                 {
+                     (HttpMethod.Get, "/api/v1/wallet"), (HttpMethod.Get, "/api/v1/inbox/summary"), (HttpMethod.Get, "/api/v1/challenges"),
+                     (HttpMethod.Post, "/api/v1/presence"), (HttpMethod.Get, "/api/v1/auth/config"), (HttpMethod.Post, "/api/v1/account/session"),
+                 })
+        {
+            using var request = new HttpRequestMessage(method, path);
+            if (method == HttpMethod.Post)
+            {
+                request.Content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json");
+            }
+
+            using var response = await http.SendAsync(request, Ct);
+            Assert.True(response.StatusCode == HttpStatusCode.NotFound, $"{method} {path}: {response.StatusCode}");
+        }
+
+        Assert.Empty(factory.Economy.Requests);
+    }
+
+    /// <summary>
+    /// Spec api-gateway L1, GW4: the per-player budget is the gateway's. Runs reached directly takes no token: more uploads than a
+    /// bucket holds all pass (with a one-token bucket configured, as it would have refused before the split).
+    /// </summary>
+    [Fact]
+    public async Task Runs_UploadsNotRateLimited()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: new Dictionary<string, string?>
         {
-            ["RateLimit:Buckets:runs:Capacity"] = "2",
-            ["RateLimit:Buckets:runs:RefillPerSecond"] = "0.05",
+            ["RateLimit:Buckets:actions:Capacity"] = "1", ["RateLimit:Buckets:actions:RefillPerSecond"] = "0.001",
+            ["RateLimit:Buckets:runs:Capacity"] = "1", ["RateLimit:Buckets:runs:RefillPerSecond"] = "0.001",
         });
         var client = await ClientAsync(factory, "limited-" + Guid.NewGuid().ToString("N")[..8]);
         await client.StartFencedRunAsync(Start, Ct);
-        var run = await client.StartFencedRunAsync(Start, Ct);
+        var run = await client.StartFencedRunAsync(Start, Ct);   // a second start: the runs bucket held one
 
-        var ex = await Assert.ThrowsAsync<GameServerApiException>(() => client.StartFencedRunAsync(Start, Ct));
-        await GateOpenAsync(factory, run.RunId);
-        var stairs = await client.GetFloorSeedAsync(run.RunId, 1, new FloorSeedRequest(0), Ct);  // another bucket
-
-        Assert.Equal(HttpStatusCode.TooManyRequests, ex.StatusCode);
-        Assert.Equal(ApiErrors.RateLimited, ex.ErrorCode);
-        Assert.NotNull(ex.RetryAfter);
-        Assert.InRange(ex.RetryAfter!.Value, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(20));
-        Assert.Equal(1, stairs.Floor);
-        Assert.Equal(run.RunId, (await client.GetCurrentRunAsync(Ct))?.RunId);
-        var metrics = await PollMetricsAsync(factory, text => text.Contains("rpg_rate_limited_total"));
-        Assert.Equal("1", Sample(metrics, "rpg_rate_limited_total", "bucket=\"runs\""));
-    }
-
-    [Fact]
-    public async Task RateLimit_RedisDown_FailsOpen()
-    {
-        await using var factory = await ApiFactory.RunsAsync(stack, redis: StackFixture.Unreachable.Redis,
-            settings: new Dictionary<string, string?>
-            {
-                ["RateLimit:Buckets:runs:Capacity"] = "1",
-                ["RateLimit:Buckets:runs:RefillPerSecond"] = "0.001",
-            });
-        var client = await ClientAsync(factory, "alice");
-
-        for (var i = 0; i < 3; i++)
+        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start()), Ct);
+        for (var seq = 2; seq <= 4; seq++)
         {
-            await client.StartFencedRunAsync(Start, Ct);
+            await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Room(seq)), Ct);
         }
 
-        var metrics = await factory.CreateClient().GetStringAsync("/metrics", Ct);
-        Assert.Contains("operation=\"ratelimit\"", metrics);
-        Assert.DoesNotContain("rpg_rate_limited_total{", metrics);
+        Assert.Equal(4, (await client.GetRunAsync(run.RunId, Ct)).LastSeq);
+        Assert.DoesNotContain("rpg_rate_limited_total", await factory.CreateClient().GetStringAsync("/metrics", Ct));
     }
 
+    /// <summary>The run gauge (the presence half of this test moved to the gateway, spec api-gateway T11).</summary>
     [Fact]
-    public async Task Gauges_PresenceAndRuns()
+    public async Task Gauges_Runs()
     {
-        const int database = 5;  // presence sets are global: keep them away from the other tests
-        var admin = await ConnectionMultiplexer.ConnectAsync(stack.RedisConnectionString + ",allowAdmin=true");
-        await admin.GetServers().Single().FlushDatabaseAsync(database);
         await using var factory = await ApiFactory.RunsAsync(stack,
-            redis: stack.RedisConnectionString + $",defaultDatabase={database}",
             settings: new Dictionary<string, string?> { ["Monitors:Interval"] = "00:00:01" });
         var alice = await ClientAsync(factory, "alice");
         var bob = await ClientAsync(factory, "bob");
         await alice.StartFencedRunAsync(Start, Ct);
         await alice.StartFencedRunAsync(Start, Ct);  // abandons the first
         await bob.StartFencedRunAsync(Start, Ct);
-        await alice.HeartbeatAsync(new PresenceRequest(PresenceActivity.Map), Ct);
-        await bob.HeartbeatAsync(new PresenceRequest(PresenceActivity.Battle), Ct);
-        // carol was last seen 6 minutes ago, dave left a battle 3 minutes ago.
-        var db = admin.GetDatabase(database);
-        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        await db.SortedSetAddAsync(PresenceTracker.OnlineKey, "carol", now - 360);
-        await db.SortedSetAddAsync(PresenceTracker.OnlineKey, "dave", now - 30);
-        await db.SortedSetAddAsync(PresenceTracker.BattleKey, "dave", now - 180);
 
-        var metrics = await PollMetricsAsync(factory, text =>
-            Value(text, "rpg_players_online") == "3" && Value(text, "rpg_runs_in_progress") == "2");
+        var metrics = await PollMetricsAsync(factory, text => Value(text, "rpg_runs_in_progress") == "2");
 
-        Assert.Equal("3", Value(metrics, "rpg_players_online"));  // alice, bob, dave
-        Assert.Equal("1", Value(metrics, "rpg_players_in_battle"));  // bob
         Assert.Equal("2", Value(metrics, "rpg_runs_in_progress"));
-        Assert.Null(await db.SortedSetScoreAsync(PresenceTracker.OnlineKey, "carol"));  // trimmed
-
-        await bob.HeartbeatAsync(new PresenceRequest(PresenceActivity.Menu), Ct);
-        metrics = await PollMetricsAsync(factory, text => Value(text, "rpg_players_in_battle") == "0");
-        Assert.Equal("0", Value(metrics, "rpg_players_in_battle"));
+        Assert.DoesNotContain("rpg_players_online", metrics);
     }
 
     [Fact]

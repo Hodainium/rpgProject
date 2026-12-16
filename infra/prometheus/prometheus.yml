@@ -5,11 +5,16 @@ rule_files:
   - /etc/prometheus/alerts.yml
 
 scrape_configs:
-  # Rpg.GameServerApi runs on the host during dev. Keep this port in sync with
-  # src/Rpg.GameServerApi/Properties/launchSettings.json once the project exists.
-  - job_name: 'rpg-game-server-api'
+  # Spec api-gateway GW1, GW11: the gateway, the game's one URL, on the host during dev (src/Rpg.Gateway/Properties/launchSettings.json).
+  - job_name: 'rpg-gateway'
     static_configs:
       - targets: ['host.docker.internal:5000']
+
+  # Rpg.GameServerApi (Runs) runs on the host during dev, behind the gateway since spec api-gateway (the job keeps its name).
+  # Keep this port in sync with src/Rpg.GameServerApi/Properties/launchSettings.json.
+  - job_name: 'rpg-game-server-api'
+    static_configs:
+      - targets: ['host.docker.internal:5600']
 
   # The verifier worker (spec battle-verify 5): on the host during dev, port from src/Rpg.VerifierWorker/appsettings.json.
   - job_name: 'rpg-verifier-worker'

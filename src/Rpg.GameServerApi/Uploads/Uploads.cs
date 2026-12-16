@@ -3,7 +3,6 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 using Rpg.GameServerApi.Observability;
-using Rpg.GameServerApi.RateLimiting;
 
 namespace Rpg.GameServerApi.Uploads;
 
@@ -177,15 +176,6 @@ internal sealed class UploadGate(RequestDelegate next, IOptions<UploadOptions> o
         {
             await UploadPipeline.RefuseAsync(context, metrics, StatusCodes.Status413PayloadTooLarge, "too_large",
                 "Request body too large", $"The body may be at most {limit} bytes.");
-            return;
-        }
-
-        // The endpoint's rate-limit token before anything is inflated or buffered (review fix): a refused request costs no
-        // decompression.
-        if (context.GetEndpoint()?.Metadata.GetMetadata<RateLimitMetadata>() is { } rateLimit
-            && await RateLimitExtensions.TakeAsync(context, rateLimit.Bucket) is { } refused)
-        {
-            await refused.ExecuteAsync(context);
             return;
         }
 

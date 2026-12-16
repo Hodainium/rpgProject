@@ -10,7 +10,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Rpg.Contracts.Serialization;
-using Rpg.GameServerApi.Auth;
 
 namespace Rpg.GameServerApi.Tests.Infrastructure;
 
@@ -36,16 +35,30 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
     public bool RealIdentityProvider { get; init; }
 
     /// <summary>
-    /// Spec economy-split PR 4b: the Economy service as Runs and the proxy reach it, a stand-in answering the session, the run
-    /// start and the fence (the real service is tested in its own suite).
+    /// Spec economy-split PR 4b: the Economy service as Runs reaches it (the run start and the fence) and as the game reaches it
+    /// through the gateway (<see cref="GameClient"/>: the account session), a stand-in (the real service is tested in its own suite).
     /// </summary>
     public FakeEconomy Economy { get; } = new();
 
-    /// <summary>Spec player-inbox I11: the Inbox's stand-in (the same recorder: what the proxy forwarded, Down, Answer).</summary>
-    public FakeEconomy Inbox { get; } = new();
+    /// <summary>
+    /// Spec api-gateway: an HttpClient as the game has one, whose base URL is the gateway. The economy paths (the account session a
+    /// fenced run start needs) are answered by <see cref="Economy"/>, as the gateway would route them; every other path by Runs. The
+    /// gateway itself is tested in its own suite (<c>Rpg.Gateway.Tests</c>); <see cref="WebApplicationFactory{T}.CreateClient()"/>
+    /// still reaches Runs alone.
+    /// </summary>
+    public HttpClient GameClient() => CreateDefaultClient(ClientOptions.BaseAddress, new EconomyEdge(Economy));
 
-    /// <summary>Spec challenges J13: the Challenges service's stand-in (the same recorder).</summary>
-    public FakeEconomy Challenges { get; } = new();
+    /// <summary>The economy paths of the gateway's route table (spec api-gateway 3.1) go to the stand-in, the rest on to Runs.</summary>
+    private sealed class EconomyEdge(FakeEconomy economy) : DelegatingHandler
+    {
+        private static readonly string[] EconomyPaths = ["/api/v1/account", "/api/v1/wallet", "/api/v1/cards", "/api/v1/packs", "/api/v1/economy"];
+        private readonly HttpMessageInvoker _economy = new(economy.Handler());
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            EconomyPaths.Any(p => new Microsoft.AspNetCore.Http.PathString(request.RequestUri!.AbsolutePath).StartsWithSegments(p))
+                ? _economy.SendAsync(request, cancellationToken)
+                : base.SendAsync(request, cancellationToken);
+    }
 
     /// <summary>
     /// A token for a test player, with this factory's id for the name (<see cref="PlayerIdFor"/>). Names listed under
@@ -123,8 +136,6 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
         builder.ConfigureTestServices(services =>
         {
             services.AddHttpClient(Rpg.GameServerApi.Economy.EconomyClient.HttpClientName).ConfigurePrimaryHttpMessageHandler(Economy.Handler);
-            services.AddHttpClient(Rpg.GameServerApi.Inbox.InboxProxy.HttpClientName).ConfigurePrimaryHttpMessageHandler(Inbox.Handler);
-            services.AddHttpClient(Rpg.GameServerApi.Challenges.ChallengesProxy.HttpClientName).ConfigurePrimaryHttpMessageHandler(Challenges.Handler);
             // rpg-runs' client-credentials token from a stand-in token endpoint (required in Production, which some tests host).
             services.AddHttpClient(Rpg.Hosting.Auth.ClientCredentialsTokens.HttpClientName)
                 .ConfigurePrimaryHttpMessageHandler(FakeEconomy.TokenEndpoint);
@@ -153,17 +164,10 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
                 ["Ruleset:AcceptAny"] = "false",
                 ["Ruleset:Accepted:0"] = TestRuleset,
                 ["Auth:Authority"] = TestTokens.Issuer,
-                ["Economy:BaseUrl"] = "http://economy.test",   // spec economy-split E2: the stand-in below answers it
+                ["Economy:BaseUrl"] = "http://economy.test",   // spec economy-split E7: the stand-in above answers it
                 ["Economy:TokenEndpoint"] = "http://keycloak.test/token",   // the stand-in token endpoint above, not the local Keycloak
                 ["Economy:ClientSecret"] = "test-secret",
-                ["Inbox:BaseUrl"] = "http://inbox.test",   // spec player-inbox I11: the stand-in above answers it
-                ["Challenges:BaseUrl"] = "http://challenges.test",   // spec challenges J13: the stand-in above answers it
             };
-            foreach (var bucket in new[] { "actions", "runs", "floors" })
-            {
-                values[$"RateLimit:Buckets:{bucket}:Capacity"] = "100000";
-                values[$"RateLimit:Buckets:{bucket}:RefillPerSecond"] = "100000";
-            }
 
             foreach (var (key, value) in settings ?? new Dictionary<string, string?>())
             {

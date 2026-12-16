@@ -42,13 +42,13 @@ public class TraceExportTests(StackFixture stack)
 
         for (var i = 0; i < 5; i++)
         {
-            Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/api/v1/auth/config", Ct)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/api/v1/info", Ct)).StatusCode);
         }
 
         // Push the batch out now instead of waiting for the exporter's schedule; the export fails, the API does not care.
         factory.Services.GetRequiredService<TracerProvider>().ForceFlush(10_000);
         Assert.True(Volatile.Read(ref connections) > 0, "the API did not try to export: the OTLP endpoint was not configured");
-        Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/api/v1/auth/config", Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/api/v1/info", Ct)).StatusCode);
         Assert.Equal("1", ExportEnabled(await http.GetStringAsync("/metrics", Ct)));
         broken.Stop();
         await Task.WhenAny(accepting, Task.Delay(1000, Ct));
