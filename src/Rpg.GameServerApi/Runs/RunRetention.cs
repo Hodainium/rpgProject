@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Rpg.GameServerApi.Migrations;
-using Rpg.GameServerApi.Ops;
 using Rpg.Hosting.Retention;
 
 namespace Rpg.GameServerApi.Runs;
@@ -48,9 +47,9 @@ public static class RunRetention
     ];
 
     /// <summary>The rules, in the order a pass runs them. Each window is read at the pass, so a configuration reload applies.</summary>
-    public static IReadOnlyList<RetentionRule> Rules(Func<RunRetentionOptions> runs, Func<TimeSpan> cutoverMargin) =>
+    public static IReadOnlyList<RetentionRule> Rules(Func<RunRetentionOptions> runs) =>
     [
-        Compaction(() => runs().RunCompactAfter, cutoverMargin, () => runs().RunCompactBatchRuns),
+        Compaction(() => runs().RunCompactAfter, () => runs().RunCompactBatchRuns),
         RetentionRules.DeleteOlderThan(VoidedActionsRule, "run_actions_voided", "voided_at", () => runs().VoidedKeep, FinalRun("run_actions_voided")),
         RetentionRules.DeleteOlderThan(VoidedBattlesRule, "battle_sessions_voided", "voided_at", () => runs().VoidedKeep, FinalRun("battle_sessions_voided")),
     ];
@@ -62,20 +61,9 @@ public static class RunRetention
     /// <summary>
     /// A run due for compaction (DR2): final (its one final fact written: never verified again) for <c>RunCompactAfter</c> (from
     /// <c>final_at</c>; a run final before migration 0025 has none and counts from its end), not compacted yet. $1 the age limit.
-    /// Every due run is on the backlog, also one the backfill gate below still holds.
     /// </summary>
     private const string Due =
         "r.final_fact IS NOT NULL AND r.compacted_at IS NULL AND COALESCE(r.final_at, r.ended_at, r.started_at) < $1";
-
-    /// <summary>
-    /// While the one-time fact backfill (game-analytics G12) has not finished, a run it will still read is not compacted: one
-    /// started before the cutover plus its margin (it reads those runs' step verdicts). $2 the cutover margin.
-    /// </summary>
-    private const string BackfillGate =
-        """
-        (EXISTS (SELECT 1 FROM fact_backfill WHERE id = 1 AND state = 'done')
-         OR r.started_at >= (SELECT enabled_at FROM fact_cutover WHERE id = 1) + $2)
-        """;
 
     private const string BusyKey = "busy";
 
@@ -86,7 +74,7 @@ public static class RunRetention
     /// age stays on the backlog). The others lose their checkpoints (<c>snapshot</c>, <c>verified_snapshot</c> set to NULL) and their
     /// steps but the <c>Rejected</c> ones (a 2002's evidence), and get <c>compacted_at</c>. All in the batch's one transaction.
     /// </summary>
-    public static RetentionRule Compaction(Func<TimeSpan> after, Func<TimeSpan> cutoverMargin, Func<int> batchRuns) => new(CompactionRule,
+    public static RetentionRule Compaction(Func<TimeSpan> after, Func<int> batchRuns) => new(CompactionRule,
         async (context, ct) =>
         {
             var busy = context.PassState.TryGetValue(BusyKey, out var held) && held is List<Guid> list ? list : [];
@@ -95,10 +83,10 @@ public static class RunRetention
             await using (var select = context.Command(
                              $"""
                               SELECT r.run_id FROM runs r
-                              WHERE {Due} AND {BackfillGate} AND r.run_id <> ALL($3)
-                              ORDER BY COALESCE(r.final_at, r.ended_at, r.started_at) LIMIT $4
+                              WHERE {Due} AND r.run_id <> ALL($2)
+                              ORDER BY COALESCE(r.final_at, r.ended_at, r.started_at) LIMIT $3
                               FOR UPDATE OF r SKIP LOCKED
-                              """, (context.Now - after()).ToUniversalTime(), cutoverMargin(), busy.ToArray(), context.BatchSize))
+                              """, (context.Now - after()).ToUniversalTime(), busy.ToArray(), context.BatchSize))
             await using (var reader = await select.ExecuteReaderAsync(ct))
             {
                 while (await reader.ReadAsync(ct))
@@ -163,13 +151,12 @@ public static class RunRetention
         return services.AddRetention(sp =>
         {
             var runs = sp.GetRequiredService<IOptionsMonitor<RunRetentionOptions>>();
-            var backfill = sp.GetRequiredService<IOptionsMonitor<BackfillOptions>>();
             return new RetentionSettings
             {
                 Service = Service,
                 DataSource = sp.GetRequiredService<NpgsqlDataSource>(),
                 Migrations = sp.GetRequiredService<MigrationRunner>(),
-                Rules = Rules(() => runs.CurrentValue, () => backfill.CurrentValue.CutoverMargin),
+                Rules = Rules(() => runs.CurrentValue),
                 MeasuredTables = MeasuredTables,
             };
         });

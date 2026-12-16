@@ -18,7 +18,7 @@ namespace Rpg.GameServerApi.Tests;
 /// Spec data-retention DR1, DR2, 2.2, 6.2: a final run is compacted <c>Retention:RunCompactAfter</c> (7 days) after it ended: its
 /// checkpoints (<c>snapshot</c>, <c>verified_snapshot</c>) are cleared and its steps deleted but the <c>Rejected</c> ones; its inputs
 /// stay, and what the client reads of it (the run summary, its battles) answers the same, with Redis or without (F8). A run that is
-/// not final, too young, has open work (F4) or is still the fact backfill's input is left alone. The run's age is set in the
+/// not final, too young or has open work (F4) is left alone. The run's age is set in the
 /// database (the pass compares it with the API's clock).
 /// </summary>
 [Collection(StackCollection.Name)]
@@ -244,29 +244,6 @@ public class RunCompactionTests(StackFixture stack)
 
         var free = await PassAsync(factory);
         Assert.Equal(1L, free.Count(Rule, RetentionResults.Compacted));
-    }
-
-    /// <summary>
-    /// Added in PR 2: until the one-time fact backfill (game-analytics G12) is done, a run started before its cutover is its input
-    /// (it reads the run's step verdicts) and is not compacted, but counts on the backlog; once it is done, the run is compacted.
-    /// </summary>
-    [Fact]
-    public async Task ARunTheFactBackfillStillReads_WaitsUntilItIsDone()
-    {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
-        var runId = await FinalRunAsync(factory, "alice", TimeSpan.FromDays(8));
-        // An upgraded deployment (a new database starts with the backfill done, migration 0026) whose run predates the cutover.
-        await ExecuteAsync(factory,
-            "UPDATE fact_backfill SET state = 'idle', finished_at = NULL; UPDATE fact_cutover SET enabled_at = now() + interval '1 hour'");
-
-        var waiting = await PassAsync(factory);
-        Assert.Equal(1L, RetentionMetrics.LastBacklog(RunRetention.Service, Rule));   // held, but visible on the backlog
-        await ExecuteAsync(factory, "UPDATE fact_backfill SET state = 'done', finished_at = now()");
-        var done = await PassAsync(factory);
-
-        Assert.Equal(0L, waiting.Count(Rule, RetentionResults.Compacted));
-        Assert.Equal(1L, done.Count(Rule, RetentionResults.Compacted));
-        Assert.Equal(1L, await ScalarAsync(factory, $"SELECT count(*) FROM runs WHERE run_id = '{runId}' AND compacted_at IS NOT NULL"));
     }
 
     /// <summary>DR13: under dry run nothing changes; the pass counts what it would compact.</summary>

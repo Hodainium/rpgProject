@@ -98,16 +98,8 @@ builder.Services.AddEconomyLink();
 builder.Services.AddInboxLink();
 // Spec challenges J13 (4j): the Challenges service (Rpg.Challenges, :5300); the API forwards the challenge paths to it.
 builder.Services.AddChallengesLink();
-// Spec game-analytics G12: the one-time, throttled backfill of the run facts before the cutover (started by an operator).
-builder.Services.AddOptions<BackfillOptions>().BindConfiguration(BackfillOptions.Section)
-    .Validate(o => o.BatchRuns >= 1 && o.MaxUnpublished >= 0 && o.Interval > TimeSpan.Zero && o.IdlePoll > TimeSpan.Zero
-                   && o.CutoverMargin >= TimeSpan.Zero && o.MaxOutboxAge >= TimeSpan.Zero,
-        "Backfill: BatchRuns at least 1, IdlePoll positive, the rest not negative.")
-    .ValidateOnStart();
-builder.Services.AddSingleton<FactBackfill>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<FactBackfill>());
-builder.Services.AddSingleton<FinalFactBackfill>();   // spec economy-split E19: RunRejected for runs rejected before PR 3
-builder.Services.AddHostedService(sp => sp.GetRequiredService<FinalFactBackfill>());
+// Spec game-analytics G12 and economy-split E19: the one-time fact backfills were removed (user 2026-12-15, data-retention
+// deviation 12): runs from before the fact writers are not sent to Analytics.
 // Spec data-retention DR1-DR3 (7b PR 2): final runs compacted 7 days after they become final, voided tails deleted after 30 days.
 builder.Services.AddRunRetention();
 builder.Services.AddSingleton<PresenceTracker>();
@@ -186,7 +178,6 @@ app.MapPresenceEndpoints();
 app.MapRedriveEndpoints();
 app.MapRunRejectEndpoints();   // spec economy-split E19
 app.MapInternalStepEndpoints();
-app.MapBackfillEndpoints();
 
 app.Run();
 

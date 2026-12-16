@@ -37,8 +37,7 @@ public sealed class RetentionRulesTests
     {
         var data = new TheoryData<string, RetentionRule>();
         var retention = new RetentionOptions();
-        foreach (var rule in Rpg.GameServerApi.Runs.RunRetention.Rules(() => new Rpg.GameServerApi.Runs.RunRetentionOptions(),
-                     () => TimeSpan.Zero))
+        foreach (var rule in Rpg.GameServerApi.Runs.RunRetention.Rules(() => new Rpg.GameServerApi.Runs.RunRetentionOptions()))
         {
             data.Add("runs", rule);
         }

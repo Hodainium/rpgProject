@@ -105,7 +105,7 @@ public static class RunRejectEndpoints
                 }
 
                 // A run with its final fact, or one that is verified to its end and only waits for RunVerified (a run from before
-                // the fact cutover that the backfill has not reached): never rejected (I3, a verified run is never taken back).
+                // the fact writers, which never got it): never rejected (I3, a verified run is never taken back).
                 // The same rule as RunFacts.RunVerifiedIfCompleteAsync: a run ended before any upload is verified by its genesis step.
                 var complete = status == nameof(RunStatus.Won)
                                || (status is nameof(RunStatus.Lost) or nameof(RunStatus.Abandoned) && verifiedSeq >= lastSeq

@@ -50,11 +50,6 @@ public class AnalyticsContractTests
             new LeaderboardResponse("fewest-moves", "warrior",
                 [new LeaderboardEntry(1, Player, Guid.Parse("019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a02"), 212, AsOf, "vlad")])
         },
-        {
-            "analytics-backfill.json",
-            new BackfillStatus("running", AsOf.AddMinutes(10), Guid.Parse("019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a02"), 40, 312, false,
-                AsOf, null)
-        },
     };
 
     [Theory]
@@ -86,7 +81,6 @@ public class AnalyticsContractTests
     {
         Assert.Equal(["fewest-moves", "deepest-floor", "clears", "streak"], LeaderboardBoards.All);
         Assert.Equal("all", LeaderboardBoards.AllScope);
-        Assert.Equal(["idle", "running", "done"], [BackfillStates.Idle, BackfillStates.Running, BackfillStates.Done]);
     }
 
     private static string ReadGolden(string name, object record)
