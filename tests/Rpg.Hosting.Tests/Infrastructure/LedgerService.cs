@@ -45,6 +45,8 @@ public sealed class LedgerMigrations(NpgsqlDataSource dataSource)
               updated_at timestamptz NOT NULL, PRIMARY KEY (group_name, topic, partition));
             CREATE TABLE ledger_effects (topic text PRIMARY KEY, applied bigint NOT NULL);
             """),
+        // Spec topic-ids TI1: as each service's own migration, a nullable column added to a table that has rows already.
+        ("0003_topic_ids.sql", "ALTER TABLE ledger_consumer_offsets ADD COLUMN topic_id text;"),
     ];
 }
 
@@ -226,14 +228,17 @@ public sealed class LedgerService : IAsyncDisposable
     private readonly IHost _host;
 
     /// <param name="watermark">Spec data-retention DR6: keep the group's watermark in <c>ledger_consumer_offsets</c>.</param>
+    /// <param name="topicIds">Spec topic-ids: where the host learns the topic ids; null: Kafka's admin API.</param>
+    /// <param name="topics">The topics consumed; null: <see cref="Facts"/> and <see cref="Other"/>.</param>
     public LedgerService(StackFixture stack, string database, string prefix, string group = "ledger", bool consumerEnabled = true,
-        bool watermark = false)
+        bool watermark = false, Func<KafkaOptions, IFactTopicIds>? topicIds = null, IReadOnlyList<string>? topics = null)
     {
         Database = database;
         Prefix = prefix;
         Kafka = new KafkaOptions { BootstrapServers = stack.KafkaBootstrap, TopicPrefix = prefix, SessionTimeoutMs = 6000 };
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
+        builder.Logging.AddProvider(Logs);
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton(Options.Create(Kafka));
         builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database));
@@ -244,13 +249,14 @@ public sealed class LedgerService : IAsyncDisposable
         {
             Name = "ledger",
             ConsumerGroup = group,
-            Topics = [Facts, Other],
+            Topics = topics ?? [Facts, Other],
             ClientId = "ledger",
             DataSource = sp.GetRequiredService<NpgsqlDataSource>(),
             Migrations = sp.GetRequiredService<LedgerMigrations>(),
             Metrics = Metrics,
             ParkedTable = "ledger_parked",
             OffsetsTable = watermark ? "ledger_consumer_offsets" : null,
+            TopicIds = topicIds,
             DeadLetterTopic = DeadLetter,
             DeadLetterClientId = "ledger-dlq",
             Source = Source,
@@ -267,6 +273,7 @@ public sealed class LedgerService : IAsyncDisposable
     public string Prefix { get; }
     public KafkaOptions Kafka { get; }
     public LedgerMetrics Metrics { get; } = new();
+    public LedgerLogs Logs { get; } = new();
     public IServiceProvider Services => _host.Services;
     public LedgerHandler Handler => Services.GetRequiredService<LedgerHandler>();
     public FactConsumerHost<LedgerHandler> Consumer => Services.GetRequiredService<FactConsumerHost<LedgerHandler>>();
@@ -352,6 +359,45 @@ public sealed class LedgerService : IAsyncDisposable
 
         consumer.Close();
         return results;
+    }
+}
+
+/// <summary>What the service's code logged, in memory (warnings and above).</summary>
+public sealed class LedgerLogs : ILoggerProvider, ILogger
+{
+    private readonly object _gate = new();
+    private readonly List<string> _lines = [];
+
+    public IReadOnlyList<string> Lines
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _lines];
+            }
+        }
+    }
+
+    public ILogger CreateLogger(string categoryName) => this;
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+    {
+        if (IsEnabled(logLevel))
+        {
+            lock (_gate)
+            {
+                _lines.Add(formatter(state, exception));
+            }
+        }
+    }
+
+    public void Dispose()
+    {
     }
 }
 

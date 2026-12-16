@@ -190,7 +190,7 @@ public sealed class EconomyProjectionTests(StackFixture stack)
     {
         await using var factory = await NewAsync();
         var stream = new EconomyStream(At);
-        var gift = stream.Gift(Guid.NewGuid(), 50).Message(offset: 12) with { HighWatermark = 100 };
+        var gift = stream.Gift(Guid.NewGuid(), 50).Message(offset: 12) with { HighWatermark = 100, TopicId = "ZWNvbm9teS1mYWN0cy0wMQ" };
         var watermark = factory.Services.GetRequiredService<FactWatermark<EconomyFactProjector>>();
 
         Assert.Equal([FactResults.Processed], await factory.EconomyProjector.ProjectBatchAsync([gift], Ct, watermark));
@@ -201,6 +201,7 @@ public sealed class EconomyProjectionTests(StackFixture stack)
         Assert.Equal([FactResults.Duplicate], again);
         Assert.Equal(0, await Count(factory, "SELECT count(*) FROM gifts_sent"));
         Assert.Equal(12, await Count(factory, "SELECT applied_offset FROM consumer_offsets"));
+        Assert.Equal(1, await Count(factory, "SELECT count(*) FROM consumer_offsets WHERE topic_id = 'ZWNvbm9teS1mYWN0cy0wMQ'"));   // spec topic-ids 6.3
     }
 
     [Fact]

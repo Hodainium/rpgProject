@@ -26,6 +26,18 @@ public static class FactResults
     /// unchecked. Should almost never move; if it does for a message older than <c>ProcessedKeep</c>, a duplicate may have got past.
     /// </summary>
     public const string WatermarkUnknown = "watermark_unknown";
+
+    /// <summary>
+    /// Spec topic-ids TI4: a partition's stored watermark belongs to another life of its topic (a different topic id): the topic
+    /// was recreated. Counted once per partition besides each message's own result; every message of the new topic is processed.
+    /// </summary>
+    public const string TopicRecreated = "topic_recreated";
+
+    /// <summary>
+    /// Spec topic-ids TI7: the broker did not say a topic's id (the describe failed or timed out). Counted once per failed describe;
+    /// the consumer holds its batch and retries, it never handles a message without its topic's id.
+    /// </summary>
+    public const string TopicIdUnknown = "topic_id_unknown";
 }
 
 /// <summary>
@@ -63,6 +75,13 @@ public sealed record FactMessage(string Topic, string Name, int Partition, long 
     /// message read back, a test). Spec data-retention F12: a stored watermark at or past it is stale.
     /// </summary>
     public long? HighWatermark { get; init; }
+
+    /// <summary>
+    /// The topic's id (Kafka's base64 form, spec topic-ids TI2) when the message was handled: which life of the topic its offset
+    /// belongs to. Stamped by the host; never null once the host hands a message to a handler with a watermark (TI7: it holds
+    /// instead). Null on a parked message read back and on a consumer without a watermark (TI8).
+    /// </summary>
+    public string? TopicId { get; init; }
 
     public string? Header(string name)
     {
