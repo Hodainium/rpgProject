@@ -23,7 +23,7 @@ WITH lost AS (
          (SELECT a.type FROM run_actions a WHERE a.run_id = r.run_id AND a.seq = r.last_seq - 1) AS dying
   FROM runs r
   WHERE r.status = 'Lost' AND r.ended_at >= now() - make_interval(days => $days)
-    AND EXISTS (SELECT 1 FROM run_steps s WHERE s.run_id = r.run_id)   -- run-verify runs only
+    AND (r.compacted_at IS NOT NULL OR EXISTS (SELECT 1 FROM run_steps s WHERE s.run_id = r.run_id))   -- run-verify runs only (a compacted one kept no steps)
 )
 SELECT CASE
          WHEN verified_seq >= last_seq THEN 'verified'

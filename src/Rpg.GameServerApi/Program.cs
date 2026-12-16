@@ -108,6 +108,8 @@ builder.Services.AddSingleton<FactBackfill>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<FactBackfill>());
 builder.Services.AddSingleton<FinalFactBackfill>();   // spec economy-split E19: RunRejected for runs rejected before PR 3
 builder.Services.AddHostedService(sp => sp.GetRequiredService<FinalFactBackfill>());
+// Spec data-retention DR1-DR3 (7b PR 2): final runs compacted 7 days after they become final, voided tails deleted after 30 days.
+builder.Services.AddRunRetention();
 builder.Services.AddSingleton<PresenceTracker>();
 builder.Services.AddHostedService<PresenceMonitor>();
 builder.Services.AddOptions<RateLimitOptions>().BindConfiguration(RateLimitOptions.Section);

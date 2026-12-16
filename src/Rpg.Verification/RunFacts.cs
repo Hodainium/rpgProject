@@ -490,7 +490,7 @@ public static class RunFacts
     {
         await using var claim = new NpgsqlCommand(
             """
-            WITH claimed AS (UPDATE runs SET final_fact = $2 WHERE run_id = $1 AND final_fact IS NULL RETURNING 1)
+            WITH claimed AS (UPDATE runs SET final_fact = $2, final_at = now() WHERE run_id = $1 AND final_fact IS NULL RETURNING 1)
             SELECT CASE WHEN EXISTS (SELECT 1 FROM claimed) THEN 'new'
                         WHEN (SELECT final_fact FROM runs WHERE run_id = $1) = $2 THEN 'again' ELSE 'taken' END
             """, connection, transaction);

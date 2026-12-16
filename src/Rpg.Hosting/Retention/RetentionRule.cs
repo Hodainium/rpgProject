@@ -23,6 +23,12 @@ public sealed record RetentionRule(string Name, Func<RetentionContext, Cancellat
 
     /// <summary>The <c>result</c> label of what <see cref="RunBatch"/> returns (a <see cref="RetentionResults"/> value).</summary>
     public string Result { get; init; } = RetentionResults.Deleted;
+
+    /// <summary>
+    /// Keys per batch for this rule, read at each pass; null (or under 1) uses <c>Retention:BatchSize</c>. For a rule whose key is
+    /// heavy (Runs' compaction: one run is about 30 checkpoint rows), so one transaction stays small.
+    /// </summary>
+    public Func<int>? BatchSize { get; init; }
 }
 
 /// <summary>The <c>result</c> label of <c>rpg_retention_rows_total</c> (spec data-retention 5): a small fixed set.</summary>

@@ -725,6 +725,43 @@ func test_a_verified_step_returns_the_state_it_reached() -> void:
 			eq(verdict.get("endHash"), verdicts[index + 1]["endHash"], "to the same end")
 
 
+## Spec data-retention 6.2, DR1 (the replay golden): a compacted run keeps only its inputs (floor seeds, the actions with their
+## claimed hashes, the battles); its checkpoints (`snapshot`, `verified_snapshot`) are gone. Those inputs alone rebuild every one of
+## them: genesis from the server's own start, then each step started from the state the previous replay reached, never from a
+## stored snapshot. Every step verifies and ends at the hash the log holds for its checkpoint, on both committed runs.
+func _check_compacted_replay(content: ContentIndex, structure: StringName, label: String) -> void:
+	var played := await _play(content, structure)
+	var requests: Array = played["requests"]
+	var steps := _steps(content, structure, played)
+	var reached: Variant = null
+	for index in steps.size():
+		var step: Dictionary = steps[index].duplicate(true)
+		for action in step["actions"]:
+			check(not action.has("snapshot"), "%s: step %d carries no snapshot in its actions" % [label, index])
+		if index > 0:
+			check(reached is Dictionary, "%s: step %d has the state step %d reached" % [label, index, index - 1])
+			step["startSnapshot"] = reached   # the kept inputs only: the checkpoint the client sent is gone
+		var verdict := await _verify(content, step)
+		eq(verdict.get("status"), "Verified", "%s: step %s..%s (%s) verifies from the inputs alone: %s" % [label, step["fromSeq"],
+			step["toSeq"], step["kind"], verdict.get("mismatch", verdict)])
+		var logged: String = str(step["endRunHash"]) if step["kind"] == "End" else str(requests[int(step["toSeq"]) - 1]["stateHash"])
+		eq(verdict.get("endHash"), logged, "%s: step %d rebuilds the deleted checkpoint's hash at seq %s" % [label, index, step["toSeq"]])
+		if verdict.has("endSnapshot"):
+			reached = _wire(verdict["endSnapshot"])
+			eq(_hash_of(content, reached), verdict.get("endHash"), "%s: the state step %d reached hashes to its end" % [label, index])
+		else:
+			reached = null
+	check(steps.size() >= 5, "%s: a run of several steps (%d)" % [label, steps.size()])
+
+
+func test_a_compacted_runs_inputs_rebuild_every_checkpoint_on_the_scripted_run() -> void:
+	await _check_compacted_replay(fixtures(), TWO_FLOORS, "scripted run")
+
+
+func test_a_compacted_runs_inputs_rebuild_every_checkpoint_on_the_keyed_run() -> void:
+	await _check_compacted_replay(KeysWorld.content(), KeysWorld.RUN_ID, "keyed run")
+
+
 ## H5 (review fix): a claimed start snapshot holding a number that is not whole is a Malformed verdict, never a runner error (which
 ## the worker would retry and dead-letter instead of rolling the run back).
 func test_a_fractional_number_in_a_claimed_snapshot_is_malformed() -> void:

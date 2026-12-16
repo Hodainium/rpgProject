@@ -56,7 +56,7 @@ public static class RetentionServices
 /// Spec data-retention DR11, 2.1: one background job per service that runs the service's retention rules every
 /// <c>Retention:Interval</c>, beside live traffic. Per rule and batch, one transaction: the rule's lease
 /// (<c>pg_try_advisory_xact_lock</c> on <c>retention:&lt;rule&gt;</c>; another replica holding it skips the rule this pass,
-/// <c>leased</c>, F1), then the rule's batch of at most <c>BatchSize</c> keys (<c>SKIP LOCKED</c>), then the commit. Batches repeat
+/// <c>leased</c>, F1), then the rule's batch of at most <c>BatchSize</c> keys (or the rule's own <see cref="RetentionRule.BatchSize"/>) (<c>SKIP LOCKED</c>), then the commit. Batches repeat
 /// until one comes back short or <c>PassBudget</c> is spent (F10), with <c>BatchPause</c> between them. A crash mid-batch rolls the
 /// batch back; the next pass takes the same keys (F2). Then the rule's backlog gauge and last-success time are set. Under
 /// <c>DryRun</c> a rule only counts (<c>would_delete</c>) and changes nothing (DR13). Every failure is logged and retried next pass:
@@ -144,6 +144,7 @@ public sealed class RetentionHost(RetentionSettings settings, IOptionsMonitor<Re
     private async Task RunRuleAsync(RetentionRule rule, RetentionOptions o, Dictionary<string, long> counts, CancellationToken ct)
     {
         var now = clock.GetUtcNow();
+        var batchSize = BatchSizeOf(rule, o);
         var passState = new Dictionary<string, object?>(StringComparer.Ordinal);
         var budget = Stopwatch.StartNew();
         while (true)
@@ -159,7 +160,7 @@ public sealed class RetentionHost(RetentionSettings settings, IOptionsMonitor<Re
                     return;   // another replica runs it this pass: no success recorded here, no backlog read twice
                 }
 
-                var context = new RetentionContext(connection, transaction, now, o.BatchSize, BacklogCap, passState);
+                var context = new RetentionContext(connection, transaction, now, batchSize, BacklogCap, passState);
                 taken = await rule.RunBatch(context, ct);
                 other = context.Counted;
                 await transaction.CommitAsync(ct);
@@ -171,7 +172,7 @@ public sealed class RetentionHost(RetentionSettings settings, IOptionsMonitor<Re
                 Add(counts, rule, result, keys);
             }
 
-            if (taken + other.Values.Sum() < o.BatchSize || budget.Elapsed >= o.PassBudget)
+            if (taken + other.Values.Sum() < batchSize || budget.Elapsed >= o.PassBudget)
             {
                 break;
             }
@@ -202,7 +203,7 @@ public sealed class RetentionHost(RetentionSettings settings, IOptionsMonitor<Re
             return;
         }
 
-        var context = new RetentionContext(connection, transaction, now, o.BatchSize, BacklogCap, new Dictionary<string, object?>());
+        var context = new RetentionContext(connection, transaction, now, BatchSizeOf(rule, o), BacklogCap, new Dictionary<string, object?>());
         var would = await rule.CountBacklog(context, ct);
         await transaction.RollbackAsync(ct);
         Add(counts, rule, RetentionResults.WouldDelete, would);
@@ -217,11 +218,15 @@ public sealed class RetentionHost(RetentionSettings settings, IOptionsMonitor<Re
     {
         await using var connection = await settings.DataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct);
-        var context = new RetentionContext(connection, transaction, now, o.BatchSize, BacklogCap, passState);
+        var context = new RetentionContext(connection, transaction, now, BatchSizeOf(rule, o), BacklogCap, passState);
         var backlog = await rule.CountBacklog(context, ct);
         await transaction.RollbackAsync(ct);
         return backlog;
     }
+
+    /// <summary>The rule's own batch size when it has one (a heavy key, such as a whole run), else <c>Retention:BatchSize</c>.</summary>
+    private static int BatchSizeOf(RetentionRule rule, RetentionOptions o) =>
+        rule.BatchSize?.Invoke() is { } own && own >= 1 ? own : o.BatchSize;
 
     /// <summary>F1: one replica per rule at a time; held until the batch's transaction ends.</summary>
     private static async Task<bool> LeaseAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, RetentionRule rule,

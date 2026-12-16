@@ -279,7 +279,7 @@ public sealed partial class RunStore
         {
             var stored = await StoredActionsAsync(connection, transaction, runId, request.Seq, request.Seq, ct);
             if (stored.TryGetValue(request.Seq, out var row) && row.Type == RunActionTypes.End
-                && row.StateHash == request.RunHash && SameJson(row.Snapshot, request.Snapshot)
+                && row.StateHash == request.RunHash && row.SameSnapshot(request.Snapshot)
                 && (request.Status == RunEndStatus.Lost) == (status == RunStatus.Lost))
             {
                 return new EndResult(EndOutcome.Repeated, status, run.LastSeq);
@@ -502,10 +502,17 @@ public sealed partial class RunStore
             : null;
     }
 
-    /// <summary>A stored action as the retry comparison needs it.</summary>
+    /// <summary>
+    /// A stored action as the retry comparison needs it. <paramref name="Compacted"/>: the run was compacted (spec
+    /// data-retention DR2), so its checkpoint snapshots are gone and a retry is compared without them (the game never sees a
+    /// purge, spec 2: a retry acknowledged before the compaction is acknowledged after it; the run is final, nothing is written).
+    /// </summary>
     private sealed record StoredAction(string Type, JsonElement Action, string StateHash, JsonElement? Snapshot,
-        string? BattleId, JsonElement? Conditions, JsonElement? ActionLog)
+        string? BattleId, JsonElement? Conditions, JsonElement? ActionLog, bool Compacted)
     {
+        /// <summary>The claimed snapshot is the stored one, or the run was compacted and keeps none.</summary>
+        public bool SameSnapshot(JsonElement? snapshot) => Compacted || SameJson(Snapshot, snapshot);
+
         /// <summary>The same body: action (battle aside), state hash, snapshot and battle, compared as JSON values.</summary>
         public bool Matches(RunActionRequest request)
         {
@@ -513,7 +520,7 @@ public sealed partial class RunStore
             return StateHash == request.StateHash
                    && JsonElement.DeepEquals(Action,
                        JsonSerializer.SerializeToElement(request.Action with { Battle = null }, RpgJson.Options))
-                   && SameJson(Snapshot, request.Snapshot)
+                   && SameSnapshot(request.Snapshot)
                    && (battle is null
                        ? BattleId is null
                        : BattleId == battle.BattleId
@@ -528,8 +535,10 @@ public sealed partial class RunStore
         var rows = new Dictionary<int, StoredAction>();
         await using var select = Command(connection, transaction,
             """
-            SELECT a.seq, a.type, a.action, a.state_hash, a.snapshot, b.battle_id, b.conditions, b.action_log
-            FROM run_actions a LEFT JOIN battle_sessions b ON b.run_id = a.run_id AND b.run_seq = a.seq
+            SELECT a.seq, a.type, a.action, a.state_hash, a.snapshot, b.battle_id, b.conditions, b.action_log,
+                   r.compacted_at IS NOT NULL
+            FROM run_actions a JOIN runs r ON r.run_id = a.run_id
+              LEFT JOIN battle_sessions b ON b.run_id = a.run_id AND b.run_seq = a.seq
             WHERE a.run_id = $1 AND a.seq BETWEEN $2 AND $3
             """, runId, fromSeq, toSeq);
         await using var reader = await select.ExecuteReaderAsync(ct);
@@ -538,7 +547,7 @@ public sealed partial class RunStore
             rows[reader.GetInt32(0)] = new StoredAction(reader.GetString(1), Parse(reader.GetString(2)),
                 reader.GetString(3), reader.IsDBNull(4) ? null : Parse(reader.GetString(4)),
                 reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : Parse(reader.GetString(6)),
-                reader.IsDBNull(7) ? null : Parse(reader.GetString(7)));
+                reader.IsDBNull(7) ? null : Parse(reader.GetString(7)), reader.GetBoolean(8));
         }
 
         return rows;

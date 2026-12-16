@@ -11,6 +11,9 @@ public sealed class RetentionRulesTests
     /// <summary>Spec 1.1's tables a rule may touch; every other table (ledgers, runs, marks, completions, gifts...) is the record.</summary>
     private static readonly HashSet<string> Purgeable = new(StringComparer.Ordinal)
     {
+        // Runs (DR1-DR3): a final run's checkpoints (two columns of the record table run_actions, cleared, never its rows), its
+        // steps (the Rejected ones kept by the rule) and a rollback's voided tail
+        "run_actions.snapshot", "run_actions.verified_snapshot", "run_steps", "run_actions_voided", "battle_sessions_voided",
         // Economy (DR5, DR8)
         "account_requests", "run_locks", "economy_processed_events",
         // Challenges (DR5, DR7)
@@ -34,6 +37,12 @@ public sealed class RetentionRulesTests
     {
         var data = new TheoryData<string, RetentionRule>();
         var retention = new RetentionOptions();
+        foreach (var rule in Rpg.GameServerApi.Runs.RunRetention.Rules(() => new Rpg.GameServerApi.Runs.RunRetentionOptions(),
+                     () => TimeSpan.Zero))
+        {
+            data.Add("runs", rule);
+        }
+
         foreach (var rule in Rpg.EconomyApi.EconomyRetention.Rules(() => retention, () => new Rpg.EconomyApi.EconomyRetentionOptions(),
                      () => new Rpg.EconomyApi.EconomyOptions()))
         {
@@ -62,10 +71,11 @@ public sealed class RetentionRulesTests
     [MemberData(nameof(Rules))]
     public void NoRule_TouchesARecordTable(string service, RetentionRule rule)
     {
-        var record = rule.Tables.Select(t => t.Split('.')[0]).Where(t => !Purgeable.Contains(t)).ToList();
+        // A column is allowed by name ("run_actions.snapshot"); otherwise its table must be purgeable as a whole.
+        var record = rule.Tables.Where(t => !Purgeable.Contains(t) && !Purgeable.Contains(t.Split('.')[0])).ToList();
         Assert.True(record.Count == 0,
             $"{service}/{rule.Name} touches {string.Join(", ", record)}: not a table spec data-retention 1.1 lets a rule delete from " +
-            $"or clear{(record.Any(Record.Contains) ? " (it is a record table)" : "")}");
+            $"or clear{(record.Any(t => Record.Contains(t.Split('.')[0])) ? " (it is a record table)" : "")}");
     }
 
     /// <summary>A rule that deletes or clears names what it touches; only an additive rule (gift expiry: it marks and writes a fact) names none.</summary>
