@@ -1,7 +1,7 @@
 # Spec: topic-ids: a recreated topic resets its consumers' watermarks
 
-Slice 7b3 (roadmap "Next up" 1; added 2026-12-15, user, during the `apache-kafka` review, its Q2). Status: **built on
-`feat/topic-ids` (2026-12-16), not merged**; what the build measured and changed is section 9.
+Slice 7b3 (roadmap "Next up" 1; added 2026-12-15, user, during the `apache-kafka` review, its Q2). Status: **done**, merged in
+#186 (2026-12-16) and synced; what the build measured and changed is section 9.
 Builds on `data-retention` (7b: the watermark DR6, its known limit F12) and `apache-kafka` (7b2: the broker is Apache Kafka
 4.4.0; its spike showed that Confluent.Kafka 2.16.0's `DescribeTopicsAsync` returns a topic id, and a new one after a delete
 and recreate, section 9). Comes before 7c `data-lake`.
@@ -14,7 +14,7 @@ and recreate, section 9). Comes before 7c `data-lake`.
 |---|---|---|---|
 | TI1 | Where the id lives | A nullable **`topic_id text`** column in the four watermark tables (`economy_consumer_offsets`, `challenge_consumer_offsets`, `inbox_consumer_offsets`, Analytics' `consumer_offsets`), per row (group, topic, partition), so every partition's row says which incarnation of its topic its offset belongs to | The offset alone is meaningless across a recreate; the pair (id, offset) is not. Per row, not per topic, so the existing upsert stays one statement |
 | TI2 | The id's form | **Kafka's base64 form**, as `kafka-topics.sh --describe` prints it (`TopicId: …`): URL-safe base64 of the id's 16 bytes, unpadded, written by `KafkaFactTopicIds.Format` from the two halves. **Not** `Confluent.Kafka.Uuid.ToString()`, which writes standard base64 (`/`, `+`): the PR's first test found the two disagree (section 9) | An operator compares it by eye with the CLI; `uuid` would need a byte-order mapping of the two longs for no gain |
-| TI3 | When the host learns the id | **On partition assignment**: the newly assigned topics are looked up with one `DescribeTopicsAsync` call on the consume loop's thread, outside the rebalance callback, before the first batch of those partitions is handled. Cached per topic until the next assignment of that topic. **And again when a partition's offsets go backwards** (TI5) | Assignment is when a stopped consumer comes back, the case F12 leaves open. The callback runs inside `Consume`; an admin round trip there would stretch the rebalance |
+| TI3 | When the host learns the id | **On partition assignment**: the newly assigned topics are looked up with one `DescribeTopicsAsync` call on the consume loop's thread, outside the rebalance callback, before the first batch of those partitions is handled. Cached per topic until the next assignment of that topic. **And again when a partition's offsets go backwards** (TI5), **and on a partition's first message since its assignment** (an idle partition has no last offset to go backwards from). A topic none of whose partitions is still assigned leaves the pending lookups | Assignment is when a stopped consumer comes back, the case F12 leaves open. The callback runs inside `Consume`; an admin round trip there would stretch the rebalance |
 | TI4 | A changed id | The stored row's id differs from the message's: **the topic was recreated.** The partition's stored watermark is ignored for the batch (every message processed), the row is overwritten with the new id and the batch's highest offset (as a gap already does), and it **counts as its own result `topic_recreated`** once per partition, with its own alert `FactTopicRecreated` (section 5; **decided, user, 2026-12-16**, in place of the roadmap's `watermark_gap`). The log line names the old and new ids | The new incarnation's offsets restart at 0, so nothing at or below the old watermark was applied. Its messages carry new event ids, so the processed-event rows block none of them. Its own alert because the response differs from a gap's: a gap points at the consumer's table, a recreate at the broker (a fact topic was lost, most likely with the broker's data, so facts published but not yet consumed may be gone) |
 | TI5 | A recreate while the consumer runs | The host remembers each assigned partition's last consumed offset. **A message at or below that offset** (not caused by the host's own `Seek` while paused, nor a fresh assignment) closes the batch being gathered (handled with the ids it has), then the topic's id is looked up again before the message is stamped. **Requires `auto.offset.reset=earliest`** on every fact consumer (`KafkaClients.Consumer`, pinned by `FactConsumers_ResetToTheEarliestOffset`): with `latest`, the out-of-range reset on the recreated topic would jump to its end, skip what was written meanwhile, and the offsets would never go backwards | Measured (6.2, 2026-12-16): a topic recreated empty while the consumer runs is not a rebalance; librdkafka keeps the assignment, its old position is out of range, it resets to the earliest offset, and the first new message comes at offset 0 after 9. One batch never mixes two incarnations of a partition. A refill past the old position before the consumer fetches is not seen: limit L4 |
 | TI6 | A row without an id | **Adopted:** a stored row with `topic_id` NULL (written before this slice) takes the message's id, and the watermark applies as today. No reset | The dev stack started fresh in 7b2 (AK3) and no topic was recreated since; treating NULL as "changed" would replay every topic once for nothing |
@@ -57,13 +57,17 @@ N/A for the client and the API: no request changes. The flow is the fact consume
 watermark (Economy, Challenges, Inbox, Analytics).
 
 ### 2.1 Assignment (the consumer starts, or a rebalance gives it partitions)
-1. The rebalance callback adds the partitions to `_assigned` (as today) and marks their topics "id needed"; it calls
-   nothing remote.
+1. The rebalance callback adds the partitions to `_assigned` (as today) and marks their topics "id needed" and the partitions
+   "first message pending"; it calls nothing remote. A revoke drops a topic from "id needed" once none of its partitions is
+   assigned (a deleted topic would otherwise hold the others for good).
 2. Back on the loop thread, before the next batch is handled, the host calls `DescribeTopicsAsync` once for the marked
    topics (2 s timeout) and caches `topic → id`. Failed: the batch is held and every partition paused, the describe retried
    with the down backoff until it answers (TI7); nothing is handled meanwhile.
-3. Each message of the batch is stamped with its topic's cached id just before the batch is handled (its partition's end
-   as received, as today). A message is never handed to the handler without an id.
+3. A message is stamped with its topic's cached id when it is taken into the batch, if that id is known and no lookup is
+   pending; otherwise right after the lookup, before the batch is handled. A message keeps its first stamp (a held batch is
+   not relabelled on retry). A partition's first message since its assignment marks its topic for a lookup too, and closes the
+   batch when it already holds messages of that topic whose lookup is done. A message is never handed to the handler without
+   an id.
 
 ### 2.2 A batch (in the handler's transaction, DR6 unchanged otherwise)
 1. `BeginAsync` reads and locks the batch partitions' rows: `applied_offset` and now `topic_id`.
@@ -84,7 +88,9 @@ watermark (Economy, Challenges, Inbox, Analytics).
   assigned: 2.1 looks the new id up.
 - **No rebalance:** librdkafka's position is out of range on the new topic and resets to the earliest offset; the next
   message's offset is below the partition's last consumed one. The host closes the gathered batch there (handled with the
-  old id), looks the topic's id up again, and stamps the message with the new id: 2.2 then resets the partition.
+  old id, without committing that partition's old position), commits the group back to the message at once (so a rebalance
+  or crash before the next batch does not start the next owner past the new topic's first messages), looks the topic's id
+  up again, and stamps the message with the new id: 2.2 then resets the partition.
 
 ## 3. Data contracts
 
@@ -117,7 +123,7 @@ public static class FactResults { public const string TopicIdUnknown = "topic_id
 | T4 | A row written before this slice | Adopts the id, skips as today, no gap | `FactWatermarkTests.ARowWithoutAnId_AdoptsTheMessagesId_AndSkipsAsBefore` |
 | T5 | The describe fails | The batch is held, every partition paused, nothing handled, skipped or committed; `topic_id_unknown` per failed describe; retried with the down backoff; once it answers every message is handled once and the partitions resume | `FactConsumerHostTopicTests.ADescribeThatFails_HoldsTheBatch_UntilItAnswers` (a fake admin) and `FactWatermarkTests.AMessageWithoutAnId_Throws` (gate level) |
 | T6 | A handler that throws in a reset batch | The transaction rolls back: the old id and offset stay; the retry resets again (the gap is counted again, as data-retention's review notes for gaps) | `FactWatermarkTests.AResetIsWrittenInTheHandlersTransaction` |
-| T7 | A parked message of the old topic, redriven after the recreate | Unchanged: the redrive never asks the watermark (F6), its parked row is its guard | covered by `FactRedriveTests` |
+| T7 | A parked message of the old topic, redriven after the recreate | Unchanged: the redrive never asks the watermark (F6), its parked row is its guard | `FactConsumerHostTests.ARedriveAfterThePurge_AppliesOnce` (F6: the redrive ignores the watermark; no recreate involved, the rule is the same) |
 | T8 | Redelivery within one life (acceptance 1, 2) | Unchanged: the watermark and the receipts | existing |
 
 **Limits (not this slice; no tests here except L4's):**
@@ -156,14 +162,16 @@ are not involved.
   `rpg_challenge_facts_total`, `rpg_analytics_events_total`) gains the `result` values **`topic_recreated`** (TI4) and
   **`topic_id_unknown`** (TI7). Labels stay small fixed sets (no topic id as a label: it would be unbounded over time).
 - **New alert `FactTopicRecreated`** (TI4): `sum by (job) (increase(<the four counters>{result="topic_recreated"}[10m])) > 0`
+  or a series new in the last 10 minutes (it usually first appears at 1, where `increase()` reads 0; as `VerdictFactsUnreadable`),
   `for: 0m`, severity warning (as `FactWatermarkGap`): "a consumer of {{ $labels.job }} found a fact topic recreated (a new
   topic id); it consumed the new topic from its start. The old topic is gone: facts published to it but not yet consumed
   were lost with it. Check the broker (data loss, a cluster move, a manual delete) and the log line (group, topic, old and
   new id, old watermark)". With a promtool test. `FactWatermarkGap` keeps its expression's meaning (it now means only a stale
   table or a reset on the same topic) and gains the new-series branch, as `FactTopicRecreated` (section 9).
-- **New alert `FactTopicIdUnknown`** (TI7): `sum by (job) (increase(<the four counters>{result="topic_id_unknown"}[2m])) > 0`
-  `for: 1m`, severity warning: a consumer has been holding its partitions for over a minute because the broker will not
-  say a topic's id. With a promtool test. The consumer-lag alert fires too if it goes on.
+- **New alert `FactTopicIdUnknown`** (TI7): `sum by (job) (increase(<the four counters>{result="topic_id_unknown"}[1m])) > 0`
+  `for: 2m`, severity warning: a consumer has been holding its partitions for about two minutes because the broker will not
+  say a topic's id. The window is shorter than `for`, so one failed describe never fires. With promtool tests at a 15 s
+  sample interval. The consumer-lag alert fires too if it goes on.
 - Logs: a recreate is an error naming group, topic, partition, old and new id, old watermark; a failed describe a warning
   naming the topics and the next retry.
 
@@ -224,7 +232,7 @@ text, `specs/design/system-map.md`, the roadmap row; CLAUDE.md rows only if one 
 - **TI2:** `Uuid.ToString()` (Confluent.Kafka 2.16.0) writes standard base64; Kafka's CLI prints URL-safe. Caught by the TI2
   test on its second run (an id with `/`); the host formats the id itself (`KafkaFactTopicIds.Format`).
 - **6.2's control:** with the id check disabled, T1 fails (the new 0-9 skipped), checked once.
-- **Small choices inside the spec:** ids are stamped just before a batch is handled rather than at receipt (2.1); a describe
+- **Small choices inside the spec:** a describe
   that answers without one of the topics counts as failed (TI7); `topic_id_unknown` is counted once per failed describe under
   the first topic's name with type `unknown`; the held batch's resume log no longer says "database" (it may be the ids).
 - **Code review (3 rounds) changed the host:** a partition's first message since its assignment triggers a lookup too (an idle
@@ -236,3 +244,9 @@ text, `specs/design/system-map.md`, the roadmap row; CLAUDE.md rows only if one 
   is `increase[1m]` with `for: 2m` (one failed describe stays under it; tested at a 15 s sample interval). `FactWatermarkGap` gets the same new-series branch (user, 2026-12-16: folded into this PR; its own flaw since data-retention, with a promtool case).
 - **Review round 3's last finding is limit L5 (user, 2026-12-16):** prefetched old-life messages of another partition can take
   the new id after a running recreate; accepted as L4 was, prevented in practice by L1's rule; the rewind is noted as its fix.
+- **6.4 as run:** full .NET suite 1752/1752; e2e `economy_split` and `analytics` pass (the real services, consumers and
+  migrations against the real broker). Not run, by decision (user, 2026-12-16): `tools/godot_tests.sh` (nothing in Godot
+  changed) and the manual CLI/rows check (the TI2 test compares the stored form with the CLI on the pinned broker).
+- **Untested (noted, user 2026-12-16):** the review fixes without a test of their own: the commit back when offsets go
+  backwards and the closed batch's commit exclusion (the window between two commits cannot be forced reliably in Docker),
+  the pending lookups dropped for unassigned topics, and the stamp at take (a held batch keeping its first stamps).
