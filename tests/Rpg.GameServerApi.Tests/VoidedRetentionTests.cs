@@ -18,8 +18,6 @@ public class VoidedRetentionTests(StackFixture stack)
         ["Outbox:Enabled"] = "false",
         ["Monitors:Interval"] = "01:00:00",
         ["Verdicts:Enabled"] = "false",
-        // The test database's cutover is its creation: with no margin, a run started after it is not the fact backfill's input.
-        ["Backfill:CutoverMargin"] = "00:00:00",
     };
 
     [Fact]

@@ -10,7 +10,7 @@ namespace Rpg.Contracts.Facts;
 /// <para>
 /// <b>Ordering contract, for every consumer.</b> Facts of one player are published in the order their outbox rows were
 /// inserted, <b>best effort</b>: across the three topics there is no order at all, a parked outbox row lets later facts of
-/// its player go ahead, and the backfill and redrives deliver old facts late. A consumer must not rely on strict per-player
+/// its player go ahead, and redrives deliver old facts late. A consumer must not rely on strict per-player
 /// order; it must be idempotent by <see cref="FactEnvelope{T}.EventId"/> and correct in any order (spec 3.1).
 /// </para>
 /// A rename breaks the deployed consumers, so the golden test pins every string.
