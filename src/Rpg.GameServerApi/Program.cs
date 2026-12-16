@@ -5,19 +5,14 @@ using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Serialization;
-using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Battle;
 using Rpg.GameServerApi.Economy;
 using Rpg.GameServerApi.Health;
-using Rpg.GameServerApi.Challenges;
-using Rpg.GameServerApi.Inbox;
 using Rpg.GameServerApi.Infrastructure;
 using Rpg.GameServerApi.Migrations;
 using Rpg.GameServerApi.Observability;
 using Rpg.GameServerApi.Ops;
 using Rpg.GameServerApi.Outbox;
-using Rpg.GameServerApi.Presence;
-using Rpg.GameServerApi.RateLimiting;
 using Rpg.GameServerApi.Runs;
 using Rpg.GameServerApi.Runs.Steps;
 using Rpg.GameServerApi.Uploads;
@@ -61,8 +56,8 @@ builder.Services.AddSingleton<RunSummaryCache>();
 builder.Services.AddOptions<MonitorOptions>().BindConfiguration(MonitorOptions.Section);
 builder.Services.AddHostedService<RunsInProgressMonitor>();
 
-// Part B: bearer tokens (spec player-auth: Keycloak's, checked locally against its JWKS), the action log, battle sessions,
-// presence and rate limits.
+// Part B: bearer tokens (spec player-auth: Keycloak's, checked locally against its JWKS), the action log, battle sessions. Presence
+// and the per-player rate limits moved to the gateway (spec api-gateway GW4, GW6).
 builder.Services.AddSingleton<IAuthMetrics>(sp => sp.GetRequiredService<RpgMetrics>());
 builder.Services.AddPlayerAuth();
 builder.Services.AddOptions<RunOptions>().BindConfiguration(RunOptions.Section);
@@ -91,21 +86,14 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<StaleStepSweeper>(
 // Spec economy-split E4, E5: the verifier pool is stateless. Runs serves each step's input (the internal endpoint) and applies
 // the workers' results from verify.verdicts (the shared consumer host, its own parked table and dead-letter topic).
 builder.Services.AddStepVerification();
-// Spec economy-split E2, E7, E10 (PR 4b): Economy is its own service (Rpg.EconomyApi, :5400). The API forwards the economy paths
-// to it and calls it at a run start and an abandon (behind a circuit breaker); it pays verified battles from run.verified itself.
+// Spec economy-split E7, E10 (PR 4b): Economy is its own service (Rpg.EconomyApi, :5400). Runs calls it at a run start and an
+// abandon (behind a circuit breaker); it pays verified battles from run.verified itself. Spec api-gateway GW9: the game reaches
+// Economy, the Inbox and Challenges through the gateway (Rpg.Gateway, :5000), no longer through Runs.
 builder.Services.AddEconomyLink();
-// Spec player-inbox I11 (4e): the Inbox is its own service (Rpg.Inbox, :5500); the API forwards the inbox paths to it.
-builder.Services.AddInboxLink();
-// Spec challenges J13 (4j): the Challenges service (Rpg.Challenges, :5300); the API forwards the challenge paths to it.
-builder.Services.AddChallengesLink();
 // Spec game-analytics G12 and economy-split E19: the one-time fact backfills were removed (user 2026-12-15, data-retention
 // deviation 12): runs from before the fact writers are not sent to Analytics.
 // Spec data-retention DR1-DR3 (7b PR 2): final runs compacted 7 days after they become final, voided tails deleted after 30 days.
 builder.Services.AddRunRetention();
-builder.Services.AddSingleton<PresenceTracker>();
-builder.Services.AddHostedService<PresenceMonitor>();
-builder.Services.AddOptions<RateLimitOptions>().BindConfiguration(RateLimitOptions.Section);
-builder.Services.AddSingleton<RateLimiter>();
 // Spec upload-compression: request decompression and per-endpoint body limits.
 builder.Services.AddUploads();
 
@@ -152,7 +140,8 @@ app.UseExceptionHandler();
 app.UseStatusCodePages();
 // Spec upload-compression 2.3: routing first, so the upload gate knows each endpoint's body limit; authentication and
 // authorization before the gate (neither reads the body), so an anonymous request is refused before anything is inflated;
-// then the gate, request decompression and the bounded body read, before the endpoints read the body.
+// then the gate, request decompression and the bounded body read, before the endpoints read the body. Spec api-gateway: the
+// player's rate-limit token is taken at the gateway, before the body is even sent here; Runs reached directly is not limited (L1).
 app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -161,7 +150,6 @@ app.UseAuthorization();
 // create a players row for it. Only a token issued to a player client (azp) is a player's; any other is refused 403
 // everywhere but /internal/** (Rpg.Hosting's ServiceTokenGuard, shared with Analytics).
 app.UseServiceTokenGuard();
-app.UsePresence();   // before the upload gate: a refused upload still counts as presence
 app.UseUploads();
 
 app.MapHealthEndpoints();
@@ -169,12 +157,7 @@ app.MapPrometheusScrapingEndpoint().DisableHttpMetrics();
 
 app.MapGet("/api/v1/info", (BuildInfo build, TimeProvider clock) =>
     new ServerInfoResponse(BuildInfo.ServiceName, build.Version, clock.GetUtcNow()));
-app.MapAuthEndpoints();
 app.MapRunEndpoints();
-app.MapEconomyProxy();   // spec economy-split E2: the economy paths, forwarded to Economy (never /internal/**)
-app.MapInboxProxy();     // spec player-inbox I11: the inbox paths, forwarded to the Inbox
-app.MapChallengesProxy();   // spec challenges J13: the challenge paths, forwarded to Challenges
-app.MapPresenceEndpoints();
 app.MapRedriveEndpoints();
 app.MapRunRejectEndpoints();   // spec economy-split E19
 app.MapInternalStepEndpoints();

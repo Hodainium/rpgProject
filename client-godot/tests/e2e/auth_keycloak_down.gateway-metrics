@@ -1,0 +1,2 @@
+rpg_build_info\{[^}]*service="rpg-gateway"
+! rpg_auth_rejected_total

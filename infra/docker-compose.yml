@@ -268,7 +268,7 @@ services:
     # deployment sets RUNS_BASE_URL, VERIFIER_TOKEN_ENDPOINT and VERIFIER_CLIENT_SECRET).
     environment:
       Kafka__BootstrapServers: kafka:9092
-      Runs__BaseUrl: ${RUNS_BASE_URL:-http://host.docker.internal:5000}
+      Runs__BaseUrl: ${RUNS_BASE_URL:-http://host.docker.internal:5600}
       Runs__TokenEndpoint: ${VERIFIER_TOKEN_ENDPOINT:-http://keycloak:8080/realms/rpg-test/protocol/openid-connect/token}
       Runs__ClientSecret: ${VERIFIER_CLIENT_SECRET:-rpg-verifier-secret-not-for-production}
       Urls: http://0.0.0.0:5100
@@ -376,7 +376,7 @@ services:
       Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
       Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
       Auth__RequireHttpsMetadata: "false"
-      Runs__BaseUrl: ${RUNS_BASE_URL:-http://host.docker.internal:5000}
+      Runs__BaseUrl: ${RUNS_BASE_URL:-http://host.docker.internal:5600}
       Runs__TokenEndpoint: ${ECONOMY_TOKEN_ENDPOINT:-http://keycloak:8080/realms/rpg-test/protocol/openid-connect/token}
       Runs__ClientId: rpg-economy
       Runs__ClientSecret: ${ECONOMY_CLIENT_SECRET:-rpg-economy-secret-not-for-production}

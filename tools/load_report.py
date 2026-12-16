@@ -9,7 +9,7 @@ players whose display name starts with --prefix (the tool names its bots so). Ea
 worker's /metrics from a fresh worker process; their histograms are summed (profile C has one scrape from before the
 kill and one at the end). Prints a short text summary and writes the JSON. Nothing here is asserted: it is a measurement.
 
-Since spec economy-split PR 6: --server-metrics <start> <end> and --economy-metrics <start> <end> are scrapes of Runs (:5000)
+Since spec economy-split PR 6: --server-metrics <start> <end> and --economy-metrics <start> <end> are scrapes of Runs (:5600 since spec api-gateway)
 and Economy (:5400) at the pass's start and end. Neither is restarted between passes, so a histogram is the end minus the
 start. The pickup delay comes from Runs when given (Runs records it since economy-split PR 2, the worker no longer does),
 plus the end-to-end verification, the run start's call to Economy and the payout delay. --lag is load_baseline's lag.tsv

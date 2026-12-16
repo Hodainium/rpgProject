@@ -3,10 +3,8 @@ using Microsoft.Extensions.Options;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Internal;
 using Rpg.Contracts.Runs;
-using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Economy;
 using Rpg.GameServerApi.Observability;
-using Rpg.GameServerApi.RateLimiting;
 
 namespace Rpg.GameServerApi.Runs;
 
@@ -24,8 +22,8 @@ public static class RunEndpoints
     public static void MapRunEndpoints(this WebApplication app)
     {
         var runs = app.MapGroup("/api/v1/runs").RequireAuthorization();
-        runs.MapPost("", StartRunAsync).RateLimited(RateLimitOptions.Runs);
-        runs.MapPost("/{runId:guid}/floors/{floor:int}", FloorSeedAsync).RateLimited(RateLimitOptions.Floors);
+        runs.MapPost("", StartRunAsync);
+        runs.MapPost("/{runId:guid}/floors/{floor:int}", FloorSeedAsync);
         runs.MapPost("/{runId:guid}/abandon", AbandonAsync);
         runs.MapGet("/current", GetCurrentAsync);
         runs.MapGet("/{runId:guid}", GetRunAsync);
@@ -144,10 +142,13 @@ public static class RunEndpoints
     private static IResult PreviousVerifying(Guid runId) => Conflict(ApiErrors.RunNotActive, "A run is being verified",
         $"Run {runId:D} is waiting for its verdict and can't be abandoned.");
 
+    /// <summary>The Retry-After of a run start or abandon Economy could not answer (5 s, as the gateway's own 503s).</summary>
+    private const string EconomyUnavailableRetryAfter = "5";
+
     /// <summary>Spec economy-split E9, E10: Economy unreachable, too slow, or its breaker open: 503 1501, try again shortly.</summary>
     private static IResult EconomyUnavailable(HttpContext context)
     {
-        context.Response.Headers.RetryAfter = EconomyProxy.RetryAfterSeconds;
+        context.Response.Headers.RetryAfter = EconomyUnavailableRetryAfter;
         return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Economy unavailable",
             detail: "The economy service is unavailable; try again shortly.",
             extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.ServiceUnavailable });

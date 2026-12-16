@@ -59,7 +59,8 @@ public class UploadCompressionTests(StackFixture stack)
         Assert.True(bomb.Length < 64 * 1024, $"the bomb is {bomb.Length} bytes");
 
         using var big = await PostAsync(factory, client, $"api/v1/runs/{run.RunId}/actions", bomb, "br");
-        using var small = await PostAsync(factory, client, "api/v1/presence", Brotli(new byte[1024 * 1024]), "br");
+        // A small endpoint of Runs' own (presence, used here before, moved to the gateway: spec api-gateway GW8).
+        using var small = await PostAsync(factory, client, "api/v1/runs", Brotli(new byte[1024 * 1024]), "br");
 
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, big.StatusCode);
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, small.StatusCode);
@@ -88,32 +89,6 @@ public class UploadCompressionTests(StackFixture stack)
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         var metrics = await PollMetricsAsync(factory, text => text.Contains("rpg_build_info"));
-        Assert.Null(Labeled(metrics, "rpg_upload_refused_total", "reason=\"too_large\""));
-    }
-
-    [Fact]
-    public async Task Upload_RateLimitedBeforeTheBodyIsInflated()
-    {
-        // Review fix: the upload gate takes the actions token before decompressing, so over the limit a bomb is a 429, not
-        // 8 MB inflated and then a 413; one token per request (the endpoint filter does not take a second).
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: new Dictionary<string, string?>
-        {
-            ["RateLimit:Buckets:actions:Capacity"] = "2",   // the account session (also actions) and one upload
-            ["RateLimit:Buckets:actions:RefillPerSecond"] = "0.01",
-        });
-        // A player of its own: the buckets live in the Redis every test shares.
-        var client = await ClientAsync(factory, "limited-" + Guid.NewGuid().ToString("N")[..8]);
-        var run = await client.StartFencedRunAsync(Start, Ct);
-
-        var ack = await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start()), Ct);
-        using var bomb = await PostAsync(factory, client, $"api/v1/runs/{run.RunId}/actions",
-            Brotli(new byte[16 * 1024 * 1024]), "br");
-
-        Assert.Equal(1, ack.LastSeq);
-        Assert.Equal(HttpStatusCode.TooManyRequests, bomb.StatusCode);
-        Assert.NotNull(bomb.Headers.RetryAfter);
-        var metrics = await PollMetricsAsync(factory, text => text.Contains("rpg_rate_limited_total"));
-        Assert.Equal("1", Labeled(metrics, "rpg_rate_limited_total", "bucket=\"actions\""));
         Assert.Null(Labeled(metrics, "rpg_upload_refused_total", "reason=\"too_large\""));
     }
 
@@ -221,9 +196,9 @@ public class UploadCompressionTests(StackFixture stack)
         await using var factory = await ApiFactory.RunsAsync(stack);
         var client = await ClientAsync(factory, "alice");
         var run = await client.StartFencedRunAsync(Start, Ct);
-        var padded = Encoding.UTF8.GetBytes($$"""{"activity":"Map","pad":"{{new string('x', 100 * 1024)}}"}""");
+        var padded = Encoding.UTF8.GetBytes($$"""{"rulesetVersion":"x","pad":"{{new string('x', 100 * 1024)}}"}""");
 
-        using var small = await PostAsync(factory, client, "api/v1/presence", padded, encoding: null);
+        using var small = await PostAsync(factory, client, "api/v1/runs", padded, encoding: null);
         var big = RunLog.Batch(RunLog.Start() with { Snapshot = Padded(1, 300 * 1024) }, RunLog.Room(2));
         var compressed = await client.SendActionsAsync(run.RunId, big, Ct);
         using var plain = await PostAsync(factory, client, $"api/v1/runs/{run.RunId}/actions", Json(big), encoding: null);

@@ -28,6 +28,7 @@
     <ProjectReference Include="..\..\src\Rpg.Inbox\Rpg.Inbox.csproj" />
     <ProjectReference Include="..\..\src\Rpg.Challenges\Rpg.Challenges.csproj" />
     <ProjectReference Include="..\..\src\Rpg.Analytics\Rpg.Analytics.csproj" />
+    <ProjectReference Include="..\..\src\Rpg.Gateway\Rpg.Gateway.csproj" />
   </ItemGroup>
 
   <ItemGroup>

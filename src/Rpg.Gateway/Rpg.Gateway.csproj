@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- Spec api-gateway GW1 (slice 7b4): the thin edge on :5000, the one URL the game uses. YARP's reverse proxy over a route table in
+       configuration (one family per team, GW2), bearer tokens checked before forwarding (GW3), the per-player rate limits (GW4) and
+       presence (GW6) in Redis, a coarse body cap (GW5), and the answer for a service that cannot be reached, is slow or fails (GW7).
+       No database, no Kafka, no game logic; it adds no endpoint but /api/v1/auth/config, /api/v1/presence, health and metrics. -->
+  <PropertyGroup>
+    <UserSecretsId>rpg-gateway</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rpg.Gateway.Tests" />
+    <ProjectReference Include="..\Rpg.Contracts\Rpg.Contracts.csproj" />
+    <ProjectReference Include="..\Rpg.Hosting\Rpg.Hosting.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Rpg.Hosting.Auth" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Yarp.ReverseProxy" />
+    <PackageReference Include="StackExchange.Redis" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.Http" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
+    <PackageReference Include="OpenTelemetry.Exporter.Prometheus.AspNetCore" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.StackExchangeRedis" />
+  </ItemGroup>
+
+</Project>

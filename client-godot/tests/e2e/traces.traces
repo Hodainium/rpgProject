@@ -1,7 +1,9 @@
 # Spec observability 6.3: "<service.name> <span name> [>= <n | steps>]" that must appear in the run's traces, every service on
 # the run's path. The API: upload, relay, verdicts (verdict.apply is one span per consumed batch, so no count). The worker:
 # verified-steps counts distinct steps (run, epoch, step) with a verified verify.step; godot.replay one per Godot run. Economy
-# (payouts, its relay), Challenges (counting, its relay), the Inbox and Analytics.
+# (payouts, its relay), Challenges (counting, its relay), the Inbox and Analytics. Spec api-gateway 5.2: the gateway's span (its
+# route's pattern) is the upload's root, Runs' a child of it.
+rpg-gateway POST /api/v1/runs/{runId}/actions
 rpg-game-server-api POST /api/v1/runs/{runId:guid}/actions
 rpg-game-server-api outbox.publish
 rpg-game-server-api verdict.apply

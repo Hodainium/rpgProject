@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The whole local backend for playing the game in server mode, started and stopped in one command:
-#   docker infra (Postgres, Redis, Kafka)  +  Rpg.GameServerApi on :5000  +  the verifier worker on :5100
+#   docker infra (Postgres, Redis, Kafka)  +  Rpg.Gateway on :5000 (the URL the game uses; spec api-gateway)
+#   +  Rpg.GameServerApi (Runs) on :5600  +  the verifier worker on :5100
 #   +  Rpg.Analytics on :5200 with its own Postgres (analytics-postgres on :5433; spec game-analytics)
 #   +  Rpg.EconomyApi on :5400 with its own Postgres (economy-postgres on :5434; spec economy-split: always, the API needs it)
 #   +  Rpg.Inbox on :5500 with its own Postgres (inbox-postgres on :5436; spec player-inbox: without it the inbox paths answer 503)
@@ -23,7 +24,7 @@
 #   tools/dev_stack.sh stop  [--keep-infra]
 #   tools/dev_stack.sh restart [same options as start]
 #   tools/dev_stack.sh status
-#   tools/dev_stack.sh logs [api|worker|analytics|economy|inbox|challenges]   (the last lines, then follows; Ctrl+C leaves the stack running)
+#   tools/dev_stack.sh logs [api|gateway|worker|analytics|economy|inbox|challenges]   (the last lines, then follows; Ctrl+C leaves the stack running)
 #
 # start: brings the docker infra up and waits until it is healthy, builds the server and the worker (unless
 # --no-build), starts both hidden in the background (they outlive this terminal), and waits until they answer. The server
@@ -47,7 +48,10 @@ godot=${GODOT:-/h/Godot/Godot_v4.7.2-stable_mono_win64_console.exe}
 # the services' traces.
 docker() { OTEL_EXPORTER_OTLP_ENDPOINT= command docker "$@"; }
 compose=(docker compose -f "$root/infra/docker-compose.yml")
-api_url="http://localhost:5000"
+# Spec api-gateway GW1, GW11: the game talks to the gateway; Runs moved to :5600, where the internal callers (the worker, Economy) reach it.
+gateway_url="http://localhost:5000"
+gateway_dir="$root/src/Rpg.Gateway/bin/Debug/net10.0"
+api_url="http://localhost:5600"
 # A second worker for the load baseline's profile C2 (spec kafka-jobs 5.3): WORKER_NAME=worker2 WORKER_PORT=5101
 # WORKER_INSTANCE=dev-worker-2 tools/dev_stack.sh start --no-build (its own pid and log files; the same database and broker).
 worker_name=${WORKER_NAME:-worker}
@@ -215,6 +219,9 @@ build() {
 	"$root/tools/watch.sh" --name dev-build-api --timeout 600 --log "$state/build-api.log" -- \
 		dotnet build "$root/src/Rpg.GameServerApi/Rpg.GameServerApi.csproj" -v q \
 		|| die "the server build failed, see $state/build-api.log"
+	"$root/tools/watch.sh" --name dev-build-gateway --timeout 600 --log "$state/build-gateway.log" -- \
+		dotnet build "$root/src/Rpg.Gateway/Rpg.Gateway.csproj" -v q \
+		|| die "the gateway build failed, see $state/build-gateway.log"
 	"$root/tools/watch.sh" --name dev-build-economy --timeout 600 --log "$state/build-economy.log" -- \
 		dotnet build "$root/src/Rpg.EconomyApi/Rpg.EconomyApi.csproj" -v q \
 		|| die "the economy build failed, see $state/build-economy.log"
@@ -254,11 +261,31 @@ start_api() {
 	say "the server is up: $api_url"
 }
 
+start_gateway() {  # spec api-gateway GW11: on the host like Runs; its upstreams are appsettings.Development.json's (127.0.0.1)
+	local db=$realm   # the realm it trusts: a change restarts it
+	if alive "$state/gateway.pid" && healthy "$gateway_url/health/live"; then
+		if [[ $(cat "$state/gateway.db" 2> /dev/null) == "$db" ]]; then say "the gateway is already running"; return 0; fi
+		say "the gateway trusts another realm: restarting it on $db"
+	fi
+	stop_one gateway
+	healthy "$gateway_url/health/live" && die "something else already answers on $gateway_url (an old server on :5000?): stop it first"
+	: > "$state/gateway.log"
+	(
+		export ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=$gateway_url" "Auth__Authority=$issuer" \
+			"ReverseProxy__Clusters__runs__Destinations__main__Address=$api_url"
+		spawn gateway "$gateway_dir" dotnet Rpg.Gateway.dll
+	)
+	echo "$db" > "$state/gateway.db"
+	say "starting the gateway"
+	wait_for "the gateway" "$gateway_url/health/ready" 60 || { tail -5 "$state/gateway.err.log" 2> /dev/null; return 1; }
+	say "the gateway is up: $gateway_url (Runs behind it on $api_url)"
+}
+
 start_worker() {
-	local db=${DEV_STACK_DB:-default}@$realm   # what it runs on: a change of database or realm restarts it
+	local db=${DEV_STACK_DB:-default}@$realm@$api_url   # what it runs on: a change of database, realm or Runs' address (spec api-gateway: :5000 → :5600) restarts it
 	if alive "$state/$worker_name.pid" && healthy "$worker_url/health/ready"; then
 		if [[ $(cat "$state/$worker_name.db" 2> /dev/null) == "$db" ]]; then say "the $worker_name is already running"; return 0; fi
-		say "the $worker_name runs on another database or realm: restarting it on $db"
+		say "the $worker_name runs on another database, realm or Runs address: restarting it on $db"
 	fi
 	stop_one "$worker_name"
 	[[ -x $godot ]] || die "godot not found at $godot (set GODOT to its console exe)"
@@ -334,12 +361,12 @@ start_dashboard_dev() {  # the Vite dev server (live reload), forwarding /api/v1
 }
 
 start_economy() {
-	local db=${DEV_STACK_DB:-default}@$realm   # what it runs on: a change of database or realm restarts it
+	local db=${DEV_STACK_DB:-default}@$realm@$api_url   # what it runs on: a change of database, realm or Runs' address (spec api-gateway: :5000 → :5600) restarts it
 	# DEV_STACK_DB gets its own economy database too (rpg_economy_<name>), as it gets its own Runs database and topic prefix.
 	local economy_db=rpg_economy${DEV_STACK_DB:+_$DEV_STACK_DB}
 	if alive "$state/economy.pid" && healthy "$economy_url/health/live"; then
 		if [[ $(cat "$state/economy.db" 2> /dev/null) == "$db" ]]; then say "economy is already running"; return 0; fi
-		say "economy runs on another database or realm: restarting it on $db"
+		say "economy runs on another database, realm or Runs address: restarting it on $db"
 	fi
 	stop_one economy
 	healthy "$economy_url/health/live" && die "something else already answers on $economy_url (the compose economy container?): stop it first"
@@ -476,6 +503,7 @@ do_start() {
 	ensure_db
 	(( no_build )) || build
 	start_api || exit 1        # first: it creates the topics (a new DEV_STACK_DB prefix's too) Economy's consumers read
+	start_gateway || exit 1    # the game's one URL, in front of Runs, Economy, the Inbox and Challenges
 	start_economy || exit 1
 	(( want_challenges )) && { start_challenges || exit 1; }   # after the API (run.verified); creates challenge.facts
 	(( want_inbox )) && { start_inbox || exit 1; }   # after Economy: it reads economy.facts, which Economy creates
@@ -487,7 +515,7 @@ do_start() {
 	(( want_analytics )) && { start_analytics || exit 1; }
 	(( dashboard_dev )) && { start_dashboard_dev || exit 1; }
 	echo
-	say "everything is up. Play in server mode (the game's Settings url is $api_url)."
+	say "everything is up. Play in server mode (the game's Settings url is $gateway_url)."
 	say "status: tools/dev_stack.sh status   logs: tools/dev_stack.sh logs   stop: tools/dev_stack.sh stop"
 }
 
@@ -496,6 +524,7 @@ do_stop() {
 	stop_one worker
 	stop_one dashboard-dev
 	stop_one analytics
+	stop_one gateway
 	stop_one api
 	stop_one economy
 	stop_one inbox
@@ -510,6 +539,12 @@ do_stop() {
 
 do_status() {
 	local line service
+	if alive "$state/gateway.pid"; then
+		healthy "$gateway_url/health/ready" && line="up, ready" || line="running, not ready"
+		echo "gateway  $gateway_url  pid $(tr -d '\r\n' < "$state/gateway.pid")  $line"
+	else
+		healthy "$gateway_url/health/live" && echo "gateway  $gateway_url  answers, but not started by dev_stack.sh" || echo "gateway  $gateway_url  DOWN"
+	fi
 	if alive "$state/api.pid"; then
 		healthy "$api_url/health/ready" && line="up, ready" || line="running, not ready"
 		echo "server   $api_url  pid $(tr -d '\r\n' < "$state/api.pid")  $line"
@@ -562,7 +597,7 @@ do_status() {
 
 do_logs() {
 	local which=${1:-api}
-	[[ -f $state/$which.log ]] || die "no log for '$which' (api, worker, analytics, economy, inbox or challenges)"
+	[[ -f $state/$which.log ]] || die "no log for '$which' (api, gateway, worker, analytics, economy, inbox or challenges)"
 	tail -n 40 -f "$state/$which.log"
 }
 
@@ -585,7 +620,7 @@ for arg in "$@"; do
 		--observability) observability=1 ;;
 		--dashboard) dashboard=1 ;;
 		--dashboard-dev) dashboard=1; dashboard_dev=1 ;;
-		api | worker | analytics | economy | inbox | challenges) log_which=$arg ;;
+		api | gateway | worker | analytics | economy | inbox | challenges) log_which=$arg ;;
 		*) die "unknown option $arg" ;;
 	esac
 done
@@ -604,5 +639,5 @@ case $command in
 	stop) do_stop ;;
 	status) do_status ;;
 	logs) do_logs "${log_which:-api}" ;;
-	*) sed -n 2,26p "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+	*) sed -n 2,27p "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

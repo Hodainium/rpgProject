@@ -7,7 +7,6 @@ using Npgsql;
 using Rpg.Client;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Runs;
-using Rpg.GameServerApi.Auth;
 using Rpg.GameServerApi.Runs;
 using Rpg.GameServerApi.Tests.Infrastructure;
 using StackExchange.Redis;
@@ -218,7 +217,7 @@ public class RunTests(StackFixture stack)
             var client = new GameServerClient(factory.CreateClient(), token);
             Func<Task>[] calls =
             [
-                () => client.StartFencedRunAsync(Start, Ct),
+                () => client.StartRunAsync(Start with { Session = 1 }, Ct),
                 () => client.GetFloorSeedAsync(run.RunId, 1, Stairs, Ct),
                 () => client.GetRunAsync(run.RunId, Ct),
                 () => client.GetCurrentRunAsync(Ct),
@@ -226,8 +225,6 @@ public class RunTests(StackFixture stack)
                 () => client.EndRunAsync(run.RunId, RunLog.End(1, RunEndStatus.Lost), Ct),
                 () => client.ResumeAsync(run.RunId, Ct),
                 () => client.GetBattleAsync(run.RunId, 1, Ct),
-                () => client.HeartbeatAsync(new Rpg.Contracts.Presence.PresenceRequest(
-                    Rpg.Contracts.Presence.PresenceActivity.Map), Ct),
             ];
             foreach (var call in calls)
             {
@@ -324,7 +321,7 @@ public class RunTests(StackFixture stack)
             });
 
         // A properly signed token works: bearer auth itself isn't a development convenience.
-        var client = new GameServerClient(factory.CreateClient(), Token(factory, "alice"));
+        var client = new GameServerClient(factory.GameClient(), Token(factory, "alice"));
 
         // AcceptAny is set, but outside Development only the Accepted list counts.
         var refused = await Assert.ThrowsAsync<GameServerApiException>(() =>
@@ -401,7 +398,7 @@ public class RunTests(StackFixture stack)
 
     /// <summary>A client holding a token for <paramref name="player"/> (spec player-auth A13: the test key).</summary>
     internal static Task<GameServerClient> ClientAsync(ApiFactory factory, string player) =>
-        Task.FromResult(new GameServerClient(factory.CreateClient(), Token(factory, player)));
+        Task.FromResult(new GameServerClient(factory.GameClient(), Token(factory, player)));
 
     /// <summary>A token for <paramref name="player"/> (works in any environment: the factory trusts the test key).</summary>
     internal static string Token(ApiFactory factory, string player) => factory.TokenFor(player).AccessToken;
@@ -422,12 +419,16 @@ public class RunTests(StackFixture stack)
 
     internal static async Task ExecuteAsync(ApiFactory factory, string sql)
     {
+        // Migrations run in the background (as Runs' own raw SQL does, wait for them): since spec api-gateway a test's account
+        // session goes to the Economy stand-in, not through Runs, so no request gives them time before the first statement.
+        await factory.Services.GetRequiredService<Migrations.MigrationRunner>().EnsureMigratedAsync(Ct);
         await using var command = factory.Services.GetRequiredService<Npgsql.NpgsqlDataSource>().CreateCommand(sql);
         await command.ExecuteNonQueryAsync(Ct);
     }
 
     internal static async Task<long> ScalarAsync(ApiFactory factory, string sql)
     {
+        await factory.Services.GetRequiredService<Migrations.MigrationRunner>().EnsureMigratedAsync(Ct);
         await using var command = factory.Services.GetRequiredService<NpgsqlDataSource>().CreateCommand(sql);
         return (long)(await command.ExecuteScalarAsync(Ct))!;
     }

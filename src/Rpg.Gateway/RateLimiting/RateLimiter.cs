@@ -1,12 +1,11 @@
 using System.Globalization;
 using Microsoft.Extensions.Options;
 using Rpg.Contracts.Api.V1;
-using Rpg.GameServerApi.Auth;
-using Rpg.GameServerApi.Infrastructure;
-using Rpg.GameServerApi.Observability;
+using Rpg.Gateway.Infrastructure;
+using Rpg.Gateway.Observability;
 using StackExchange.Redis;
 
-namespace Rpg.GameServerApi.RateLimiting;
+namespace Rpg.Gateway.RateLimiting;
 
 /// <summary>One token bucket: <c>Capacity</c> requests at once, refilled at <c>RefillPerSecond</c>.</summary>
 public sealed class BucketOptions
@@ -15,13 +14,19 @@ public sealed class BucketOptions
     public double RefillPerSecond { get; set; }
 }
 
-/// <summary>Configuration section <c>RateLimit</c> (spec server-authority 3.6). Buckets: actions, runs, floors.</summary>
+/// <summary>
+/// Configuration section <c>RateLimit</c> (spec server-authority 3.6; moved unchanged from Runs by spec api-gateway GW4). Buckets:
+/// actions, runs, floors.
+/// </summary>
 public sealed class RateLimitOptions
 {
     public const string Section = "RateLimit";
     public const string Actions = "actions";
     public const string Runs = "runs";
     public const string Floors = "floors";
+
+    /// <summary>The buckets a route may name (GW2's startup check refuses any other).</summary>
+    public static readonly IReadOnlySet<string> Known = new HashSet<string>(StringComparer.Ordinal) { Actions, Runs, Floors };
 
     /// <summary>Per bucket; a bucket not configured uses <see cref="Default"/>.</summary>
     public Dictionary<string, BucketOptions> Buckets { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -39,10 +44,11 @@ public sealed class RateLimitOptions
 
 /// <summary>
 /// Per-player token buckets in Redis: <c>ratelimit:{playerId}:{bucket}</c>, a hash {tokens, updatedAt}, refilled and
-/// taken in one Lua script on Redis's clock (atomic across server instances), expiring after 10 idle minutes.
+/// taken in one Lua script on Redis's clock (atomic across gateway instances), expiring after 10 idle minutes. The same keys and
+/// script Runs used before spec api-gateway, so the cutover resets no bucket.
 /// Redis down → <b>fails open</b>: the request passes and <c>rpg_cache_errors_total{operation="ratelimit"}</c> counts it.
 /// </summary>
-public sealed class RateLimiter(RedisConnection redis, IOptions<RateLimitOptions> options, RpgMetrics metrics,
+public sealed class RateLimiter(RedisConnection redis, IOptions<RateLimitOptions> options, GatewayMetrics metrics,
     ILogger<RateLimiter> logger)
 {
     public static readonly TimeSpan IdleTtl = TimeSpan.FromMinutes(10);
@@ -100,44 +106,34 @@ public sealed class RateLimiter(RedisConnection redis, IOptions<RateLimitOptions
     }
 }
 
-/// <summary>Endpoint metadata: the endpoint takes a token from this bucket (<see cref="RateLimitExtensions.RateLimited"/>).</summary>
-public sealed record RateLimitMetadata(string Bucket);
-
-public static class RateLimitExtensions
+public static class RateLimitPipeline
 {
-    /// <summary>Set once the request's token was taken (by the upload gate, before the body is read).</summary>
-    private static readonly object Taken = new();
-
-    /// <summary>Takes a token from the caller's <paramref name="bucket"/> before the endpoint runs; 429 1201 with
-    /// <c>Retry-After</c> (whole seconds, at least 1) when it's empty. The endpoint must require authorization.
-    /// Spec upload-compression (review fix): for a request with a body the upload gate takes the token before the body is
-    /// decompressed and read (<see cref="TakeAsync"/>); the filter then only takes it for a request the gate did not.</summary>
-    public static RouteHandlerBuilder RateLimited(this RouteHandlerBuilder builder, string bucket) =>
-        builder.WithMetadata(new RateLimitMetadata(bucket)).AddEndpointFilter(async (context, next) =>
-            await TakeAsync(context.HttpContext, bucket) ?? await next(context));
+    /// <summary>The route metadata key naming a route's bucket (spec api-gateway 3.1). A route without it is not limited.</summary>
+    public const string BucketKey = "RateLimitBucket";
 
     /// <summary>
-    /// Takes the request's token once: null when it may pass (or was already taken), else the 429 answer. A request with no
-    /// player passes (the endpoint's authorization refuses it).
+    /// GW4: in YARP's proxy pipeline, so after routing and authentication and <b>before</b> the request is forwarded: a refused
+    /// request's body is never sent on. 429 <c>errorCode</c> 1201 with <c>Retry-After</c> in whole seconds, at least 1.
     /// </summary>
-    public static async Task<IResult?> TakeAsync(HttpContext http, string bucket)
+    public static IReverseProxyApplicationBuilder UseRateLimits(this IReverseProxyApplicationBuilder proxy)
     {
-        if (!http.Items.TryAdd(Taken, bucket))
+        proxy.Use(async (context, next) =>
         {
-            return null;
-        }
+            if (context.GetReverseProxyFeature().Route.Config.Metadata?.GetValueOrDefault(BucketKey) is not { Length: > 0 } bucket
+                || context.User.PlayerIdOrNull() is not { } playerId
+                || await context.RequestServices.GetRequiredService<RateLimiter>().TakeAsync(playerId, bucket) is not { } wait)
+            {
+                await next();
+                return;
+            }
 
-        var limiter = http.RequestServices.GetRequiredService<RateLimiter>();
-        if (http.User.PlayerIdOrNull() is not { } playerId || await limiter.TakeAsync(playerId, bucket) is not { } wait)
-        {
-            return null;
-        }
-
-        http.RequestServices.GetRequiredService<RpgMetrics>().RateLimited(bucket);
-        var seconds = Math.Max(1, (int)Math.Ceiling(wait.TotalSeconds));
-        http.Response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
-        return Results.Problem(statusCode: StatusCodes.Status429TooManyRequests, title: "Too many requests",
-            detail: $"Rate limit for {bucket} reached; retry in {seconds} s.",
-            extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.RateLimited });
+            context.RequestServices.GetRequiredService<GatewayMetrics>().RateLimited(bucket);
+            var seconds = Math.Max(1, (int)Math.Ceiling(wait.TotalSeconds));
+            context.Response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
+            await Results.Problem(statusCode: StatusCodes.Status429TooManyRequests, title: "Too many requests",
+                detail: $"Rate limit for {bucket} reached; retry in {seconds} s.",
+                extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.RateLimited }).ExecuteAsync(context);
+        });
+        return proxy;
     }
 }

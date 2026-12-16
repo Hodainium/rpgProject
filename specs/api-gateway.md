@@ -204,7 +204,7 @@ the gateway passes them through like any answer.
 ### 5.1 Gateway metrics (meter `Rpg.Gateway`, job `rpg-gateway`)
 | Metric | Type | Labels | Notes |
 |---|---|---|---|
-| `rpg_proxy_requests_total` | counter | `route` (the `MetricRoute` values of 3.1), `status` (the code) | **Moved** from Runs, same name; gains `runs` and `runs-admin`, and `economy-admin` splits from `economy` (Q2, decided). Never a path with an id |
+| `rpg_proxy_requests_total` | counter | `route` (the `MetricRoute` values of 3.1), `status_class` (`2xx` …; D2) | **Moved** from Runs, same name; gains `runs` and `runs-admin`, and `economy-admin` splits from `economy` (Q2, decided). Never a path with an id |
 | `rpg_proxy_unavailable_total` | counter | `cluster`, `status` (503, 504, 502), `error` (YARP's `ForwarderError` name: `request`, `request_timed_out`, `response_body`, …; bounded enum) | New: each 503, 504 or 502 the gateway made itself, and why |
 | `rpg_rate_limited_total` | counter | `bucket` | Moved |
 | `rpg_auth_rejected_total`, `rpg_auth_forbidden_total` | counter | `reason`, `role` | The shared `IAuthMetrics`, now also from the gateway |
@@ -223,7 +223,8 @@ forwards `traceparent`, so Runs', Economy's, Inbox's and Challenges' server span
 graph shows `rpg-gateway` → each service. Health and metrics are not traced (`RpgTelemetry.IsTraced`, as everywhere).
 
 ### 5.3 Dashboards and alerts (PR 2)
-- **`gateway.json`** (new; the platform team's): requests by route and status class, 503, 504 and 502 by cluster and error, 429 by
+- **`gateway.json`** (new; the platform team's): requests by team and status class (`rpg_proxy_requests_total`), the exact
+  codes per route from `http_server_request_duration_seconds_count` (D2), 503, 504 and 502 by cluster and error, 429 by
   bucket, edge p50/p95/p99 per route, upstream latency per service, auth rejections, presence gauges, Redis health.
   `DashboardTests` gains it.
 - **Overview:** the players-online and in-battle panels read `job="rpg-gateway"`; a gateway-up stat and a 503-rate stat.
@@ -318,3 +319,71 @@ PR 1 is opened, since every scenario's path changes:
 - **Q3. Decided (user, 2026-12-16):** add `GatewayUpstreamUnreachable` per service (5.3), even though it fires next to
   the service's own down alert in a real outage: more detail is worth a second red line, and de-duplication belongs
   in Alertmanager, not in the rule.
+- **L4. Accepted (user, 2026-12-16). The .NET HTTP handler resends a request without a body.** YARP never retries (GW8), but `SocketsHttpHandler`
+  transparently sends a request again, up to 3 more times, when its connection closes before the first response byte
+  and the request has no body (a GET, or a bodyless POST such as `/api/v1/account/session`). A request with a body is
+  sent once. This was true of the proxies inside Runs and is true of the game's own client; the services' idempotency
+  holds for it. T10 proves the no-retry rule on requests with bodies. The one bodyless state change is the account session
+  (`POST /api/v1/account/session`): a resend after Economy committed raises the session twice; the client keeps the last
+  answer (the current session) and another device was already fenced by the first, so only `AccountSessionStarted` counts
+  twice. The common trigger (an idle connection closed as it is reused) never reached Economy, which is why .NET resends.
+  If a session ever means more, an idempotency key on it is a slice of its own.
+
+## 8. Implementation notes (PR 1, `feat/api-gateway`)
+
+**Built:** `src/Rpg.Gateway` as in 1.1: `Routing/RouteTableCheck.cs` (an `IProxyConfigFilter`: every route under
+`/api/v1/`, a literal first segment after it, an existing cluster, a `MetricRoute` and a known bucket; every
+cluster an absolute http(s) destination and a positive `ActivityTimeout`; a failure stops the start with
+"Gateway route '<id>': …" or "Gateway cluster '<id>': …"; and `GatewayHttpClientFactory`, the connect timeout 3 s),
+`RateLimiting/RateLimiter.cs` (the script unchanged; `UseRateLimits` in YARP's pipeline reads the route's
+`RateLimitBucket`), `Presence/Presence.cs` (touched after the endpoint is matched, never for an unrouted path or a
+service token), `Unavailable/ServiceUnavailableMiddleware.cs` (`UseGatewayAnswers`: GW7's split from YARP's
+`IForwarderErrorFeature`; `UseBodyCap` before routing), `Health/GatewayHealth.cs`, `Observability/GatewayMetrics.cs`.
+The pipeline: body cap, routing, authentication, authorization, the service-token guard, presence; the proxy's own
+pipeline: rate limit, the 503/504/502 answers and the route count, load balancing. Runs: `AddEconomyLink` without the
+forwarder; `MonitorOptions` beside `RunsInProgressMonitor`; `:5600`.
+
+**How GW7 decides "not reached":** no destination, or a `ForwarderError.Request` whose exception is a
+`HttpRequestException` with `ConnectionError` or `NameResolutionError`, or the connect timeout (a `TaskCanceledException`
+over a `TimeoutException`) → 503 1501. `RequestTimedOut` (the cluster's `ActivityTimeout`) → 504. Anything else → 502.
+The client gone (its `RequestAborted`) → no answer, no count. A streamed body past the cap (a `BadHttpRequestException`
+413 in the error's chain) → 413, not a 502. Review fix: the connect timeout is checked before the error kind, because YARP
+files it under `RequestTimedOut` (and a cancellation never counts as the client gone when no connection was made); T9
+`ConnectTimeout_503_1501`.
+
+**Heartbeat body limit (review fix):** `POST /api/v1/presence` keeps Runs' 64 KB small-endpoint limit
+(`RequestSizeLimit` metadata, applied by routing: 413 declared or streamed); the 8 MB cap is for the forwarded routes.
+
+**Scripts:** `tools/dev_stack.sh` starts `gateway` on :5000 after `api` (now :5600; `logs gateway`, `status`). `tools/e2e.sh`
+runs each scenario's gateway on its port (5100 + index, the game's URL) and Runs on **5700 + index**; the gateway's
+clusters point at the scenario's own Runs, Economy, Inbox and Challenges ports; `#! env` lines reach the gateway too.
+New control actions: `api-stop` / `api-start` (Runs alone) and `gateway-stop` / `gateway-start`; `server-stop` /
+`server-start` stop and start both, so the existing scenarios keep their meaning (the game reaches nothing).
+`.gateway-metrics`: `full_run` (players online), `economy_split` (the economy proxy count) and `auth_keycloak_down` (no 401
+at the gateway, its scrape proven by `rpg_build_info`; the Runs line stays); `traces.traces` expects the gateway's span.
+`Rpg.Hosting.Tests` lists the gateway among the services (telemetry setup, the dashboards' instruments);
+`infra/grafana/not_graphed.md` lists `rpg_proxy_unavailable_total` until PR 2 graphs it.
+
+**Deviations from this spec (all confirmed, user, 2026-12-16):**
+- **D1. Accepted (user, 2026-12-16).** The `economy` cluster's `ActivityTimeout` is **30 s**, not 10 s: GW7 says "as today", and today's
+  `Economy:ProxyTimeout` is 30 s (inbox 10 s and challenges 30 s are as written).
+- **D2. Accepted (user, 2026-12-16), for good.** `rpg_proxy_requests_total` keeps its label **`status_class`** (`2xx` …), not `status`: it is the moved metric,
+  and the Runs dashboards and `economy_split`'s e2e expectation read `status_class`. `rpg_proxy_unavailable_total` has
+  `status` as written. The exact code per route is already in `http_server_request_duration_seconds` (`http_route`,
+  `http_response_status_code`); the counter stays the per-team summary.
+- **D3. Accepted (user, 2026-12-16), as a counter of the gateway's one 403.** The gateway checks no role (the services do),
+  so `rpg_auth_forbidden_total` counts only what the shared service-token guard refuses at the edge: `role="player"`, a
+  service account's token (403 1304). Services never call each other through the gateway, so one there is a misconfigured
+  service or a client secret used from outside. A check before `UseServiceTokenGuard` uses the guard's own `Refuses` test
+  (the guard itself, shared by every service, still counts nothing; behind the gateway the services' guards stay uncounted:
+  a change to `Rpg.Hosting` of its own if wanted). T4 `ServiceToken_403` asserts the count.
+- **D4. Accepted (user, 2026-12-16).** (1) GW2's check also refuses a route whose first segment after `/api/v1/` is a
+  parameter (`/api/v1/{**rest}` would pass "under `/api/v1/`" yet send every player path, other teams' and future ones, to
+  one cluster, undoing GW2's own 404 for an unrouted path). (2) No `..` check: Kestrel removes dot segments before routing,
+  so such a route could never match a request; a check that catches nothing was dropped (review with the user).
+  (3) Not a deviation, how GW6 is read: presence is touched for a request a route or a gateway endpoint matched ("every
+  authenticated request it routes"), never for a 404 path, so junk paths with a valid token do not make a player online.
+- **D5. Accepted (user, 2026-12-16).** Files 1.1 does not list: the default `Runs:BaseUrl` of Economy (`EconomyOptions`, `appsettings.Development.json`) and
+  of the verifier (`VerifierOptions`, `appsettings.json`) moves to `:5600` (GW9: the internal calls go to Runs directly;
+  on :5000 the gateway answers `/internal/**` 404); `tools/load_baseline.sh` scrapes Runs' `/metrics` on :5600 (the bots
+  keep :5000); `tools/dev_stack.bat`, `dev_stack_start.bat` and `load_report.py` comments.

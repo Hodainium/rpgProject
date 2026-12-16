@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# End-to-end harness (spec dev-tools E1-E7): the real Rpg.GameServerApi and the real game, headless, on throwaway
-# state, driven by committed scenario scripts.
+# End-to-end harness (spec dev-tools E1-E7): the real Rpg.Gateway, Rpg.GameServerApi (Runs) and the real game, headless, on
+# throwaway state, driven by committed scenario scripts. Spec api-gateway 6.4: the game talks to the scenario's gateway on the
+# scenario's port (5100 + index); Runs listens on 5700 + index, where the internal callers (Economy, the worker) reach it.
 #   tools/e2e.sh [scenario ...] [--keep] [-j N]      (default: every client-godot/tests/e2e/*.txt, N = 4)
 #   tools/e2e.sh --check                             (no Docker: lists and validates the scenarios, finds the tools)
 # Per scenario: a fresh Postgres database e2e_<stamp>_<scenario>, Redis index 1-15, a server on its own port
@@ -10,8 +11,11 @@
 # (e2e_<stamp>_<scenario>., 4 partitions: spec kafka-jobs 6, so parallel scenarios never consume each other's verify jobs),
 # then dev_run.tscn --server --player e2e-<scenario> --roles economy-admin,ops-admin --control <folder> (the test account is
 # created in rpg-test on first use, with the admin roles a scenario's `server reward` needs), then the scenario's .sql (every line returns t),
-# .metrics (every line is a regex the final server /metrics scrape matches; "! <regex>": nothing may match) and .worker-metrics (the same for the verifier
-# worker's /metrics). Fault steps (`e2e <action>` in a script) reach the control loop here: server-stop, server-start,
+# .metrics (every line is a regex the final Runs /metrics scrape matches; "! <regex>": nothing may match), .gateway-metrics (the same
+# for the gateway's /metrics: presence, rate limits, the proxied requests; spec api-gateway 6.4) and .worker-metrics (the same for
+# the verifier worker's /metrics). Fault steps (`e2e <action>` in a script) reach the control loop here: server-stop and
+# server-start (the gateway and Runs together: the game reaches nothing, as before spec api-gateway), api-stop and api-start (Runs
+# alone, behind a running gateway), gateway-stop and gateway-start,
 # redis-flush, worker-start, worker-stop (a kill), tamper-battle (spec battle-verify 6), tamper-genesis (spec run-verify 4 F23), tamper-conditions (spec run-verify 4 F15), tamper-wave (spec floor-rooms 5), analytics-stop and analytics-start (spec game-analytics F6; a "#! analytics" scenario), challenges-stop and challenges-start (spec challenges F10; a "#! challenges" scenario), tamper-snapshot-ids (spec hash-id-lists H11), compact (spec data-retention 6.5: the final runs aged past RunCompactAfter, then waits up to 60 s until retention compacted them; set Retention__Interval), kafka-stop and
 # kafka-start (spec kafka-jobs F3, acceptance scenario 3: the shared Kafka container is stopped, and started again;
 # start returns once the scenario's outbox has drained into it; run such a scenario alone, other scenarios share the
@@ -32,14 +36,14 @@
 # player, whose ops-admin role reads every dashboard route): tools/e2e_analytics_http.py, each line retried for 90 s.
 # Spec economy-split PR 4b: every scenario also runs Rpg.EconomyApi (its own database e2e_<stamp>_<scenario> on economy-postgres,
 # port 5400 + index, the scenario's topic prefix and Redis index; the seed reward rules, and with "#! cards" the demo catalog);
-# the server forwards the economy paths to it and asks it at every run start. "#! env K=V" lines go to both (settlement and
-# monitor settings are Economy's too). Its .economy-sql lines (selects against Economy's database, retried like .sql) and
+# the gateway routes the economy paths to it and Runs asks it at every run start. "#! env K=V" lines go to Runs, Economy and the
+# gateway (settlement and monitor settings are Economy's too; rate limits and presence the gateway's). Its .economy-sql lines (selects against Economy's database, retried like .sql) and
 # .economy-metrics lines (regexes against Economy's /metrics) are checked after the script; `e2e economy-stop` and
 # `e2e economy-start` stop and start it (spec economy-split F10). Spec economy-split PR 5: .economy-facts lines ("<FactType> <n>")
 # need at least n messages of that type on the scenario's economy.facts (read with kcat, retried for 30 s: nothing consumes it yet).
 # Spec player-inbox 3.7: a "#! inbox" line also runs Rpg.Inbox for the scenario (its own database e2e_<stamp>_<scenario> on
 # inbox-postgres, port 5500 + index, the scenario's topic prefix); its .inbox-sql lines (selects against that database, retried
-# like .sql) are checked after the script; `e2e inbox-stop` and `e2e inbox-start` stop and start it (F9). Every scenario's server
+# like .sql) are checked after the script; `e2e inbox-stop` and `e2e inbox-start` stop and start it (F9). Every scenario's gateway
 # points at its own Inbox port, so without "#! inbox" the inbox paths answer 503 1501 and never reach a dev Inbox on :5500.
 # Spec challenges 6: a "#! challenges" line also runs Rpg.Challenges for the scenario (its own database e2e_<stamp>_<scenario> on
 # challenges-postgres, port 5600 + index, the scenario's topic prefix), seeded with the fixtures' catalog
@@ -168,9 +172,11 @@ redis() { "${compose[@]}" exec -T redis redis-cli "$@" < /dev/null; }
 stamp=$(date +%Y%m%d_%H%M%S)
 out="$root/build/e2e/$stamp"
 mkdir -p "$out"
-echo "e2e.sh: building the server, the verifier worker and the Godot C# assembly"
+echo "e2e.sh: building the server, the gateway, the verifier worker and the Godot C# assembly"
 "$root/tools/watch.sh" --name e2e-build --timeout 600 --log "$out/build.log" -- \
 	dotnet build "$root/src/Rpg.GameServerApi/Rpg.GameServerApi.csproj" -v q \
+	&& "$root/tools/watch.sh" --name e2e-build-gateway --timeout 600 --log "$out/build-gateway.log" -- \
+		dotnet build "$root/src/Rpg.Gateway/Rpg.Gateway.csproj" -v q \
 	&& "$root/tools/watch.sh" --name e2e-build-economy --timeout 600 --log "$out/build-economy.log" -- \
 		dotnet build "$root/src/Rpg.EconomyApi/Rpg.EconomyApi.csproj" -v q \
 	&& "$root/tools/watch.sh" --name e2e-build-worker --timeout 600 --log "$out/build-worker.log" -- \
@@ -179,6 +185,7 @@ echo "e2e.sh: building the server, the verifier worker and the Godot C# assembly
 		dotnet build "$root/client-godot/rpgDemo.csproj" -v q \
 	|| { echo "e2e.sh: build failed, see $out/build*.log"; exit 1; }
 server_dir="$root/src/Rpg.GameServerApi/bin/Debug/net10.0"
+gateway_dir="$root/src/Rpg.Gateway/bin/Debug/net10.0"
 worker_dir="$root/src/Rpg.VerifierWorker/bin/Debug/net10.0"
 analytics_dir="$root/src/Rpg.Analytics/bin/Debug/net10.0"
 economy_dir="$root/src/Rpg.EconomyApi/bin/Debug/net10.0"
@@ -294,8 +301,10 @@ run_scenario() {  # <name> <index 1-15>
 	local inbox=0 iport=$((5500 + $2)) inbox_pid_file="$dir/inbox.pid"
 	local challenges=0 cport=$((5600 + $2)) challenges_pid_file="$dir/challenges.pid"
 	local traces=0
+	# Spec api-gateway 6.4: $port is the gateway's (the game's one URL); Runs listens on $rport.
+	local rport=$((5700 + $2)) gateway_pid_file="$dir/gateway.pid"
 	mkdir -p "$control"
-	local -a env=(ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=http://127.0.0.1:$port"
+	local -a env=(ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=http://127.0.0.1:$rport"
 		"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$db;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"
 		"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false,defaultDatabase=$index"
 		Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2 Kafka__VerdictPartitions=4
@@ -304,11 +313,17 @@ run_scenario() {  # <name> <index 1-15>
 		"Ruleset__Accepted__0=$ruleset"
 		# Spec economy-split E2, E7, E11: Economy is the scenario's own, asked with rpg-runs' token from the test realm.
 		"Economy__BaseUrl=http://127.0.0.1:$eport" "Economy__TokenEndpoint=$authority/protocol/openid-connect/token"
-		Economy__ClientSecret=rpg-runs-secret-not-for-production
-		"Inbox__BaseUrl=http://127.0.0.1:$iport"   # spec player-inbox 3.7: the scenario's own Inbox (503 1501 without "#! inbox")
-		# Spec challenges J13: the scenario's own Challenges port, never Development's :5300 (a dev Challenges may run there);
-		# without "#! challenges" nothing listens on it, so the challenge paths answer 503 1501.
-		"Challenges__BaseUrl=http://127.0.0.1:$cport")
+		Economy__ClientSecret=rpg-runs-secret-not-for-production)
+	# Spec api-gateway: the scenario's gateway in front of its own Runs, Economy, Inbox and Challenges ports, never Development's
+	# :5300/:5400/:5500/:5600 (dev services may run there); without "#! inbox" or "#! challenges" nothing listens on their port,
+	# so their paths answer 503 1501. The scenario's Redis index (rate limits, presence).
+	local -a gateway_env=(ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=http://127.0.0.1:$port"
+		"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false,defaultDatabase=$index"
+		"Auth__Authority=$authority" Auth__RequireHttpsMetadata=false
+		"ReverseProxy__Clusters__runs__Destinations__main__Address=http://127.0.0.1:$rport"
+		"ReverseProxy__Clusters__economy__Destinations__main__Address=http://127.0.0.1:$eport"
+		"ReverseProxy__Clusters__inbox__Destinations__main__Address=http://127.0.0.1:$iport"
+		"ReverseProxy__Clusters__challenges__Destinations__main__Address=http://127.0.0.1:$cport")
 	# Spec economy-split PR 4b: the Economy service of the scenario (its own database; the server for its orphan check).
 	local -a economy_env=(ASPNETCORE_ENVIRONMENT=Development "Urls=http://127.0.0.1:$eport"
 		"ConnectionStrings__Economy=Host=127.0.0.1;Port=5434;Database=$db;Username=economy;Password=$ECONOMY_POSTGRES_PASSWORD"
@@ -316,7 +331,7 @@ run_scenario() {  # <name> <index 1-15>
 		Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2 Kafka__VerdictPartitions=4
 		Kafka__FactPartitions=2 Kafka__FactDeadLetterPartitions=1
 		"Auth__Authority=$authority" Auth__RequireHttpsMetadata=false
-		"Runs__BaseUrl=http://127.0.0.1:$port" "Runs__TokenEndpoint=$authority/protocol/openid-connect/token" Runs__ClientId=rpg-economy
+		"Runs__BaseUrl=http://127.0.0.1:$rport" "Runs__TokenEndpoint=$authority/protocol/openid-connect/token" Runs__ClientId=rpg-economy
 		Runs__ClientSecret=rpg-economy-secret-not-for-production)
 	# Spec economy-rewards: what a boss pays is a rule of Economy's. Every scenario starts with the fixtures' three bosses at
 	# 10 gems (the old flat amount); a scenario changes them through the admin path (the console's `server reward boss <boss> <amounts>`).
@@ -329,7 +344,7 @@ run_scenario() {  # <name> <index 1-15>
 	local line
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
-		[[ $line == "#! env "* ]] && { env+=("${line#\#! env }"); economy_env+=("${line#\#! env }"); }
+		[[ $line == "#! env "* ]] && { env+=("${line#\#! env }"); economy_env+=("${line#\#! env }"); gateway_env+=("${line#\#! env }"); }
 		[[ $line == "#! worker" ]] && want_worker=1
 		[[ $line != "#"* && $line == *"e2e worker-start"* ]] && manual_worker=1   # a script line, not a comment that mentions it
 		[[ $line != "#"* && $line == *"e2e worker-stop"* ]] && kill_first=1
@@ -437,7 +452,7 @@ run_scenario() {  # <name> <index 1-15>
 	# content like the game, the ruleset version the server accepts, and the real headless Godot for every job.
 	local -a worker_env=(Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2 Kafka__VerdictPartitions=4
 		Kafka__FactPartitions=2 Kafka__FactDeadLetterPartitions=1
-		"Runs__BaseUrl=http://127.0.0.1:$port" "Runs__TokenEndpoint=$authority/protocol/openid-connect/token"
+		"Runs__BaseUrl=http://127.0.0.1:$rport" "Runs__TokenEndpoint=$authority/protocol/openid-connect/token"
 		Runs__ClientSecret=rpg-verifier-secret-not-for-production
 		"Verifier__InstanceId=e2e-$name" "Urls=http://127.0.0.1:$wport" "Verifier__GodotPath=$(win "$godot")" "Verifier__ProjectPath=$(win "$root/client-godot")"
 		"Verifier__ContentRoot=$content_root" "Verifier__RulesetVersion=$ruleset" Verifier__Segment__Concurrency=2)
@@ -504,12 +519,24 @@ run_scenario() {  # <name> <index 1-15>
 		echo $! > "$pid_file"  # a file: the control loop (a subshell) stops and starts the server too
 		local tries
 		for tries in $(seq 1 60); do
-			curl -sf -m 2 "http://127.0.0.1:$port/health/ready" > /dev/null 2>&1 && return 0
+			curl -sf -m 2 "http://127.0.0.1:$rport/health/ready" > /dev/null 2>&1 && return 0
 			sleep 0.5
 		done
 		return 1
 	}
 	stop_server() { [[ -s $pid_file ]] && kill_tree "$(cat "$pid_file")"; : > "$pid_file"; }
+	# Spec api-gateway 6.4: the scenario's gateway, the game's one URL. Ready needs no upstream (GW10).
+	start_gateway() {
+		(cd "$gateway_dir" && exec env "${gateway_env[@]}" dotnet Rpg.Gateway.dll >> "$dir/gateway.log" 2>&1) &
+		echo $! > "$gateway_pid_file"
+		local tries
+		for tries in $(seq 1 60); do
+			curl -sf -m 2 "http://127.0.0.1:$port/health/ready" > /dev/null 2>&1 && return 0
+			sleep 0.5
+		done
+		return 1
+	}
+	stop_gateway() { [[ -s $gateway_pid_file ]] && kill_tree "$(cat "$gateway_pid_file")"; : > "$gateway_pid_file"; }
 	control_loop() {
 		local action answer
 		while true; do
@@ -517,8 +544,12 @@ run_scenario() {  # <name> <index 1-15>
 				action=$(tr -d '\r\n' < "$control/request"); rm -f "$control/request"
 				answer=ok
 				case $action in
-					server-stop) stop_server ;;
-					server-start) start_server || answer="server not ready" ;;
+					server-stop) stop_gateway; stop_server ;;   # the game reaches nothing (as before spec api-gateway)
+					server-start) { start_server && start_gateway; } || answer="server not ready" ;;
+					api-stop) stop_server ;;   # spec api-gateway F1: Runs alone; the gateway answers its paths 503 1501
+					api-start) start_server || answer="runs not ready" ;;
+					gateway-stop) stop_gateway ;;   # F4: every call is a refused connection; the services carry on
+					gateway-start) start_gateway || answer="gateway not ready" ;;
 					redis-flush) redis -n "$index" FLUSHDB > /dev/null || answer="flush failed" ;;
 					worker-start)
 						if (( kill_first && ! killed_first )); then start_worker_kill_first || answer="no job came to the worker to interrupt"
@@ -607,6 +638,8 @@ run_scenario() {  # <name> <index 1-15>
 			echo "setup failed (database or Redis)" > "$result"
 		elif ! start_server; then   # first: it creates the scenario's topics, which Economy's consumers then find at once
 			echo "server never ready: $(tail -40 "$dir/server.log" | tr '\n' ' ')" > "$result"
+		elif ! start_gateway; then
+			echo "gateway never ready: $(tail -40 "$dir/gateway.log" | tr '\n' ' ')" > "$result"
 		elif (( challenges )) && ! cpsql -d rpg_challenges -c "CREATE DATABASE $db" > /dev/null; then
 			echo "setup failed (the challenges database)" > "$result"
 		# Before Economy: it creates challenge.facts, which Economy's grant consumer then finds at once (it reads run.verified,
@@ -713,7 +746,7 @@ run_scenario() {  # <name> <index 1-15>
 			fi
 			if [[ -f $scenarios_dir/$name.metrics ]]; then
 				[[ -s $pid_file ]] || start_server > /dev/null
-				curl -s -m 5 "http://127.0.0.1:$port/metrics" > "$dir/metrics.txt" 2>&1
+				curl -s -m 5 "http://127.0.0.1:$rport/metrics" > "$dir/metrics.txt" 2>&1
 				while IFS= read -r line || [[ -n $line ]]; do
 					line=${line%$'\r'}; [[ -z $line ]] && continue
 					if [[ $line == '! '* ]]; then  # "! <regex>": nothing may match (spec player-auth 6.4: no 401 was counted)
@@ -722,6 +755,18 @@ run_scenario() {  # <name> <index 1-15>
 						grep -qE "$line" "$dir/metrics.txt" || failures+=("metrics: no match for $line")
 					fi
 				done < "$scenarios_dir/$name.metrics"
+			fi
+			if [[ -f $scenarios_dir/$name.gateway-metrics ]]; then   # spec api-gateway 6.4: presence, rate limits, the proxied requests
+				[[ -s $gateway_pid_file ]] || start_gateway > /dev/null
+				curl -s -m 5 "http://127.0.0.1:$port/metrics" > "$dir/gateway-metrics.txt" 2>&1
+				while IFS= read -r line || [[ -n $line ]]; do
+					line=${line%$'\r'}; [[ -z $line ]] && continue
+					if [[ $line == '! '* ]]; then
+						grep -qE "${line:2}" "$dir/gateway-metrics.txt" && failures+=("gateway metrics: unexpected match for ${line:2}")
+					else
+						grep -qE "$line" "$dir/gateway-metrics.txt" || failures+=("gateway metrics: no match for $line")
+					fi
+				done < "$scenarios_dir/$name.gateway-metrics"
 			fi
 			if [[ -f $scenarios_dir/$name.economy-metrics ]]; then
 				[[ -s $economy_pid_file ]] || start_economy > /dev/null
@@ -795,6 +840,7 @@ run_scenario() {  # <name> <index 1-15>
 		stop_inbox
 		stop_challenges
 		stop_worker
+		stop_gateway   # before the next scenario on this index binds its port
 		stop_server
 		stop_economy
 		(( keep )) || epsql -d rpg_economy -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
@@ -842,7 +888,7 @@ run_scenario() {  # <name> <index 1-15>
 pids=()
 cleanup() {
 	for pid in "${pids[@]}"; do kill_tree "$pid"; done
-	# The scenarios' services (server, worker, Economy, Inbox, Analytics, Challenges) outlive their scenario's process tree on
+	# The scenarios' services (gateway, server, worker, Economy, Inbox, Analytics, Challenges) outlive their scenario's process tree on
 	# Windows: stop each from its pid file, or they keep their ports and the next run's scenarios can't start.
 	local pid_file
 	for pid_file in "$out"/*/*.pid; do

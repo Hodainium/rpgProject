@@ -1,8 +1,15 @@
 using Microsoft.Extensions.Options;
 using Rpg.GameServerApi.Observability;
-using Rpg.GameServerApi.Presence;
 
 namespace Rpg.GameServerApi.Runs;
+
+/// <summary>Configuration section <c>Monitors</c>: how often Runs' gauges are recomputed (spec server-authority 5).</summary>
+public sealed class MonitorOptions
+{
+    public const string Section = "Monitors";
+
+    public TimeSpan Interval { get; set; } = TimeSpan.FromSeconds(30);
+}
 
 /// <summary>Recomputes rpg_runs_in_progress from Postgres every <c>Monitors:Interval</c> (30 s; spec server-authority 5).</summary>
 public sealed class RunsInProgressMonitor(RunStore store, RpgMetrics metrics, IOptions<MonitorOptions> options,

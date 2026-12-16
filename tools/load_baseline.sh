@@ -13,7 +13,7 @@
 # Every bot and every build runs through tools/watch.sh. The stack is started with tools/dev_stack.sh (the dev database;
 # the bots are players named l<MMDDhhmmss><profile><pass>-<n>, created before the timer, so the report reads only their runs). The worker is
 # restarted before each pass, so its /metrics histograms hold that pass only.
-# Since spec economy-split PR 6 the server (Runs, :5000) and Economy (:5400) are scraped too, at the start and the end of each
+# Since spec economy-split PR 6 the server (Runs, :5600 since spec api-gateway) and Economy (:5400) are scraped too, at the start and the end of each
 # pass (they are not restarted, so the report takes the difference): the pickup delay (Runs records it since PR 2), the
 # end-to-end verification, the run start's Economy call and the payout delay; and every 5 s their consumer lag gauges
 # (lag.tsv), for the lag in the spike.
@@ -23,7 +23,8 @@
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 godot=${GODOT:-/h/Godot/Godot_v4.7.2-stable_mono_win64_console.exe}
-api_url="http://127.0.0.1:5000"
+api_url="http://127.0.0.1:5000"   # the gateway (spec api-gateway): the bots' and the accounts' URL
+runs_url="http://127.0.0.1:5600"  # Runs itself, for its /metrics
 worker_url="http://127.0.0.1:5100"
 economy_url="http://127.0.0.1:5400"
 state="$root/build/dev-stack"
@@ -105,7 +106,7 @@ run_pass() {  # <pass number>
 	lag_sampler() {  # every 5 s: <unix s> <series> <value> for the consumer lag gauges of Runs and Economy
 		while :; do
 			local now; now=$(date +%s.%N)
-			{ curl -s -m 3 "$api_url/metrics"; curl -s -m 3 "$economy_url/metrics"; } 2> /dev/null \
+			{ curl -s -m 3 "$runs_url/metrics"; curl -s -m 3 "$economy_url/metrics"; } 2> /dev/null \
 				| grep -E '^rpg_(verify|economy)_consumer_lag\{' | awk -v t="$now" '{ print t "\t" $1 "\t" $2 }' >> "$dir/lag.tsv"
 			sleep 5
 		done
@@ -123,7 +124,7 @@ run_pass() {  # <pass number>
 			|| { say "the second worker did not start"; return 1; }
 	fi
 	# From here the pass always reaches the sampler's kill below (no early return); the EXIT trap covers an interrupt.
-	scrape "$api_url" "$dir/server-metrics-start.txt"
+	scrape "$runs_url" "$dir/server-metrics-start.txt"
 	scrape "$economy_url" "$dir/economy-metrics-start.txt"
 	lag_sampler & sampler_pid=$!
 	crasher() {  # profile C: the kill at minute 2, then an immediate start (as the restart policy would); C2: no restart
@@ -166,7 +167,7 @@ run_pass() {  # <pass number>
 	[[ -f $dir/economy-metrics-start.txt ]] || paid_until=$SECONDS
 	while (( SECONDS < paid_until )); do
 		# A failed scrape or a gauge not published yet prints "?", never a zero.
-		drained=$( { curl -sf -m 3 "$api_url/metrics" \
+		drained=$( { curl -sf -m 3 "$runs_url/metrics" \
 				| awk '/^rpg_outbox_pending\{/ && /destination="kafka"/ { s += $2; n++ } END { print "outbox " (n ? s + 0 : "?") }'
 			curl -sf -m 3 "$economy_url/metrics" \
 				| awk '/^rpg_economy_consumer_lag\{/ && /group="rpg-economy-runs"/ { s += $2; n++ } END { print "lag " (n ? s + 0 : "?") }'
@@ -182,7 +183,7 @@ run_pass() {  # <pass number>
 	[[ -f $dir/economy-metrics-start.txt ]] && (( SECONDS >= paid_until )) && say "pass $pass: Runs' outbox or Economy's payouts not drained after 300 s; the payout delay misses the tail"
 	kill "$sampler_pid" 2> /dev/null; wait "$sampler_pid" 2> /dev/null; sampler_pid=""
 	curl -s -m 5 "$worker_url/metrics" > "$dir/worker-metrics-end.txt"
-	scrape "$api_url" "$dir/server-metrics-end.txt"
+	scrape "$runs_url" "$dir/server-metrics-end.txt"
 	scrape "$economy_url" "$dir/economy-metrics-end.txt"
 	[[ $profile == C2 ]] && curl -s -m 5 "http://127.0.0.1:5101/metrics" > "$dir/worker2-metrics-end.txt"
 	local failed; failed=$(grep -Lx 0 "$dir"/bots/*.exit 2> /dev/null | wc -l)

@@ -2,7 +2,6 @@ using Microsoft.Extensions.Options;
 using Rpg.Contracts.Battle;
 using Rpg.GameServerApi.Infrastructure;
 using Rpg.GameServerApi.Observability;
-using Rpg.GameServerApi.Presence;
 using Rpg.GameServerApi.Runs;
 
 namespace Rpg.GameServerApi.Battle;

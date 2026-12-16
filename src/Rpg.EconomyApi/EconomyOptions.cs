@@ -106,8 +106,8 @@ public sealed class RunsOptions
 {
     public const string Section = "Runs";
 
-    /// <summary>Runs' base URL (the API), e.g. <c>http://127.0.0.1:5000</c>.</summary>
-    public string BaseUrl { get; set; } = "http://127.0.0.1:5000";
+    /// <summary>Runs' base URL (the API), e.g. <c>http://127.0.0.1:5600</c>.</summary>
+    public string BaseUrl { get; set; } = "http://127.0.0.1:5600";
 
     /// <summary>How long the orphan check may take; past it, Runs counts as unreachable and the dust is refused (F13).</summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(3);

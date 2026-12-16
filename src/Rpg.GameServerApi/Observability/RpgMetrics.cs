@@ -24,7 +24,6 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
     private readonly Histogram<double> _actionDuration;
     private readonly Counter<long> _battlesSubmitted;
     private readonly Counter<long> _runEnds;
-    private readonly Counter<long> _rateLimited;
     // Spec player-auth 5.
     private readonly Counter<long> _authRejected;
     private readonly Counter<long> _authForbidden;
@@ -34,8 +33,6 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
     private readonly Histogram<long> _uploadBody;
     private readonly Counter<long> _uploadRefused;
     private long _runsInProgress = -1;
-    private long _playersOnline = -1;
-    private long _playersInBattle = -1;
     private readonly Counter<long> _outboxPublished;
     private readonly Histogram<double> _outboxPublishDuration;
     private readonly Counter<long> _redrives;
@@ -106,7 +103,6 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
             description: "Time to store one upload request.");
         _battlesSubmitted = meter.CreateCounter<long>("rpg.battles_submitted", description: "Battle sessions stored.");
         _runEnds = meter.CreateCounter<long>("rpg.run_ends", description: "Run ends by status.");
-        _rateLimited = meter.CreateCounter<long>("rpg.rate_limited", description: "Requests refused with 429 by bucket.");
         _authRejected = meter.CreateCounter<long>("rpg.auth_rejected",
             description: "Requests refused 401 by reason (missing, expired, bad_signature, bad_issuer, bad_audience, bad_algorithm, keys_unavailable, other).");
         _authForbidden = meter.CreateCounter<long>("rpg.auth_forbidden", description: "Admin requests refused 403 (1302) by the role they lacked.");
@@ -125,16 +121,6 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
             advice: new InstrumentAdvice<long> { HistogramBucketBoundaries = uploadBuckets });
         _uploadRefused = meter.CreateCounter<long>("rpg.upload_refused",
             description: "Request bodies refused before the endpoint: unsupported_encoding, bad_body, too_large.");
-        meter.CreateObservableGauge("rpg.players_online",
-            () => Interlocked.Read(ref _playersOnline) is var count and >= 0
-                ? [new Measurement<long>(count)]
-                : Array.Empty<Measurement<long>>(),
-            description: "Players seen in the last 5 minutes (presence:online).");
-        meter.CreateObservableGauge("rpg.players_in_battle",
-            () => Interlocked.Read(ref _playersInBattle) is var count and >= 0
-                ? [new Measurement<long>(count)]
-                : Array.Empty<Measurement<long>>(),
-            description: "Players whose heartbeat said Battle in the last 2 minutes (a client hint).");
 
         // Slice 3 (spec battle-verify 5).
         _outboxPublished = meter.CreateCounter<long>("rpg.outbox_published",
@@ -245,7 +231,7 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
     public void CacheRead(string entity, string source) => _cacheReads.Add(1,
         new KeyValuePair<string, object?>("entity", entity), new KeyValuePair<string, object?>("source", source));
 
-    /// <summary>operation: get | set | delete | zadd | ratelimit.</summary>
+    /// <summary>operation: get | set | delete (ratelimit and zadd are the gateway's since spec api-gateway).</summary>
     public void CacheError(string operation) =>
         _cacheErrors.Add(1, new KeyValuePair<string, object?>("operation", operation));
 
@@ -265,9 +251,6 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
 
     /// <summary>status: won | lost.</summary>
     public void RunEnd(string status) => _runEnds.Add(1, new KeyValuePair<string, object?>("status", status));
-
-    /// <summary>bucket: actions | runs | floors.</summary>
-    public void RateLimited(string bucket) => _rateLimited.Add(1, new KeyValuePair<string, object?>("bucket", bucket));
 
     /// <summary>Spec player-auth 5: a request refused 401.</summary>
     public void AuthRejected(string reason) => _authRejected.Add(1, new KeyValuePair<string, object?>("reason", reason));
@@ -330,13 +313,6 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
         {
             _staleStepsRequeued.Add(count);
         }
-    }
-
-    /// <summary>Set by <c>PresenceMonitor</c>; kept (stale, not zero) while Redis is down.</summary>
-    public void SetPresence(long online, long inBattle)
-    {
-        Interlocked.Exchange(ref _playersOnline, online);
-        Interlocked.Exchange(ref _playersInBattle, inBattle);
     }
 
     /// <summary>Set by <c>RunsInProgressMonitor</c>; nothing is exported until the first count arrives.</summary>

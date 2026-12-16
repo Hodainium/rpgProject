@@ -451,7 +451,7 @@ public class OutboxTests(StackFixture stack)
         System.Diagnostics.ActivitySource.AddActivityListener(listener);
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
         var traceId = System.Diagnostics.ActivityTraceId.CreateRandom();
-        var http = factory.CreateClient();
+        var http = factory.GameClient();
         http.DefaultRequestHeaders.Add("traceparent", $"00-{traceId}-{System.Diagnostics.ActivitySpanId.CreateRandom()}-01");
         var client = new Rpg.Client.GameServerClient(http) { AccessToken = Token(factory, "alice") };
 
