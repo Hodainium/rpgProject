@@ -426,8 +426,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   Analytics, the one store the teams still share. Split it per service in 8, and add caches in front of other services
   only where the load runs show a hot read path.
 - 2026-12-16: 7b4 `api-gateway` merged (#189, #190) and synced; removed from "Next up", where 7c `data-lake` is next.
-- 2026-12-16: slice 8a `redis-per-service` added after 7c and before 8 (user): one Redis per service, a shared cache-aside
-  helper with hit and miss metrics, and a candidate cache or two per service, so 8's load runs measure the misses and the
+- 2026-12-16: slice 8a `redis-per-service` added after 7c and before 8 (user): one Redis per service, shared write-through
+  and cache-aside helpers in `Rpg.Hosting` with hit and miss metrics, and a candidate cache or two per service, so 8's load runs measure the misses and the
   caches are adjusted by the numbers. The existing Redis becomes Runs' own; the gateway and Analytics get new ones.
   Runs' run summary is write-through with a versioned compare-and-set and a client version token (its verdict and floor
   caches have no reader in play and may go; their endpoints are assessed in 10), the catalogs cache-aside,
