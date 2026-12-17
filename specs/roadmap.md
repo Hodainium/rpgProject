@@ -6,9 +6,10 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 ## Next up
 The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12). The table below is sorted by slice number, not by this order.
 1. **7c `data-lake`**
-2. **8 `load-and-chaos`**
-3. **9 `ruleset-versioning`**
-4. **10 `cleanup`**
+2. **8a `redis-per-service`**
+3. **8 `load-and-chaos`**
+4. **9 `ruleset-versioning`**
+5. **10 `cleanup`**
 
 Done since the last reorder: 4l `daily-challenges` (#161), 7 `live-dashboard` (#163, #164, follow-ups #165-#169), 7b
 `data-retention` (#175, #176, #178, #179), 7b2 `apache-kafka` (#183), 7b3 `topic-ids` (#186) and 7b4 `api-gateway` (#189, #190).
@@ -91,7 +92,8 @@ change log together.
 | 7b3. `topic-ids` | ✅ Done: merged #186 2026-12-16, synced: a `topic_id` per watermark row (four migrations), looked up on assignment, when offsets go backwards and on a partition's first message; a recreate is `topic_recreated` (alert `FactTopicRecreated`), an unknown id holds (`FactTopicIdUnknown`). Limits L4 (a refill outrunning a running consumer) and L5 (prefetched old-life messages after a running recreate) kept, prevented by L1 (`specs/topic-ids.md` 4, 9) | 2026-12-16 |
 | 7b4. `api-gateway` | ✅ Done, synced 2026-12-16: PR 1 merged #189 (the gateway on :5000, Runs trimmed and on :5600, the scripts, e2e `runs_slow_start` and `runs_down`; the full e2e batch and a bot run of The Descent through the gateway pass; spec section 8); PR 2 merged #190 (Grafana `gateway.json`, the Overview's gateway tiles, alerts `GatewayDown` and `GatewayUpstreamUnreachable` with promtool tests, the unavailable series created at 0 (D6), the docs; spec section 9) | |
 | 7c. `data-lake` | ⬜ Not started | |
-| 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots; Redis per service added 2026-12-16). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
+| 8a. `redis-per-service` | ⬜ Not started (2026-12-16, user: the first part of 8, before its load runs) | |
+| 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots; Redis per service added 2026-12-16, moved to 8a the same day). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
 | 9. `ruleset-versioning` | ⬜ Not started | |
 | 10. `cleanup` | ⬜ Not started (collecting notes) | |
 
@@ -424,6 +426,9 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   Analytics, the one store the teams still share. Split it per service in 8, and add caches in front of other services
   only where the load runs show a hot read path.
 - 2026-12-16: 7b4 `api-gateway` merged (#189, #190) and synced; removed from "Next up", where 7c `data-lake` is next.
+- 2026-12-16: slice 8a `redis-per-service` added after 7c and before 8 (user): one Redis per service, a shared cache-aside
+  helper with hit and miss metrics, and a candidate cache or two per service, so 8's load runs measure the misses and the
+  caches are adjusted by the numbers. Replaces the Redis bullet added to 8 earlier the same day.
 
 
 ## Design tuning: any time, not just in breaks
@@ -1153,6 +1158,25 @@ database), never into a recreated live topic: a consumer's watermark starts fres
 there would apply twice once their receipts are purged. The same rule prevents `topic-ids` L4 and L5: copied into a live topic faster
 than a running consumer fetches, facts below its old position are never read.
 
+### 8a. `redis-per-service`
+Added 2026-12-16 (user): the first part of 8, so its load runs can measure how often each service's cache misses and the
+caches can be adjusted. Today one Redis instance is shared by the gateway (rate limits, presence), Runs (run and battle
+caches, locks, floor read model, verdict cache) and Analytics (leaderboards): the one store the teams still share, so one
+service's memory pressure or a flush reaches the others.
+- **One Redis per service** that uses one (the gateway, Runs, Analytics, and Economy, Inbox and Challenges once they cache):
+  compose, the dev stack, e2e, an exporter each, Grafana. Each service's data moves with no correctness lost (Redis is
+  never the source of correctness, so a cold start is enough).
+- **A shared cache-aside helper in `Rpg.Hosting`** (the pattern of Runs' run cache): read Redis, on a miss or an error
+  read Postgres and fill, delete the entry on the service's own write (or on the fact that changes it), and
+  `rpg_cache_requests_total{cache, result}` (`hit`, `miss`, `error`; `cache` a fixed name, never an id).
+- **One or two candidate caches per service**, where the game polls most: for example the Inbox's main-menu summary,
+  Economy's wallet and catalog, Challenges' progress. Each with its Postgres fallback tested like scenario 4 (Redis
+  flushed or down). A cache only answers reads: a decision (a purchase's balance, a claim) still reads Postgres.
+- **Grafana:** a hit ratio per cache, on the Overview and each team's dashboard, ready for 8's runs.
+Open for its spec: the candidate caches and their TTLs, how each is invalidated (the service's own write or the fact it
+consumes), one instance per service or a shared one with ACL users per service if a reason appears, the move of the
+current keys.
+
 ### 8. `load-and-chaos`
 Locust profiles (`/stress`); scripted chaos runs for scenarios 2, 3, 4; **scenario 7** (spike → backpressure →
 recovery in Grafana). This is the demo. Locust also trips the 2b rate limiter, and a slow verifier pool shows up as
@@ -1164,13 +1188,8 @@ spike and the recovery time. Every step of the target architecture is then measu
 RabbitMQ and on Kafka, measured 2026-11-30 (spec `kafka-jobs` 5.4). Locust and the full chaos runs stay here.
 - **From slice 7 (user, 2026-12-13):** two replicas behind a load balancer (moved from 7, spec `live-dashboard` L14).
 - **From slice 6 (user, 2026-12-13):** decide on Tempo 3.x only if these runs need it (spec `observability` D9).
-- **Redis per service (user, 2026-12-16).** Today one Redis instance is shared by the gateway (rate limits, presence),
-  Runs (run and battle caches, locks, floor read model, verdict cache) and Analytics (leaderboards): the one store the
-  teams still share, so one service's memory pressure or a flush reaches the others. Give each service that uses Redis
-  its own instance (compose, the dev stack, exporters, Grafana), or decide on one shared instance with an ACL user and key
-  prefix per service, and say why. Caches in front of Economy, Inbox or Challenges only where these runs show a hot read
-  path (for example Inbox polling or wallet reads), each with its Postgres fallback tested like scenario 4; Redis stays
-  never the source of correctness.
+- **Redis per service and the caches: slice 8a** (user, 2026-12-16), built before these runs; the runs measure each
+  cache's hit ratio, and a cache that does not earn its keep is removed.
 - **Consideration: verifier cost per battle.** Measured 2026-10-21 on the ult fixture battles (headless 4.7.2 mono):
   one state hash 0.3–0.4 ms, so the per-party-action checkpoints took ~5 ms of a ~12 ms simulation (30–50%). Almost
   all of it is GDScript building the canonical text, not the SHA-256. **1c4b removed them** (one final hash per
