@@ -23,6 +23,7 @@ public static class SpikeScrape
 
     private const string Api = "job=\"rpg-game-server-api\"";
     private const string Worker = "job=\"rpg-verifier-worker\"";
+    private const string Gateway = "job=\"rpg-gateway\"";
 
     /// <summary>The load factor at sample <paramref name="i"/>: 1, then 5 from minute 10 to 20.</summary>
     private static double Load(int i) => i is >= 40 and < 80 ? 5 : 1;
@@ -39,7 +40,7 @@ public static class SpikeScrape
     private static readonly double[] Buckets = [0.01, 0.1, 1, 10, 100, double.PositiveInfinity];
 
     private static readonly string[] Jobs =
-        ["rpg-game-server-api", "rpg-verifier-worker", "rpg-economy", "rpg-inbox", "rpg-challenges", "rpg-analytics"];
+        ["rpg-gateway", "rpg-game-server-api", "rpg-verifier-worker", "rpg-economy", "rpg-inbox", "rpg-challenges", "rpg-analytics"];
 
     private static IEnumerable<Counter> Counters()
     {
@@ -57,6 +58,8 @@ public static class SpikeScrape
         yield return new("kafka_server_brokertopicmetrics_bytesout", "job=\"kafka\",topic=\"verify.steps\"", i => 2000 * Load(i));
         // Spec data-retention 5: retention keeps going through the spike (small batches, a pause, a budget).
         yield return new("rpg_retention_rows", "job=\"rpg-economy\",service=\"economy\",rule=\"processed_events\",result=\"deleted\"", _ => 2);
+        // Spec api-gateway 5.3: during the spike a slow Runs is not reached on some requests (the gateway's own 503 1501).
+        yield return new("rpg_proxy_unavailable", $"{Gateway},cluster=\"runs\",status=\"503\"", i => 0.02 * (Load(i) - 1));
     }
 
     /// <summary>Cumulative values the exporter publishes as gauges (postgres-exporter's counters have no _total).</summary>
@@ -86,8 +89,8 @@ public static class SpikeScrape
             yield return new("rpg_outbox_oldest_unpublished_age_seconds", $"job=\"{job}\",destination=\"kafka\"", i => Backlog(i) / 10);
         }
 
-        yield return new("rpg_players_online", Api, i => 20 * Load(i));
-        yield return new("rpg_players_in_battle", Api, i => 8 * Load(i));
+        yield return new("rpg_players_online", Gateway, i => 20 * Load(i));   // spec api-gateway GW6: presence is the gateway's
+        yield return new("rpg_players_in_battle", Gateway, i => 8 * Load(i));
         yield return new("rpg_runs_in_progress", Api, i => 15 * Load(i));
         yield return new("pg_stat_activity_count", "job=\"postgres\",datname=\"rpg_db\",state=\"active\"", i => 3 * Load(i));
         yield return new("pg_stat_activity_count", "job=\"postgres\",datname=\"rpg_db\",state=\"idle\"", _ => 10);

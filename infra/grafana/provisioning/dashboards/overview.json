@@ -237,10 +237,10 @@
       "id": 7,
       "type": "stat",
       "title": "Up",
-      "description": "1 when Prometheus can scrape the service. The Down alerts (RunsApiDown, VerifierDown, EconomyDown, InboxDown, ChallengesDown, KeycloakDown) fire on these.",
+      "description": "1 when Prometheus can scrape the service. The Down alerts (GatewayDown, RunsApiDown, VerifierDown, EconomyDown, InboxDown, ChallengesDown, KeycloakDown) fire on these.",
       "gridPos": {
         "h": 4,
-        "w": 24,
+        "w": 16,
         "x": 0,
         "y": 16
       },
@@ -298,10 +298,137 @@
       }
     },
     {
+      "id": 31,
+      "type": "stat",
+      "title": "Gateway",
+      "description": "Spec api-gateway 5.3: every player call passes the gateway (:5000). Down, every call fails while the services keep consuming (GatewayDown, critical).",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(up{job=\"rpg-gateway\"})",
+          "legendFormat": "gateway"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "down",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "up",
+                  "color": "green"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "links": [
+        {
+          "title": "Gateway",
+          "url": "/d/rpg-gateway"
+        }
+      ]
+    },
+    {
+      "id": 32,
+      "type": "stat",
+      "title": "Service unreachable (503 / min)",
+      "description": "Spec api-gateway GW7: the 503 1501 the gateway answered itself because a service could not be reached, every cluster together. A service's own 503 is not counted here; 504 and 502 are on the Gateway dashboard. GatewayUpstreamUnreachable fires per cluster at 5 in 5 minutes.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(rpg_proxy_unavailable_total{status=\"503\"}[5m])) * 60",
+          "legendFormat": "503 / min"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "links": [
+        {
+          "title": "Gateway",
+          "url": "/d/rpg-gateway"
+        }
+      ]
+    },
+    {
       "id": 8,
       "type": "timeseries",
       "title": "Requests per second, by service",
-      "description": "Every HTTP request a service served, the health probes left out (the API's include the proxied economy, inbox and challenge paths, which the target service counts again).",
+      "description": "Every HTTP request a service served, the health probes left out. The gateway (rpg-gateway) counts every player request once; the service it forwards to counts it again (Runs, Economy, the Inbox, Challenges).",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -636,7 +763,7 @@
       "id": 16,
       "type": "timeseries",
       "title": "Players online, in battle, runs in progress",
-      "description": "Presence (seen in the last 5 minutes, a Battle heartbeat in the last 2) and the Active runs in Postgres.",
+      "description": "Presence, kept by the gateway since spec api-gateway GW6 (seen in the last 5 minutes, a Battle heartbeat in the last 2), and the Active runs in Runs' Postgres.",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -646,12 +773,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(rpg_players_online)",
+          "expr": "max(rpg_players_online{job=\"rpg-gateway\"})",
           "legendFormat": "online"
         },
         {
           "refId": "B",
-          "expr": "max(rpg_players_in_battle)",
+          "expr": "max(rpg_players_in_battle{job=\"rpg-gateway\"})",
           "legendFormat": "in battle"
         },
         {
@@ -667,6 +794,10 @@
         "overrides": []
       },
       "links": [
+        {
+          "title": "Gateway",
+          "url": "/d/rpg-gateway"
+        },
         {
           "title": "Runs and verification",
           "url": "/d/rpg-run-verification"

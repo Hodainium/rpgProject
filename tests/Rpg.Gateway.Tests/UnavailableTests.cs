@@ -57,8 +57,9 @@ public class UnavailableTests(RedisFixture redis)
             }
         }
 
-        var metrics = await Scrape.UntilAsync(factory, text => text.Contains("rpg_proxy_unavailable_total{"));
-        Assert.Equal("1", Scrape.Value(metrics, "rpg_proxy_unavailable_total", $"cluster=\"{down}\"", "status=\"503\"", "error=\"request\""));
+        var metrics = await Scrape.UntilAsync(factory, text => Scrape.NonZero(text, "rpg_proxy_unavailable_total").Count > 0);
+        Assert.Equal("1", Scrape.Value(metrics, "rpg_proxy_unavailable_total", $"cluster=\"{down}\"", "status=\"503\""));
+        Assert.Single(Scrape.NonZero(metrics, "rpg_proxy_unavailable_total"));   // that cluster's 503 only
     }
 
     /// <summary>F13: whatever a service answers itself, its own 503 1501 included, is passed through unchanged.</summary>
@@ -95,7 +96,7 @@ public class UnavailableTests(RedisFixture redis)
         Assert.Equal(HttpStatusCode.NotFound, challenges.StatusCode);
         Assert.Empty(await challenges.Content.ReadAsByteArrayAsync(Ct));
         var metrics = await Scrape.UntilAsync(factory, text => text.Contains("route=\"challenges\""));
-        Assert.DoesNotContain("rpg_proxy_unavailable_total{", metrics);   // none was the gateway's own
+        Assert.Empty(Scrape.NonZero(metrics, "rpg_proxy_unavailable_total"));   // none was the gateway's own
         Assert.Equal("1", Scrape.Value(metrics, "rpg_proxy_requests_total", "route=\"inbox\"", "status_class=\"5xx\""));
     }
 
@@ -119,8 +120,8 @@ public class UnavailableTests(RedisFixture redis)
         Assert.Contains("\"title\":\"Runs timed out\"", problem);
         Assert.DoesNotContain("errorCode", problem);
         Assert.Single(upstreams.Runs.Requests);   // it reached Runs
-        var metrics = await Scrape.UntilAsync(factory, text => text.Contains("rpg_proxy_unavailable_total{"));
-        Assert.Equal("1", Scrape.Value(metrics, "rpg_proxy_unavailable_total", "cluster=\"runs\"", "status=\"504\"", "error=\"request_timed_out\""));
+        var metrics = await Scrape.UntilAsync(factory, text => Scrape.NonZero(text, "rpg_proxy_unavailable_total").Count > 0);
+        Assert.Equal("1", Scrape.Value(metrics, "rpg_proxy_unavailable_total", "cluster=\"runs\"", "status=\"504\""));
     }
 
     /// <summary>F3b: reached, and the connection broke before an answer → 502, no errorCode, no Retry-After.</summary>
@@ -140,8 +141,8 @@ public class UnavailableTests(RedisFixture redis)
         var problem = await response.Content.ReadAsStringAsync(Ct);
         Assert.Contains("\"title\":\"Economy failed\"", problem);
         Assert.DoesNotContain("errorCode", problem);
-        var metrics = await Scrape.UntilAsync(factory, text => text.Contains("rpg_proxy_unavailable_total{"));
-        Assert.NotNull(Scrape.Value(metrics, "rpg_proxy_unavailable_total", "cluster=\"economy\"", "status=\"502\""));
+        var metrics = await Scrape.UntilAsync(factory, text => Scrape.NonZero(text, "rpg_proxy_unavailable_total").Count > 0);
+        Assert.Equal("1", Scrape.Value(metrics, "rpg_proxy_unavailable_total", "cluster=\"economy\"", "status=\"502\""));
     }
 
     /// <summary>GW7 (a): refused → 503 1501 and the service saw nothing (it was stopped before the call).</summary>
@@ -180,8 +181,8 @@ public class UnavailableTests(RedisFixture redis)
         Assert.Contains($"\"errorCode\":{ApiErrors.ServiceUnavailable}", await response.Content.ReadAsStringAsync(Ct));
         Assert.Equal(TimeSpan.FromSeconds(5), response.Headers.RetryAfter?.Delta);
         Assert.Empty(upstreams.AllRequests);
-        var metrics = await Scrape.UntilAsync(factory, text => text.Contains("rpg_proxy_unavailable_total"));
-        Assert.NotNull(Scrape.Value(metrics, "rpg_proxy_unavailable_total", "cluster=\"runs\"", "status=\"503\""));
+        var metrics = await Scrape.UntilAsync(factory, text => Scrape.NonZero(text, "rpg_proxy_unavailable_total").Count > 0);
+        Assert.Equal("1", Scrape.Value(metrics, "rpg_proxy_unavailable_total", "cluster=\"runs\"", "status=\"503\""));
     }
 
     /// <summary>The gateway's client settings, but a connect that never completes (only the connect timeout ends it).</summary>
@@ -226,7 +227,7 @@ public class UnavailableTests(RedisFixture redis)
 
         using var after = await http.GetAsync("/api/v1/wallet", Ct);
         var metrics = await Scrape.UntilAsync(factory, text => text.Contains("route=\"economy\""));
-        Assert.DoesNotContain("rpg_proxy_unavailable_total{", metrics);
+        Assert.Empty(Scrape.NonZero(metrics, "rpg_proxy_unavailable_total"));
         Assert.Null(Scrape.Value(metrics, "rpg_proxy_requests_total", "route=\"runs\""));
     }
 

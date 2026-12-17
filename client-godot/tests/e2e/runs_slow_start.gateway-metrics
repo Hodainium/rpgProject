@@ -1,2 +1,2 @@
 rpg_proxy_unavailable_total\{[^}]*cluster="runs"[^}]*status="504"[^}]*\} 1( |$)
-! rpg_proxy_unavailable_total\{[^}]*cluster="runs"[^}]*status="50[23]"
+! rpg_proxy_unavailable_total\{[^}]*cluster="runs"[^}]*status="50[23]"[^}]*\} [1-9]

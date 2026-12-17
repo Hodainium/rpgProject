@@ -1,6 +1,6 @@
 # Spec: api-gateway: a thin YARP gateway in front of every service
 
-Slice 7b4 (roadmap "Next up" 1, before 7c `data-lake`; decided 2026-12-16, user). Status: **spec, approved 2026-12-16 (user; Q1-Q3 and the 503/504/502 split decided); ready for `/implement`**.
+Slice 7b4 (roadmap "Next up" 1, before 7c `data-lake`; decided 2026-12-16, user). Status: **PR 1 merged (#189, 2026-12-16, section 8); PR 2 (observability and docs) built 2026-12-16 on `feat/api-gateway-observability` (section 9)**. Spec approved 2026-12-16 (user; Q1-Q3 and the 503/504/502 split decided).
 Replaces the proxy decision of `economy-split` E2 (and its copies, `player-inbox` I11 and `challenges` J13): the game still
 has one base URL, but the edge stops living inside Runs.
 
@@ -81,7 +81,7 @@ Analytics (the staff dashboard keeps reaching it directly, same origin; section 
    back as it is and counts `rpg_proxy_requests_total{route="economy", status}`.
 9. **The service fails** and no byte of the answer was sent (GW7): not reachable → 503 1501 with `Retry-After: 5`;
    reached but no answer within `ActivityTimeout` → 504; reached and the connection broke → 502. Each is counted in
-   `rpg_proxy_unavailable_total{cluster, error}`.
+   `rpg_proxy_unavailable_total{cluster, status}` (D6).
 
 ### 2.2 An upload (`POST /api/v1/runs/{id}/actions`, Brotli)
 Steps 1-6 as above (bucket `actions`, taken before any body byte is forwarded). Step 7 streams the compressed bytes to
@@ -205,7 +205,7 @@ the gateway passes them through like any answer.
 | Metric | Type | Labels | Notes |
 |---|---|---|---|
 | `rpg_proxy_requests_total` | counter | `route` (the `MetricRoute` values of 3.1), `status_class` (`2xx` …; D2) | **Moved** from Runs, same name; gains `runs` and `runs-admin`, and `economy-admin` splits from `economy` (Q2, decided). Never a path with an id |
-| `rpg_proxy_unavailable_total` | counter | `cluster`, `status` (503, 504, 502), `error` (YARP's `ForwarderError` name: `request`, `request_timed_out`, `response_body`, …; bounded enum) | New: each 503, 504 or 502 the gateway made itself, and why |
+| `rpg_proxy_unavailable_total` | counter | `cluster`, `status` (503, 504, 502); ~~`error`~~ (D6: dropped; YARP's `ForwarderError` name is in the gateway's warning log line) | New: each 503, 504 or 502 the gateway made itself. **D6:** every cluster's three series are created at 0 when the gateway starts and when its route table reloads |
 | `rpg_rate_limited_total` | counter | `bucket` | Moved |
 | `rpg_auth_rejected_total`, `rpg_auth_forbidden_total` | counter | `reason`, `role` | The shared `IAuthMetrics`, now also from the gateway |
 | `rpg_cache_errors_total` | counter | `operation` (`ratelimit`, `zadd`) | Moved with their callers |
@@ -237,8 +237,8 @@ graph shows `rpg-gateway` → each service. Health and metrics are not traced (`
   its paths". Description: if that service's own down alert (`RunsApiDown`, `EconomyDown`, `InboxDown`, `ChallengesDown`)
   fires too, it is the same outage, seen from the players' side; if not, the service is up but the gateway cannot reach
   it: check the cluster's address in the gateway's settings, the network, and the service's latency against the
-  cluster's `ActivityTimeout` (`rpg_proxy_unavailable_total` by `status` and `error` tells which: 503 not reachable, 504 too
-  slow, 502 broken). Five failures, as
+  cluster's `ActivityTimeout` (`rpg_proxy_unavailable_total` by `status` tells which: 503 not reachable, 504 too
+  slow, 502 broken; D6: the gateway's warning log line and the trace say why). Five failures, as
   `EconomyUnreachable` counts, so one slow request is no outage. It deliberately does **not** hide itself while the down
   alert fires: two alerts for one outage are accepted (the stack has no Alertmanager, so nothing is paged; if one comes,
   an inhibition rule groups them, not the expression). `ApiErrorRate{job="rpg-gateway"}` may fire as well; it stays as
@@ -262,7 +262,7 @@ tokens from the shared `TestTokens` key, moved to a small shared test helper or 
 | T9 | `SlowService_504_AfterActivityTimeout_NoRetryAfter`, `ConnectionBroken_502`, `Refused_503_1501_NothingSent` (the stand-in saw no request), `ClientGone_NoAnswer_NotCountedUnavailable` | GW7, F3, F3b, F8 |
 | T10 | `NoRetry_OneUpstreamRequestPerRequest` (the stand-in fails the first connection) | GW8, F14 |
 | T11 | `Presence_TouchedForEveryCluster`, `Presence_NotForAnonymous`, `Heartbeat_204_And_400`, `Heartbeat_WorksWithRunsDown`, `Gauges_OnlineAndInBattle` | GW6 (moved from `RunAuthorityTests.Gauges_PresenceAndRuns`, the presence half) |
-| T12 | `Metrics_RouteLabels_Bounded` (only 3.1's `MetricRoute` values and the known `ForwarderError` names appear), `Trace_ParentForwarded` (the stand-in sees a `traceparent` whose trace id is the gateway's span's) | Section 5 |
+| T12 | `Metrics_RouteLabels_Bounded` (only 3.1's `MetricRoute` values appear; D6: no `error` label), `Trace_ParentForwarded` (the stand-in sees a `traceparent` whose trace id is the gateway's span's) | Section 5 |
 | T13 | `Ready_WithRedisDown_Degraded`, `Ready_WithEveryUpstreamDown_StillReady` | GW10 |
 
 ### 6.2 `tests/Rpg.GameServerApi.Tests` (Runs)
@@ -400,3 +400,65 @@ was verified, Runs' own answer passed through).
   of the verifier (`VerifierOptions`, `appsettings.json`) moves to `:5600` (GW9: the internal calls go to Runs directly;
   on :5000 the gateway answers `/internal/**` 404); `tools/load_baseline.sh` scrapes Runs' `/metrics` on :5600 (the bots
   keep :5000); `tools/dev_stack.bat`, `dev_stack_start.bat` and `load_report.py` comments.
+
+## 9. Implementation notes (PR 2, `feat/api-gateway-observability`)
+
+**Built (5.3):**
+- **`infra/grafana/provisioning/dashboards/gateway.json`** (uid `rpg-gateway`, title Gateway, tags `rpg`, `gateway`), three
+  rows. *Traffic and latency:* requests per minute by `route` and `status_class` (`rpg_proxy_requests_total`, D2); the
+  exact codes per route (`http_server_request_duration_seconds_count{job="rpg-gateway"}` by `http_route` and
+  `http_response_status_code`, the probes and `/metrics` left out: the edge's own 401, 403, 429, 413 and 404 show here);
+  edge latency p50 / p95 / p99 per route (exemplars on p95); upstream latency p95 per service
+  (`http_client_request_duration_seconds{job="rpg-gateway"}` by `server_address` and `server_port`: in dev every service is
+  on 127.0.0.1, so the port tells them apart; Keycloak's JWKS fetches appear there too). *Answers the gateway made itself:*
+  503 / 504 / 502 by `cluster` and `status`, only the series above 0 (D6); 429 by bucket; 401 by reason and 403 by role at the edge (linked to
+  Identity). *Presence and Redis:* the two presence gauges; Redis health and its `ratelimit` / `zadd` errors. Panels that
+  break down by team link to the four team dashboards.
+- **Overview:** the Up stat narrows to 16 columns; beside it a **Gateway** stat (`max(up{job="rpg-gateway"})`) and a
+  **Service unreachable (503 / min)** stat (`sum(rate(rpg_proxy_unavailable_total{status="503"}[5m])) * 60`: a real 0
+  before any 503, the series existing from the start, D6), both linked to the Gateway dashboard. The players panel reads `job="rpg-gateway"` and links to it too. Texts updated: the Up stat names
+  `GatewayDown`; requests per service says the gateway counts every player request once and the service again.
+- **`runs_verification.json`:** "Refused requests" keeps only the bodies refused (renamed "Request bodies refused");
+  "Dependency health and proxied requests" keeps only the health (renamed "Dependency health"); both say where the moved
+  series are now. Identity is unchanged (its 401 / 403 sums now include the gateway's, which is where most refusals happen).
+- **Alerts (`alerts.yml`, new group `gateway`):** `GatewayDown` (`up{job="rpg-gateway"} == 0` for 1 m, critical) and
+  `GatewayUpstreamUnreachable` (`sum by (cluster) (increase(rpg_proxy_unavailable_total[5m])) >= 5` for 2 m, critical; the
+  summary and description of 5.3). `RunsApiDown` now says :5600 and that the gateway answers the run paths 503 1501 while
+  the wallet, cards, packs, inbox and challenges keep working. The redrive texts of `EconomyPayoutsParked`, `InboxParked`
+  and `ChallengesParked` say the gateway (not the API) forwards the call.
+- **promtool (`alerts.test.yml`):** `GatewayDown` fires at 4 m and resolves; `GatewayUpstreamUnreachable` at the real
+  scrape interval (5 s), the series starting at 0 as the gateway creates them (D6): the `runs` cluster's fifth 503 fires it after its 2 m, named `cluster: runs`, at the same time as
+  `RunsApiDown` (its new text); the `economy` cluster's four 504s never fire; it resolves once the failures leave the window.
+  The `RunsApiDown` and trace tests' Runs instance moved to `:5600`.
+- **Tests:** `SpikeScrape` adds the `rpg-gateway` job (up, memory, requests), moves the presence gauges to it and adds a
+  few gateway 503s during the spike, so `Overview_queries_return_series` covers the new tiles; `not_graphed.md` drops
+  `rpg_proxy_unavailable_total` (graphed and alerted now: `Every_instrument_is_graphed_or_listed` would fail on it).
+- **Docs:** the system map gains the `src/Rpg.Gateway/` row and the Runs row's move note; CLAUDE.md gains the gateway row,
+  and the Runs row loses presence, rate limits and the proxies (24 402 bytes, under the 24 KB of `RepoDocsTests`), the
+  EconomyApi row says "through the gateway"; `README.md` adds the gateway to the stack, the architecture diagram, the
+  layout and the dev-stack ports; the roadmap marks 7b4's PRs.
+
+**D6 (user, 2026-12-16): `rpg_proxy_unavailable_total` loses its `error` label, and its series exist from the start.**
+Found while writing `GatewayUpstreamUnreachable`: the counter's series for a label set was created by its first failure,
+already at 1, so `increase()` never saw that failure and a cluster's first outage since the gateway started fired at the
+sixth, not the fifth. The fix Prometheus recommends is to create the known label sets at 0; with YARP's `ForwarderError`
+as a label that meant about 20-25 (status, error) pairs per cluster, kept in step with the classifier by hand. So:
+- **Labels `cluster`, `status` only.** The status already says what happened (503 not reached, 504 too slow, 502 broken).
+  Why (YARP's error and the exception) moves to a **warning log line** in `ServiceUnavailableMiddleware`
+  ("Gateway answered {Status} for cluster {Cluster}: {Error}", with the exception): YARP's own line is Information and the
+  gateway filters `Yarp` at Warning. The HttpClient span of the trace carries the exception too. Lost: the finer reason
+  inside a status (refused vs name not resolved vs connect timeout vs no destination; broken headers vs body) in Grafana.
+- **Precreated:** `GatewayMetrics.PrecreateUnavailable` adds 0 for every cluster of YARP's loaded route table × 503, 504,
+  502 (12 series today), from `UnavailableSeries.PrecreateUnavailableSeries`: once the host has started
+  (`ApplicationStarted`: OpenTelemetry's meter listener starts with the host, and a measurement taken before it is dropped,
+  found by the test) and again on every reload of the route table (`ChangeToken.OnChange` on the config provider). A
+  restart starts the counters at 0 again, which Prometheus reads as a counter reset.
+- **Changed with it:** the gateway tests (`UnavailableTests`, `BodyCapTests`, T12) look for values above 0 instead of a
+  series' absence (`Scrape.NonZero`); new `UnavailableSeries_PrecreatedAtZero` (all 12 at 0 before any request) and
+  `UnavailableSeries_PrecreatedForAClusterAddedByReload`; e2e `runs_slow_start.gateway-metrics` refuses a 503 or 502 above 0
+  (its zero series would match the old line); the dashboard, the Overview stat (no `or vector(0)`), the alert's comment
+  and description, `SpikeScrape` and the promtool series lose `error`.
+
+**Results (2026-12-16):** `Rpg.Gateway.Tests` 44/44 after D6; e2e `runs_slow_start` and `runs_down` pass after D6; `Rpg.Hosting.Tests` 94/94 (dashboards parse, every metric exists, every instrument graphed or
+listed, every query parses in the pinned Prometheus, the Overview's queries return series for the spike, promtool on
+`alerts.test.yml`); the whole .NET suite 1778/1778 before D6. The Godot suite was not run: PR 2 changes no game code (under `client-godot/` only the e2e expectation file of D6).

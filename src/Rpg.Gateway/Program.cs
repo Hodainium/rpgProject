@@ -85,6 +85,9 @@ builder.AddRpgTelemetry(BuildInfo.ServiceName,
 
 var app = builder.Build();
 app.Services.GetRequiredService<GatewayMetrics>();   // the instruments exist before the first scrape
+// Spec api-gateway D6: every cluster's 503/504/502 series at 0 before its first failure. Once the host has started: OpenTelemetry's
+// meter listener starts with it, and a measurement taken before that is dropped.
+app.Lifetime.ApplicationStarted.Register(app.Services.PrecreateUnavailableSeries);
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();

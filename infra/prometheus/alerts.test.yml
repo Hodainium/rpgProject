@@ -226,7 +226,7 @@ tests:
         job: rpg-inbox
       exp_annotations:
         summary: The Inbox parked a fact
-        description: "A fact failed for its content: it is in inbox_parked_events (reason, attempts) and on inbox.dlq, and its prompt or mail is missing. Fix the cause, then POST /api/v1/admin/inbox/redrive (ops-admin; the API forwards it to the Inbox)."
+        description: "A fact failed for its content: it is in inbox_parked_events (reason, attempts) and on inbox.dlq, and its prompt or mail is missing. Fix the cause, then POST /api/v1/admin/inbox/redrive (ops-admin; the gateway forwards it to the Inbox)."
   - eval_time: 4m
     alertname: InboxParked
     exp_alerts: []
@@ -351,14 +351,14 @@ tests:
         job: rpg-challenges
       exp_annotations:
         summary: Challenges parked a run fact
-        description: "A fact failed for its content: it is in challenge_parked_events (reason, attempts) and on challenges.dlq, and the progress it carried is missing. Fix the cause, then POST /api/v1/admin/challenges/redrive (ops-admin; the API forwards it to Challenges); a fact counted since is a duplicate."
+        description: "A fact failed for its content: it is in challenge_parked_events (reason, attempts) and on challenges.dlq, and the progress it carried is missing. Fix the cause, then POST /api/v1/admin/challenges/redrive (ops-admin; the gateway forwards it to Challenges); a fact counted since is a duplicate."
   - eval_time: 6m
     alertname: ChallengesParked
     exp_alerts: []
 # Spec observability O13.
 - interval: 1m
   input_series:
-  - series: up{job="rpg-game-server-api",instance="host.docker.internal:5000"}
+  - series: up{job="rpg-game-server-api",instance="host.docker.internal:5600"}
     values: 1 1 0 0 0 1x5
   alert_rule_test:
   - eval_time: 2m
@@ -370,10 +370,10 @@ tests:
     - exp_labels:
         severity: critical
         job: rpg-game-server-api
-        instance: host.docker.internal:5000
+        instance: host.docker.internal:5600
       exp_annotations:
         summary: The Runs API is down
-        description: "Prometheus cannot scrape Rpg.GameServerApi (:5000). Server-mode players cannot start runs, upload, reach the stairs or end a run; the proxied economy, inbox and challenge paths are down with it. Check the service, its Postgres and Redis."
+        description: "Prometheus cannot scrape Rpg.GameServerApi (:5600). Server-mode players cannot start runs, upload, reach the stairs or end a run: the gateway answers the run paths 503 1501 (a run start waits, uploads stay queued and retry). The wallet, cards, packs, inbox and challenges keep working. Check the service, its Postgres and Redis."
   - eval_time: 7m
     alertname: RunsApiDown
     exp_alerts: []
@@ -542,7 +542,7 @@ tests:
     values: 1x20
   - series: http_server_request_duration_seconds_count{job="rpg-game-server-api",http_route="/api/v1/runs/{runId}/actions",http_response_status_code="200"}
     values: 0+100x20
-  - series: rpg_trace_export_enabled{job="rpg-game-server-api",instance="host.docker.internal:5000"}
+  - series: rpg_trace_export_enabled{job="rpg-game-server-api",instance="host.docker.internal:5600"}
     values: 1x20
   - series: traces_spanmetrics_calls_total{service="rpg-game-server-api",span_name="POST /api/v1/runs/{runId}/actions",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET",source="tempo"}
     values: 0+100x20
@@ -735,4 +735,67 @@ tests:
         description: "A consumer of rpg-analytics has been holding its partitions for about two minutes because the broker will not say a fact topic's id (the describe fails or times out). Nothing is handled, skipped or committed meanwhile; it retries with backoff (1 s doubling to 30 s) and resumes on its own. Check the broker (reachable, the topic exists, the consumer may describe it) and the service's logs (cannot learn the id of …)."
   - eval_time: 15m
     alertname: FactTopicIdUnknown
+    exp_alerts: []
+# Spec api-gateway 5.3 (PR 2): GatewayDown fires after a minute and resolves.
+- interval: 1m
+  input_series:
+  - series: up{job="rpg-gateway",instance="host.docker.internal:5000"}
+    values: 1 1 0 0 0 1x5
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: GatewayDown
+    exp_alerts: []
+  - eval_time: 4m
+    alertname: GatewayDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        job: rpg-gateway
+        instance: host.docker.internal:5000
+      exp_annotations:
+        summary: The gateway is down
+        description: "Prometheus cannot scrape Rpg.Gateway (:5000). Every player call fails (a refused connection: the game goes offline); the services keep consuming, so verification, payouts, challenges and the inbox carry on and catch up. Check the gateway's process and log. Redis is never the cause (it only degrades the gateway)."
+  - eval_time: 7m
+    alertname: GatewayDown
+    exp_alerts: []
+# GatewayUpstreamUnreachable (Q3): scraped every 5 s as in prometheus.yml; the series start at 0, as the gateway creates them at
+# startup (D6). Runs is down from 2m05s and the gateway answers its cluster five 503s, the first one counted; Economy's cluster sees four (one short of the threshold) and never fires. The cluster is named, the alert
+# fires together with RunsApiDown (the same outage from the players' side, accepted), and resolves once the failures leave the
+# 5-minute window.
+- interval: 5s
+  input_series:
+  - series: up{job="rpg-game-server-api",instance="host.docker.internal:5600"}
+    values: 1x24 0x100
+  - series: rpg_proxy_unavailable_total{job="rpg-gateway",cluster="runs",status="503"}
+    values: 0x24 1 2 3 4 5 5x100
+  - series: rpg_proxy_unavailable_total{job="rpg-gateway",cluster="economy",status="504"}
+    values: 0x24 1 2 3 4 4x100
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: GatewayUpstreamUnreachable
+    exp_alerts: []
+  - eval_time: 4m
+    alertname: GatewayUpstreamUnreachable
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: GatewayUpstreamUnreachable
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        cluster: runs
+      exp_annotations:
+        summary: "The gateway cannot reach runs: players get 503 on its paths"
+        description: "If that service's own down alert (RunsApiDown, EconomyDown, InboxDown, ChallengesDown) fires too, it is the same outage, seen from the players' side. If not, the service is up but the gateway cannot reach it: check the cluster's address in the gateway's settings (ReverseProxy:Clusters), the network, and the service's latency against the cluster's ActivityTimeout. rpg_proxy_unavailable_total by status tells which: 503 not reachable, 504 too slow, 502 broken; the gateway's warning log line (Gateway answered … for cluster …) and the trace say why."
+  - eval_time: 6m
+    alertname: RunsApiDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        job: rpg-game-server-api
+        instance: host.docker.internal:5600
+      exp_annotations:
+        summary: The Runs API is down
+        description: "Prometheus cannot scrape Rpg.GameServerApi (:5600). Server-mode players cannot start runs, upload, reach the stairs or end a run: the gateway answers the run paths 503 1501 (a run start waits, uploads stay queued and retry). The wallet, cards, packs, inbox and challenges keep working. Check the service, its Postgres and Redis."
+  - eval_time: 8m
+    alertname: GatewayUpstreamUnreachable
     exp_alerts: []

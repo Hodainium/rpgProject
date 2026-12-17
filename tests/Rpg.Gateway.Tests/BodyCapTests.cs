@@ -44,7 +44,7 @@ public class BodyCapTests(RedisFixture redis)
 
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
         var metrics = await Scrape.UntilAsync(factory, text => text.Contains("rpg_proxy_requests_total{"));
-        Assert.DoesNotContain("rpg_proxy_unavailable_total{", metrics);   // the client's body, no service's failure
+        Assert.Empty(Scrape.NonZero(metrics, "rpg_proxy_unavailable_total"));   // the client's body, no service's failure
     }
 
     /// <summary>A compressed upload reaches the service with the same bytes and the same Content-Encoding: the gateway never inflates.</summary>

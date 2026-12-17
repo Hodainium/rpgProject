@@ -611,8 +611,8 @@
     {
       "id": 54,
       "type": "timeseries",
-      "title": "Refused requests: rate limited (429) and bodies refused",
-      "description": "Per minute: requests refused 429 by bucket (actions, runs, floors), and request bodies refused before the endpoint (unsupported_encoding, bad_body, too_large).",
+      "title": "Request bodies refused",
+      "description": "Per minute: request bodies refused before the endpoint (unsupported_encoding, bad_body, too_large). The per-player rate limits (429) are the gateway's since spec api-gateway GW4: see the Gateway dashboard.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -622,11 +622,6 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (bucket) (rate(rpg_rate_limited_total[5m])) * 60",
-          "legendFormat": "429 {{bucket}}"
-        },
-        {
-          "refId": "B",
           "expr": "sum by (reason) (rate(rpg_upload_refused_total[5m])) * 60",
           "legendFormat": "body refused: {{reason}}"
         }
@@ -671,8 +666,8 @@
     {
       "id": 56,
       "type": "timeseries",
-      "title": "Dependency health and proxied requests",
-      "description": "The API's health checks (1 healthy, 0.5 degraded, 0 unhealthy) and the requests it forwarded to Economy, the Inbox and Challenges per minute by status class.",
+      "title": "Dependency health",
+      "description": "The API's health checks (1 healthy, 0.5 degraded, 0 unhealthy). The requests forwarded to each service are the gateway's since spec api-gateway: see the Gateway dashboard.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -684,11 +679,6 @@
           "refId": "A",
           "expr": "rpg_dependency_health{job=\"rpg-game-server-api\"}",
           "legendFormat": "health: {{dependency}}"
-        },
-        {
-          "refId": "B",
-          "expr": "sum by (route, status_class) (rate(rpg_proxy_requests_total[5m])) * 60",
-          "legendFormat": "proxy {{route}} {{status_class}} / min"
         }
       ],
       "fieldConfig": {
