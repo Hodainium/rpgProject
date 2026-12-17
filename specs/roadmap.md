@@ -429,7 +429,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
 - 2026-12-16: slice 8a `redis-per-service` added after 7c and before 8 (user): one Redis per service, a shared cache-aside
   helper with hit and miss metrics, and a candidate cache or two per service, so 8's load runs measure the misses and the
   caches are adjusted by the numbers. The existing Redis becomes Runs' own; the gateway and Analytics get new ones.
-  Replaces the Redis bullet added to 8 earlier the same day.
+  Runs' caches are write-through with a versioned compare-and-set and a client version token, the catalogs cache-aside,
+  the wallet and owned cards not cached. Replaces the Redis bullet added to 8 earlier the same day.
 
 
 ## Design tuning: any time, not just in breaks
@@ -1168,15 +1169,32 @@ service's memory pressure or a flush reaches the others.
   compose, the dev stack, e2e, an exporter each, Grafana. **The existing Redis becomes Runs' own** (user, 2026-12-16):
   Runs keeps it and its keys as they are; the gateway (rate limits, presence) and Analytics (leaderboards) move to new
   instances of their own, starting cold (Redis is never the source of correctness, so a cold start is enough).
-- **A shared cache-aside helper in `Rpg.Hosting`** (the pattern of Runs' run cache): read Redis, on a miss or an error
-  read Postgres and fill, delete the entry on the service's own write (or on the fact that changes it), and
+- **Shared cache helpers in `Rpg.Hosting`**: write-through and cache-aside (below), the versioned compare-and-set, and
   `rpg_cache_requests_total{cache, result}` (`hit`, `miss`, `error`; `cache` a fixed name, never an id).
-- **One or two candidate caches per service**, where the game polls most: for example the Inbox's main-menu summary,
-  Economy's wallet and catalog, Challenges' progress. Each with its Postgres fallback tested like scenario 4 (Redis
-  flushed or down). A cache only answers reads: a decision (a purchase's balance, a claim) still reads Postgres.
+- **Which strategy where (user, 2026-12-16; never write-behind: Redis would hold the only copy until a flush):**
+
+  | Cache | Strategy |
+  |---|---|
+  | Runs: run summary, verdicts, floor read model | **Write-through** after the Postgres commit, with a **versioned compare-and-set** (below) and versioned "voided" markers on a rollback. The run summary moves from cache-aside to this. The client sends the run's change counter it last saw (a version token); Redis answers if its copy is at least that, otherwise Postgres answers and refreshes Redis. |
+  | Economy's card catalog and pack types; Challenges' catalog | **Cache-aside**, deleted on an admin change: the same for every player, read-mostly. |
+  | Economy's wallet and owned cards | **No cache.** Read only when a screen opens or after the player's own action (the game never polls `GET /wallet`), one indexed row in Economy's own Postgres, and a balance must never be stale. 8 measures their request rate and Postgres latency; a cache, with an account-version token, only if those numbers ask for it. |
+  | Inbox's main-menu summary | A candidate (the menu polls it); its spec decides. |
+
+- **The version rules** (user, 2026-12-16, the six points agreed): (1) the compare-and-set is one Lua script, never a
+  `GET` then a `SET`; (2) write-through is not atomic with Postgres, so a failed cache write trips the breaker and readers
+  go to Postgres (as `VerdictCache.Trip` today); (3) an evicted or expired key loses its version, so TTLs stay short;
+  (4) a delete is versioned too (the voided marker carries the epoch), so a late write of a voided value is refused;
+  (5) write-through costs a Redis write per change, read or not, so every cache shows its hit ratio; (6) "consistent"
+  means never older than the last commit the client saw, never newer than Postgres; decisions read Postgres.
+  The version must move on what the player waits for: a verdict does not change a step's epoch or sequence, so the
+  run's token is its change counter (spec `run-completion`, #152). A forged token higher than Postgres gets Postgres'
+  answer, which fills the cache; a rate limit on run reads at the gateway (none today) bounds what a player can force.
+- **Contract:** an optional version parameter on the run reads (`Rpg.Contracts`, `Rpg.Client`, the game's polls).
+- **Every cache** has its Postgres fallback tested like scenario 4 (Redis flushed or down). A cache only answers reads:
+  a decision (a purchase's balance, a claim) still reads Postgres.
 - **Grafana:** a hit ratio per cache, on the Overview and each team's dashboard, ready for 8's runs.
-Open for its spec: the candidate caches and their TTLs, how each is invalidated (the service's own write or the fact it
-consumes), one instance per service or a shared one with ACL users per service if a reason appears.
+Open for its spec: the TTLs, the Inbox summary, the read bucket's size, one instance per service or a shared one with
+ACL users per service if a reason appears.
 
 ### 8. `load-and-chaos`
 Locust profiles (`/stress`); scripted chaos runs for scenarios 2, 3, 4; **scenario 7** (spike → backpressure →
