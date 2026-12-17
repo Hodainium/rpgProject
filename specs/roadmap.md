@@ -92,7 +92,7 @@ change log together.
 | 7b3. `topic-ids` | ✅ Done: merged #186 2026-12-16, synced: a `topic_id` per watermark row (four migrations), looked up on assignment, when offsets go backwards and on a partition's first message; a recreate is `topic_recreated` (alert `FactTopicRecreated`), an unknown id holds (`FactTopicIdUnknown`). Limits L4 (a refill outrunning a running consumer) and L5 (prefetched old-life messages after a running recreate) kept, prevented by L1 (`specs/topic-ids.md` 4, 9) | 2026-12-16 |
 | 7b4. `api-gateway` | 🔨 PR 1 merged #189 2026-12-16 (the gateway on :5000, Runs trimmed and on :5600, the scripts, e2e `runs_slow_start` and `runs_down`; the full e2e batch and a bot run of The Descent through the gateway pass; spec section 8); PR 2 `feat/api-gateway-observability` (Grafana `gateway.json`, the Overview's gateway tiles, alerts `GatewayDown` and `GatewayUpstreamUnreachable` with promtool tests, the docs; spec section 9) | |
 | 7c. `data-lake` | ⬜ Not started | |
-| 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
+| 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots; Redis per service added 2026-12-16). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
 | 9. `ruleset-versioning` | ⬜ Not started | |
 | 10. `cleanup` | ⬜ Not started (collecting notes) | |
 
@@ -421,6 +421,9 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   restores only into fresh consumers, which also prevents limits L4 and L5).
 - 2026-12-16: slice 7b4 `api-gateway` added before 7c (user): a thin YARP gateway on :5000 in front of Runs (:5600),
   Economy, Inbox and Challenges; replaces `economy-split` E2's proxy inside Runs. Next up: 7b4, then 7c.
+- 2026-12-16: Redis per service added to 8 `load-and-chaos` (user): today one Redis serves the gateway, Runs and
+  Analytics, the one store the teams still share. Split it per service in 8, and add caches in front of other services
+  only where the load runs show a hot read path.
 
 
 ## Design tuning: any time, not just in breaks
@@ -1161,6 +1164,13 @@ spike and the recovery time. Every step of the target architecture is then measu
 RabbitMQ and on Kafka, measured 2026-11-30 (spec `kafka-jobs` 5.4). Locust and the full chaos runs stay here.
 - **From slice 7 (user, 2026-12-13):** two replicas behind a load balancer (moved from 7, spec `live-dashboard` L14).
 - **From slice 6 (user, 2026-12-13):** decide on Tempo 3.x only if these runs need it (spec `observability` D9).
+- **Redis per service (user, 2026-12-16).** Today one Redis instance is shared by the gateway (rate limits, presence),
+  Runs (run and battle caches, locks, floor read model, verdict cache) and Analytics (leaderboards): the one store the
+  teams still share, so one service's memory pressure or a flush reaches the others. Give each service that uses Redis
+  its own instance (compose, the dev stack, exporters, Grafana), or decide on one shared instance with an ACL user and key
+  prefix per service, and say why. Caches in front of Economy, Inbox or Challenges only where these runs show a hot read
+  path (for example Inbox polling or wallet reads), each with its Postgres fallback tested like scenario 4; Redis stays
+  never the source of correctness.
 - **Consideration: verifier cost per battle.** Measured 2026-10-21 on the ult fixture battles (headless 4.7.2 mono):
   one state hash 0.3–0.4 ms, so the per-party-action checkpoints took ~5 ms of a ~12 ms simulation (30–50%). Almost
   all of it is GDScript building the canonical text, not the SHA-256. **1c4b removed them** (one final hash per
