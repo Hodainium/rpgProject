@@ -428,7 +428,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
 - 2026-12-16: 7b4 `api-gateway` merged (#189, #190) and synced; removed from "Next up", where 7c `data-lake` is next.
 - 2026-12-16: slice 8a `redis-per-service` added after 7c and before 8 (user): one Redis per service, a shared cache-aside
   helper with hit and miss metrics, and a candidate cache or two per service, so 8's load runs measure the misses and the
-  caches are adjusted by the numbers. Replaces the Redis bullet added to 8 earlier the same day.
+  caches are adjusted by the numbers. The existing Redis becomes Runs' own; the gateway and Analytics get new ones.
+  Replaces the Redis bullet added to 8 earlier the same day.
 
 
 ## Design tuning: any time, not just in breaks
@@ -1164,8 +1165,9 @@ caches can be adjusted. Today one Redis instance is shared by the gateway (rate 
 caches, locks, floor read model, verdict cache) and Analytics (leaderboards): the one store the teams still share, so one
 service's memory pressure or a flush reaches the others.
 - **One Redis per service** that uses one (the gateway, Runs, Analytics, and Economy, Inbox and Challenges once they cache):
-  compose, the dev stack, e2e, an exporter each, Grafana. Each service's data moves with no correctness lost (Redis is
-  never the source of correctness, so a cold start is enough).
+  compose, the dev stack, e2e, an exporter each, Grafana. **The existing Redis becomes Runs' own** (user, 2026-12-16):
+  Runs keeps it and its keys as they are; the gateway (rate limits, presence) and Analytics (leaderboards) move to new
+  instances of their own, starting cold (Redis is never the source of correctness, so a cold start is enough).
 - **A shared cache-aside helper in `Rpg.Hosting`** (the pattern of Runs' run cache): read Redis, on a miss or an error
   read Postgres and fill, delete the entry on the service's own write (or on the fact that changes it), and
   `rpg_cache_requests_total{cache, result}` (`hit`, `miss`, `error`; `cache` a fixed name, never an id).
@@ -1174,8 +1176,7 @@ service's memory pressure or a flush reaches the others.
   flushed or down). A cache only answers reads: a decision (a purchase's balance, a claim) still reads Postgres.
 - **Grafana:** a hit ratio per cache, on the Overview and each team's dashboard, ready for 8's runs.
 Open for its spec: the candidate caches and their TTLs, how each is invalidated (the service's own write or the fact it
-consumes), one instance per service or a shared one with ACL users per service if a reason appears, the move of the
-current keys.
+consumes), one instance per service or a shared one with ACL users per service if a reason appears.
 
 ### 8. `load-and-chaos`
 Locust profiles (`/stress`); scripted chaos runs for scenarios 2, 3, 4; **scenario 7** (spike → backpressure →
