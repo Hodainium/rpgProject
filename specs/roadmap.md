@@ -429,7 +429,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
 - 2026-12-16: slice 8a `redis-per-service` added after 7c and before 8 (user): one Redis per service, a shared cache-aside
   helper with hit and miss metrics, and a candidate cache or two per service, so 8's load runs measure the misses and the
   caches are adjusted by the numbers. The existing Redis becomes Runs' own; the gateway and Analytics get new ones.
-  Runs' caches are write-through with a versioned compare-and-set and a client version token, the catalogs cache-aside,
+  Runs' run summary is write-through with a versioned compare-and-set and a client version token (its verdict and floor
+  caches stay as they are, judged by 8's hit ratio), the catalogs cache-aside,
   the wallet and owned cards not cached. Replaces the Redis bullet added to 8 earlier the same day.
 
 
@@ -1175,7 +1176,8 @@ service's memory pressure or a flush reaches the others.
 
   | Cache | Strategy |
   |---|---|
-  | Runs: run summary, verdicts, floor read model | **Write-through** after the Postgres commit, with a **versioned compare-and-set** (below) and versioned "voided" markers on a rollback. The run summary moves from cache-aside to this. The client sends the run version it last saw (a version token kept in Postgres, below); Redis answers if its copy is at least that, otherwise Postgres answers and refreshes Redis. |
+  | Runs' run summary (`GET /runs/{id}`, `/runs/current`) | **Write-through** after the Postgres commit, with a **versioned compare-and-set** (below); moves from cache-aside to this. The one hot cache in Runs: the game polls it while it waits, at the stairs, at a run's end and on resume, and it is the roll-up of the verdicts (`VerifiedSeq`, `Epoch`, `Final`). The client sends the version of the summary it last saw (a version token, below); Redis answers if its copy is at least that, otherwise Postgres answers and refreshes Redis. |
+  | Runs' verdicts (`GET /runs/{id}/battles/{seq}`) and floor read model (`GET /runs/{id}/floors/{n}`) | **Kept as they are**: the verdicts write-through after the commit, the floors cache-aside; no token. Low traffic: the game reads verdicts only from dev commands (it watches the summary since `run-verify`), and the floors are read by the staff dashboard and analytics. A verdict changes once and a verified floor never (until a rollback deletes it), so they gain only versioned voided markers. 8's hit ratio decides whether each stays. |
   | Economy's card catalog and pack types; Challenges' catalog | **Cache-aside**, deleted on an admin change: the same for every player, read-mostly. |
   | Economy's wallet and owned cards | **No cache.** Read only when a screen opens or after the player's own action (the game never polls `GET /wallet`), one indexed row in Economy's own Postgres, and a balance must never be stale. 8 measures their request rate and Postgres latency; a cache, with an account-version token, only if those numbers ask for it. |
   | Inbox's main-menu summary | A candidate (the menu polls it); its spec decides. |
@@ -1186,12 +1188,16 @@ service's memory pressure or a flush reaches the others.
   (4) a delete is versioned too (the voided marker carries the epoch), so a late write of a voided value is refused;
   (5) write-through costs a Redis write per change, read or not, so every cache shows its hit ratio; (6) "consistent"
   means never older than the last commit the client saw, never newer than Postgres; decisions read Postgres.
-  The version must move on what the player waits for (a verdict does not change a step's epoch or sequence) and must
-  survive a Redis flush, so it lives in Postgres: a version on the run, raised by every upload, verdict and rollback in
-  their transactions. The summary cache's change counter (spec `run-completion`, #152) lives in Redis and cannot be the
-  token; 8a's spec decides whether the Postgres version replaces it. A forged token higher than Postgres gets Postgres'
+  The summary's token must move on everything the player waits for and survive a Redis flush, so it comes from Postgres.
+  Two ways, for the spec to decide: (a) **the summary's own fields** (user's idea): the client sends back the `Epoch`,
+  `LastSeq`, `VerifiedSeq`, `Final` (and `Status`) it last saw; Redis's copy is at least as new if its epoch is higher, or
+  in the same epoch every field is at least as high; no new column, but every change must move one of those fields (an
+  abandon moves only `Status`, so the status counts); (b) **a version column** on the run, raised by every upload,
+  verdict, rollback and status change in their transactions: one number, simpler to compare. The summary cache's change
+  counter (spec `run-completion`, #152) lives in Redis and cannot be the token; the spec decides whether the chosen
+  version replaces it. A forged token higher than Postgres gets Postgres'
   answer, which fills the cache; a rate limit on run reads at the gateway (none today) bounds what a player can force.
-- **Contract:** an optional version parameter on the run reads (`Rpg.Contracts`, `Rpg.Client`, the game's polls).
+- **Contract:** an optional version parameter on the run summary reads (`Rpg.Contracts`, `Rpg.Client`, the game's polls).
 - **Every cache** has its Postgres fallback tested like scenario 4 (Redis flushed or down). A cache only answers reads:
   a decision (a purchase's balance, a claim) still reads Postgres.
 - **Grafana:** a hit ratio per cache, on the Overview and each team's dashboard, ready for 8's runs.
