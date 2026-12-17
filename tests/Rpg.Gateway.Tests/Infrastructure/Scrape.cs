@@ -33,6 +33,11 @@ public static partial class Scrape
             .FirstOrDefault(l => labels.All(label => l.Contains(label, StringComparison.Ordinal)))
             ?.Split(' ')[1];
 
+    /// <summary>The series lines of <paramref name="name"/> whose value is not 0 (spec api-gateway D6: some series exist at 0 from the start).</summary>
+    public static IReadOnlyList<string> NonZero(string metrics, string name) =>
+        [.. metrics.Split('\n').Where(l => l.StartsWith(name + "{", StringComparison.Ordinal) || l.StartsWith(name + " ", StringComparison.Ordinal))
+            .Where(l => l.Split(' ')[1] != "0")];
+
     /// <summary>Every value a label takes in a metric's series.</summary>
     public static IReadOnlySet<string> LabelValues(string metrics, string name, string label) =>
         metrics.Split('\n').Where(l => l.StartsWith(name + "{", StringComparison.Ordinal))

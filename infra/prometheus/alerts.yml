@@ -50,7 +50,7 @@ groups:
           severity: warning
         annotations:
           summary: "A verified battle's fact could not be paid"
-          description: "The payout consumer parked a run fact (economy_parked_events, copy on economy-runs.dlq): its battle is unpaid. Fix the cause, then POST /api/v1/admin/economy-runs/redrive (ops-admin; the API forwards it to Economy); a fact paid since is a duplicate."
+          description: "The payout consumer parked a run fact (economy_parked_events, copy on economy-runs.dlq): its battle is unpaid. Fix the cause, then POST /api/v1/admin/economy-runs/redrive (ops-admin; the gateway forwards it to Economy); a fact paid since is a duplicate."
       # Spec challenges 5 (4j): the grant consumer (group rpg-economy-grants on challenge.facts). Excused by its own switch
       # (rpg_economy_grants_paused: settlement or EconomyGrants:Enabled), not the payouts'.
       - alert: EconomyGrantsLagging
@@ -171,7 +171,7 @@ groups:
           severity: critical
         annotations:
           summary: "The Runs API is down"
-          description: "Prometheus cannot scrape Rpg.GameServerApi (:5000). Server-mode players cannot start runs, upload, reach the stairs or end a run; the proxied economy, inbox and challenge paths are down with it. Check the service, its Postgres and Redis."
+          description: "Prometheus cannot scrape Rpg.GameServerApi (:5600). Server-mode players cannot start runs, upload, reach the stairs or end a run: the gateway answers the run paths 503 1501 (a run start waits, uploads stay queued and retry). The wallet, cards, packs, inbox and challenges keep working. Check the service, its Postgres and Redis."
       # One rule name, two severities: critical while steps wait for a verdict (players are held at the stairs), a warning
       # when nothing waits. "Down for 2 minutes" is in the expression (max_over_time), not in `for`, so when steps start
       # waiting the warning hands over to critical at once: exactly one of the two fires, with no pending gap between them.
@@ -275,7 +275,7 @@ groups:
           severity: warning
         annotations:
           summary: "The Inbox parked a fact"
-          description: "A fact failed for its content: it is in inbox_parked_events (reason, attempts) and on inbox.dlq, and its prompt or mail is missing. Fix the cause, then POST /api/v1/admin/inbox/redrive (ops-admin; the API forwards it to the Inbox)."
+          description: "A fact failed for its content: it is in inbox_parked_events (reason, attempts) and on inbox.dlq, and its prompt or mail is missing. Fix the cause, then POST /api/v1/admin/inbox/redrive (ops-admin; the gateway forwards it to the Inbox)."
 
   # Spec challenges 5 (4j): the Challenges service (consumer group rpg-challenges on run.verified, its own database and outbox).
   - name: challenges
@@ -313,7 +313,7 @@ groups:
           severity: warning
         annotations:
           summary: "Challenges parked a run fact"
-          description: "A fact failed for its content: it is in challenge_parked_events (reason, attempts) and on challenges.dlq, and the progress it carried is missing. Fix the cause, then POST /api/v1/admin/challenges/redrive (ops-admin; the API forwards it to Challenges); a fact counted since is a duplicate."
+          description: "A fact failed for its content: it is in challenge_parked_events (reason, attempts) and on challenges.dlq, and the progress it carried is missing. Fix the cause, then POST /api/v1/admin/challenges/redrive (ops-admin; the gateway forwards it to Challenges); a fact counted since is a duplicate."
 
   # Spec player-auth 5: identity.
   - name: identity
@@ -342,6 +342,30 @@ groups:
         annotations:
           summary: "Failed sign-ins are ten times their usual rate"
           description: "A credential-stuffing signal. Keycloak's brute-force protection locks attacked accounts; look at the realm's login events."
+
+  # Spec api-gateway 5.3 (PR 2): the edge. Every player call passes the gateway (:5000); the services behind it have their own
+  # down alerts. Q3 (user 2026-12-16): GatewayUpstreamUnreachable fires next to a service's down alert in a real outage, on
+  # purpose; grouping the two would be an Alertmanager inhibition rule, not the expression.
+  - name: gateway
+    rules:
+      - alert: GatewayDown
+        expr: up{job="rpg-gateway"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The gateway is down"
+          description: "Prometheus cannot scrape Rpg.Gateway (:5000). Every player call fails (a refused connection: the game goes offline); the services keep consuming, so verification, payouts, challenges and the inbox carry on and catch up. Check the gateway's process and log. Redis is never the cause (it only degrades the gateway)."
+      # Five of the gateway's own 503, 504 or 502 for one cluster in 5 minutes, as EconomyUnreachable counts: one slow request is
+      # no outage. The gateway creates every cluster's series at 0 when it starts (D6), so increase() counts the first failure too.
+      - alert: GatewayUpstreamUnreachable
+        expr: sum by (cluster) (increase(rpg_proxy_unavailable_total[5m])) >= 5
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The gateway cannot reach {{ $labels.cluster }}: players get 503 on its paths"
+          description: "If that service's own down alert (RunsApiDown, EconomyDown, InboxDown, ChallengesDown) fires too, it is the same outage, seen from the players' side. If not, the service is up but the gateway cannot reach it: check the cluster's address in the gateway's settings (ReverseProxy:Clusters), the network, and the service's latency against the cluster's ActivityTimeout. rpg_proxy_unavailable_total by status tells which: 503 not reachable, 504 too slow, 502 broken; the gateway's warning log line (Gateway answered … for cluster …) and the trace say why."
 
   # Spec observability O13: every service's 5xx share, from the ASP.NET Core request metric (one series set per scrape job).
   - name: services

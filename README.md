@@ -40,6 +40,7 @@ The game is both the frontend and the traffic generator for the backend.
 |---|---|
 | Game client | Godot 4.7.2 (.NET), GDScript, GodotGAS 1.1.2 (gameplay ability system), C# bridge |
 | Backend services | .NET 10, ASP.NET Core 10 (REST, JWT bearer auth), .NET Worker services |
+| Edge | A thin YARP API gateway: one URL for the game, routing per team, token checks, rate limits, presence |
 | Verification | Headless Godot workers (also as a Linux Docker image) consuming jobs from Kafka |
 | Database | PostgreSQL 16 (source of truth: runs, action logs, verdicts, ledgers, outbox) |
 | Cache / coordination | Redis 7 (cache-aside with Postgres fallback, presence, Lua token-bucket rate limiting) |
@@ -53,14 +54,16 @@ The game is both the frontend and the traffic generator for the backend.
 
 ```mermaid
 flowchart LR
-    G[Godot client<br/>offline-first] -- REST: runs, floor seeds,<br/>action batches, end --> API[Game Server API<br/>ASP.NET Core]
+    G[Godot client<br/>offline-first] -- REST: runs, floor seeds,<br/>action batches, end --> GW[API gateway<br/>YARP]
+    GW --> API[Game Server API<br/>ASP.NET Core]
     API --> PG[(PostgreSQL)]
     API <--> R[(Redis)]
+    GW <--> R
     API -- outbox --> RELAY[Outbox relay]
     RELAY --> MQ[[Apache Kafka]]
     MQ --> W[Verifier workers<br/>headless Godot]
     W -- verdict + settlement<br/>in one transaction --> PG
-    API & W --> PROM[Prometheus / Grafana]
+    GW & API & W --> PROM[Prometheus / Grafana]
     PG -. planned .-> AN[Analytics views]
     AN -. planned .-> DASH[React dashboard]
 ```
@@ -93,7 +96,8 @@ workers. The detailed build order is in [`specs/roadmap.md`](specs/roadmap.md).
 | `client-godot/` | The Godot game: combat kernel (`combat/`), run layer and UI (`game/`), content (`content/`), presentation, tests |
 | `src/Rpg.Contracts/` | Wire contracts only (request/response records, queue messages); no game logic |
 | `src/Rpg.Client/` | Typed HTTP client used by the game |
-| `src/Rpg.GameServerApi/` | REST API, migrations, outbox relay, caches, rate limiting |
+| `src/Rpg.Gateway/` | The API gateway in front of every service: routing, token checks, rate limiting, presence |
+| `src/Rpg.GameServerApi/` | REST API for runs, migrations, outbox relay, caches |
 | `src/Rpg.VerifierWorker/` | Verification worker hosting headless Godot |
 | `src/Rpg.Economy/` | Rewards, challenges, wallet ledger, cards |
 | `src/Rpg.Verification/` | Messaging and outbox code shared by the API and the worker |
@@ -123,6 +127,7 @@ cd src/Rpg.GameServerApi
 dotnet user-secrets set Seeds:Secret <32+ characters>
 ```
 
-Then `tools/dev_stack.sh start` runs the infrastructure, the API (port 5000) and a verifier worker (port 5100) in one
+Then `tools/dev_stack.sh start` runs the infrastructure, the gateway (port 5000, the game's one URL), the runs API (port 5600)
+behind it and a verifier worker (port 5100) in one
 command. The game also plays fully offline with no server configured. Godot tests: `tools/godot_tests.sh`;
 end-to-end scenarios: `tools/e2e.sh`.

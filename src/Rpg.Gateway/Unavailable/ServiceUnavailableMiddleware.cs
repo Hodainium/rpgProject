@@ -60,7 +60,12 @@ public static partial class ServiceUnavailableMiddleware
                 }
                 else if (Classify(failure.Error, failure.Exception) is { } status && !context.Response.HasStarted)
                 {
-                    metrics.ProxyUnavailable(cluster, status, ErrorName(failure.Error));
+                    // Spec api-gateway D6: the metric says what happened (cluster, status); the log line says why (YARP's own line is
+                    // Information, under the gateway's Yarp: Warning filter), and the HttpClient span carries the exception too.
+                    metrics.ProxyUnavailable(cluster, status);
+                    context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ServiceUnavailableMiddleware))
+                        .LogWarning(failure.Exception, "Gateway answered {Status} for cluster {Cluster}: {Error}", status, cluster,
+                            ErrorName(failure.Error));
                     await AnswerAsync(context, cluster, status);
                 }
             }
@@ -125,7 +130,7 @@ public static partial class ServiceUnavailableMiddleware
         return false;
     }
 
-    /// <summary>The <c>error</c> label: YARP's <see cref="ForwarderError"/> name in snake case (a bounded set).</summary>
+    /// <summary>YARP's <see cref="ForwarderError"/> name in snake case, for the log line (no longer a label: spec api-gateway D6).</summary>
     public static string ErrorName(ForwarderError error) => SnakeCase().Replace(error.ToString(), "$1_$2").ToLowerInvariant();
 
     [GeneratedRegex("([a-z0-9])([A-Z])")]

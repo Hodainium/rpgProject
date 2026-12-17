@@ -5,7 +5,7 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 
 ## Next up
 The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12). The table below is sorted by slice number, not by this order.
-1. **7b4 `api-gateway`** (next; spec `specs/api-gateway.md`, approved 2026-12-16)
+1. **7b4 `api-gateway`** (PR 1 merged #189; PR 2, observability and docs, built; then `/sync-spec`)
 2. **7c `data-lake`**
 3. **8 `load-and-chaos`**
 4. **9 `ruleset-versioning`**
@@ -90,7 +90,7 @@ change log together.
 | 7b. `data-retention` | ✅ Done: #175, #176, #178, #179 (one-time fact backfills removed); synced (`specs/data-retention.md` 9, 10) | 2026-12-15 |
 | 7b2. `apache-kafka` | ✅ Done: merged #183 2026-12-16, synced (`specs/apache-kafka.md`; spike and check results in its section 9): Redpanda replaced by Apache Kafka 4.4.0 (KRaft) locally, in the tests and in monitoring; dev stack switched (2.2) and the manual checks (6.4) done 2026-12-16; e2e `economy_split`, `analytics`, `upload_plain` and the four `*_kafka_down` (alone) pass; a bot run of The Descent on the dev stack won and was paid | 2026-12-15 |
 | 7b3. `topic-ids` | ✅ Done: merged #186 2026-12-16, synced: a `topic_id` per watermark row (four migrations), looked up on assignment, when offsets go backwards and on a partition's first message; a recreate is `topic_recreated` (alert `FactTopicRecreated`), an unknown id holds (`FactTopicIdUnknown`). Limits L4 (a refill outrunning a running consumer) and L5 (prefetched old-life messages after a running recreate) kept, prevented by L1 (`specs/topic-ids.md` 4, 9) | 2026-12-16 |
-| 7b4. `api-gateway` | ⬜ Not started (spec `specs/api-gateway.md`, approved 2026-12-16) | |
+| 7b4. `api-gateway` | 🔨 PR 1 merged #189 2026-12-16 (the gateway on :5000, Runs trimmed and on :5600, the scripts, e2e `runs_slow_start` and `runs_down`; the full e2e batch and a bot run of The Descent through the gateway pass; spec section 8); PR 2 `feat/api-gateway-observability` (Grafana `gateway.json`, the Overview's gateway tiles, alerts `GatewayDown` and `GatewayUpstreamUnreachable` with promtool tests, the docs; spec section 9) | |
 | 7c. `data-lake` | ⬜ Not started | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22) | |
 | 9. `ruleset-versioning` | ⬜ Not started | |

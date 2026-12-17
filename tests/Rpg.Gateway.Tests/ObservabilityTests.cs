@@ -1,9 +1,9 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Rpg.Gateway.Tests.Infrastructure;
-using Rpg.Gateway.Unavailable;
-using Yarp.ReverseProxy.Forwarder;
 
 namespace Rpg.Gateway.Tests;
 
@@ -16,7 +16,7 @@ public class ObservabilityTests(RedisFixture redis)
     private static readonly HashSet<string> MetricRoutes =
         ["runs", "runs-admin", "economy", "economy-admin", "inbox", "inbox-admin", "challenges", "challenges-admin"];
 
-    /// <summary>T12: the route label is only 3.1's MetricRoute values (never a path), and the error label only YARP's error names.</summary>
+    /// <summary>T12: the route label is only 3.1's MetricRoute values (never a path); the unavailable counter has only cluster and status (D6).</summary>
     [Fact]
     public async Task Metrics_RouteLabels_Bounded()
     {
@@ -34,11 +34,55 @@ public class ObservabilityTests(RedisFixture redis)
         var metrics = await Scrape.UntilAsync(factory, text => text.Contains("route=\"challenges-admin\""));
         var routes = Scrape.LabelValues(metrics, "rpg_proxy_requests_total", "route");
         Assert.Equal(MetricRoutes.Order(), routes.Order());
-        var errors = Scrape.LabelValues(metrics, "rpg_proxy_unavailable_total", "error");
-        Assert.NotEmpty(errors);
-        Assert.Subset(Enum.GetValues<ForwarderError>().Select(ServiceUnavailableMiddleware.ErrorName).ToHashSet(), errors.ToHashSet());
-        Assert.Equal(["challenges"], Scrape.LabelValues(metrics, "rpg_proxy_unavailable_total", "cluster"));
+        Assert.Empty(Scrape.LabelValues(metrics, "rpg_proxy_unavailable_total", "error"));
+        var failed = Scrape.NonZero(metrics, "rpg_proxy_unavailable_total");
+        Assert.All(failed, l => Assert.Contains("cluster=\"challenges\"", l));
+        Assert.NotEmpty(failed);
         Assert.DoesNotContain(metrics.Split('\n'), l => l.StartsWith("rpg_", StringComparison.Ordinal) && l.Contains("0193b3c1", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Spec api-gateway D6: every cluster's 503, 504 and 502 series exist at 0 before any request, so the first failure is a 0 → 1
+    /// change Prometheus' increase() sees (GatewayUpstreamUnreachable counts it).
+    /// </summary>
+    [Fact]
+    public async Task UnavailableSeries_PrecreatedAtZero()
+    {
+        await using var upstreams = await Upstreams.StartAsync();
+        await using var factory = new GatewayFactory(redis.ConnectionString, upstreams.Addresses());
+
+        var metrics = await Scrape.UntilAsync(factory, text => text.Contains("rpg_proxy_unavailable_total{"));
+
+        foreach (var cluster in Upstreams.Clusters)
+        {
+            foreach (var status in new[] { "503", "504", "502" })
+            {
+                Assert.Equal("0", Scrape.Value(metrics, "rpg_proxy_unavailable_total", $"cluster=\"{cluster}\"", $"status=\"{status}\""));
+            }
+        }
+
+        Assert.Equal(12, metrics.Split('\n').Count(l => l.StartsWith("rpg_proxy_unavailable_total{", StringComparison.Ordinal)));
+        Assert.Empty(upstreams.AllRequests);
+    }
+
+    /// <summary>D6: a cluster added by a reload of the route table gets its three series at 0 too.</summary>
+    [Fact]
+    public async Task UnavailableSeries_PrecreatedForAClusterAddedByReload()
+    {
+        await using var upstreams = await Upstreams.StartAsync();
+        await using var factory = new GatewayFactory(redis.ConnectionString, upstreams.Addresses());
+        await Scrape.UntilAsync(factory, text => text.Contains("rpg_proxy_unavailable_total{"));
+
+        var configuration = (IConfigurationRoot)factory.Services.GetRequiredService<IConfiguration>();
+        configuration["ReverseProxy:Clusters:extra:Destinations:main:Address"] = GatewayFactory.Down();
+        configuration["ReverseProxy:Clusters:extra:HttpRequest:ActivityTimeout"] = "00:00:10";
+        configuration.Reload();
+
+        var metrics = await Scrape.UntilAsync(factory, text => text.Contains("cluster=\"extra\""));
+        foreach (var status in new[] { "503", "504", "502" })
+        {
+            Assert.Equal("0", Scrape.Value(metrics, "rpg_proxy_unavailable_total", "cluster=\"extra\"", $"status=\"{status}\""));
+        }
     }
 
     /// <summary>T12, 5.2: YARP forwards traceparent; the service's parent is the gateway's span, in the caller's trace.</summary>

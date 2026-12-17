@@ -1,0 +1,365 @@
+{
+  "uid": "rpg-gateway",
+  "title": "Gateway",
+  "description": "Spec api-gateway 5.3: the platform team's page. Every player request passes the gateway (:5000) on its way to Runs, Economy, the Inbox or Challenges; what the gateway answered itself (401, 403, 429, 413, and 503, 504, 502 for a service) and what each service added. Each service's own page shows its exact paths one level down.",
+  "tags": [
+    "rpg",
+    "gateway"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "graphTooltip": 1,
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "rpg"
+      ],
+      "asDropdown": true,
+      "title": "RPG dashboards",
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Traffic and latency (spec api-gateway 5.1)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Requests per minute, by team route and status class",
+      "description": "Every request the gateway forwarded, by its route's MetricRoute (runs, runs-admin, economy, economy-admin, inbox, inbox-admin, challenges, challenges-admin) and the status class of the answer, the service's own or the gateway's 503, 504 and 502. Requests the gateway refused before forwarding (401, 403, 429, 413, 404) are not here: see the exact codes beside.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (route, status_class) (rate(rpg_proxy_requests_total[5m])) * 60",
+          "legendFormat": "{{route}} {{status_class}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        },
+        {
+          "title": "Economy",
+          "url": "/d/rpg-economy"
+        },
+        {
+          "title": "Inbox",
+          "url": "/d/rpg-inbox"
+        },
+        {
+          "title": "Challenges",
+          "url": "/d/rpg-challenges"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Exact status codes per route, per minute",
+      "description": "ASP.NET Core's request metric on the gateway: the route is a YARP route's pattern (a family such as /api/v1/inbox/{**rest}, or an exact rate-limited route), the probes and the scrape left out. Answers the gateway made itself are here too: 401 and 403 at the edge, 429 from the limits, 413 from the body cap, 404 for an unrouted path (no route matched, so no http_route).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (http_route, http_response_status_code) (rate(http_server_request_duration_seconds_count{job=\"rpg-gateway\",http_route!~\"/health.*|/metrics\"}[5m])) * 60",
+          "legendFormat": "{{http_route}} {{http_response_status_code}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Edge latency per route (p50 / p95 / p99)",
+      "description": "What the player waits for, from the gateway's side: the service's time plus the edge's own (auth, the rate-limit script, presence). Exemplar dots open the trace, whose root span is the gateway's.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket{job=\"rpg-gateway\",http_route!~\"/health.*|/metrics\"}[5m])))",
+          "legendFormat": "p50 {{http_route}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket{job=\"rpg-gateway\",http_route!~\"/health.*|/metrics\"}[5m])))",
+          "legendFormat": "p95 {{http_route}}",
+          "exemplar": true
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket{job=\"rpg-gateway\",http_route!~\"/health.*|/metrics\"}[5m])))",
+          "legendFormat": "p99 {{http_route}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Upstream latency per service (p95)",
+      "description": "The gateway's outgoing calls (.NET's HttpClient metric): the time each service took to answer, by its address and port (dev: Runs :5600, Economy :5400, Inbox :5500, Challenges :5300; Keycloak's JWKS fetches too). Edge latency minus this is the gateway's own cost.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, server_address, server_port) (rate(http_client_request_duration_seconds_bucket{job=\"rpg-gateway\"}[5m])))",
+          "legendFormat": "p95 {{server_address}}:{{server_port}}",
+          "exemplar": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "Answers the gateway made itself",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "panels": []
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Services unavailable: 503, 504 and 502 by cluster, per minute",
+      "description": "Spec api-gateway GW7. 503 (errorCode 1501, Retry-After): the service was not reached, nothing was sent, safe to repeat. 504: reached, no answer within the cluster's ActivityTimeout. 502: reached, the connection broke. Only the series above 0 are drawn (every cluster's three exist at 0 from the start, D6). Why each one failed (YARP's ForwarderError and the exception) is in the gateway's warning log line and the trace. A service's own 503 is passed through and counted only in the requests panel. GatewayUpstreamUnreachable fires at 5 in 5 minutes for one cluster.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (cluster, status) (rate(rpg_proxy_unavailable_total[5m])) * 60 > 0",
+          "legendFormat": "{{cluster}} {{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Runs and verification",
+          "url": "/d/rpg-run-verification"
+        },
+        {
+          "title": "Economy",
+          "url": "/d/rpg-economy"
+        },
+        {
+          "title": "Inbox",
+          "url": "/d/rpg-inbox"
+        },
+        {
+          "title": "Challenges",
+          "url": "/d/rpg-challenges"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Rate limited (429), by bucket, per minute",
+      "description": "Spec api-gateway GW4: the per-player buckets (runs, floors, actions), one budget across every service; nothing is forwarded for a 429. Redis errors let requests through (fail open), see Redis below.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 18
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (bucket) (rate(rpg_rate_limited_total{job=\"rpg-gateway\"}[5m])) * 60",
+          "legendFormat": "429 {{bucket}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Refused at the edge: 401 by reason, 403 service tokens",
+      "description": "Spec api-gateway GW3: no or bad token (401, by reason) and a service account's token (403 1304, role player; D3) refused before anything is forwarded. Every service still checks the token itself (Identity has every service's counts).",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 18
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (reason) (rate(rpg_auth_rejected_total{job=\"rpg-gateway\"}[5m])) * 60",
+          "legendFormat": "401 {{reason}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (role) (rate(rpg_auth_forbidden_total{job=\"rpg-gateway\"}[5m])) * 60",
+          "legendFormat": "403 {{role}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "links": [
+        {
+          "title": "Identity",
+          "url": "/d/rpg-identity"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "Presence and Redis",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 26
+      },
+      "panels": []
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Players online and in battle",
+      "description": "Spec api-gateway GW6: every authenticated request the gateway routes, whatever service it is for, and the heartbeat it answers itself (seen in the last 5 minutes; a Battle heartbeat in the last 2).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 27
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(rpg_players_online{job=\"rpg-gateway\"})",
+          "legendFormat": "online"
+        },
+        {
+          "refId": "B",
+          "expr": "max(rpg_players_in_battle{job=\"rpg-gateway\"})",
+          "legendFormat": "in battle"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Redis: health and errors per minute",
+      "description": "Spec api-gateway GW10, F5: Redis is the gateway's only dependency and never makes it unready (1 healthy, 0.5 degraded, 0 unhealthy). Its errors: ratelimit (the limit failed open) and zadd (presence not stored). No service is part of the gateway's readiness.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 27
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rpg_dependency_health{job=\"rpg-gateway\"}",
+          "legendFormat": "health: {{dependency}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (operation) (rate(rpg_cache_errors_total{job=\"rpg-gateway\"}[5m])) * 60",
+          "legendFormat": "error: {{operation}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    }
+  ]
+}
