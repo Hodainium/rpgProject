@@ -1,6 +1,6 @@
 # Spec: api-gateway: a thin YARP gateway in front of every service
 
-Slice 7b4 (roadmap "Next up" 1, before 7c `data-lake`; decided 2026-12-16, user). Status: **PR 1 merged (#189, 2026-12-16, section 8); PR 2 (observability and docs) built 2026-12-16 on `feat/api-gateway-observability` (section 9)**. Spec approved 2026-12-16 (user; Q1-Q3 and the 503/504/502 split decided).
+Slice 7b4 (roadmap "Next up" 1, before 7c `data-lake`; decided 2026-12-16, user). Status: **✅ Done: PR 1 merged #189 (section 8), PR 2 merged #190 (section 9), synced 2026-12-16**. Spec approved 2026-12-16 (user; Q1-Q3 and the 503/504/502 split decided).
 Replaces the proxy decision of `economy-split` E2 (and its copies, `player-inbox` I11 and `challenges` J13): the game still
 has one base URL, but the edge stops living inside Runs.
 
@@ -49,7 +49,7 @@ Analytics (the staff dashboard keeps reaching it directly, same origin; section 
 ### 1.1 What changes, file by file
 | File | Change |
 |---|---|
-| `src/Rpg.Gateway/` (new) | `Program.cs`; `appsettings.json` (the route table, section 3.1; `Gateway`, `RateLimit`, `Auth` sections), `appsettings.Development.json` (the upstreams on 127.0.0.1); `Routing/RouteTableCheck.cs` (GW2's startup check); `RateLimiting/` (moved from Runs, GW4); `Presence/` (moved, GW6); `Unavailable/ServiceUnavailableMiddleware.cs` (GW7, in YARP's proxy pipeline); `Observability/GatewayMetrics.cs`; `Properties/launchSettings.json` (:5000) |
+| `src/Rpg.Gateway/` (new) | `Program.cs`; `appsettings.json` (the route table, section 3.1; `Gateway`, `RateLimit`, `Auth` sections), `appsettings.Development.json` (the upstreams on 127.0.0.1); `Routing/RouteTableCheck.cs` (GW2's startup check); `RateLimiting/` (moved from Runs, GW4); `Presence/` (moved, GW6); `Unavailable/ServiceUnavailableMiddleware.cs` (GW7, in YARP's proxy pipeline); `Observability/GatewayMetrics.cs`; `Health/GatewayHealth.cs` (GW10); `Infrastructure/RedisConnection.cs`; `Properties/launchSettings.json` (:5000) |
 | `src/Rpg.GameServerApi/` | Removes `Economy/EconomyProxy.cs`'s forwarder half (keeps `AddEconomyLink`'s client, tokens, breaker), `Inbox/`, `Challenges/`, `RateLimiting/`, `Presence/` (but `MonitorOptions`, which moves next to `RunsInProgressMonitor`), `Auth/AuthEndpoints.cs`; drops `.RateLimited(...)` on the run endpoints and the token taking in `Uploads/Uploads.cs`; `launchSettings.json` → :5600; the `Inbox` and `Challenges` sections leave `appsettings.Development.json` |
 | `Rpg.slnx` | `src/Rpg.Gateway`, `tests/Rpg.Gateway.Tests` |
 | `Directory.Packages.props` | Nothing new: `Yarp.ReverseProxy` is already pinned (Runs uses its forwarder) |
@@ -224,7 +224,7 @@ graph shows `rpg-gateway` → each service. Health and metrics are not traced (`
 
 ### 5.3 Dashboards and alerts (PR 2)
 - **`gateway.json`** (new; the platform team's): requests by team and status class (`rpg_proxy_requests_total`), the exact
-  codes per route from `http_server_request_duration_seconds_count` (D2), 503, 504 and 502 by cluster and error, 429 by
+  codes per route from `http_server_request_duration_seconds_count` (D2), 503, 504 and 502 by cluster and status (D6), 429 by
   bucket, edge p50/p95/p99 per route, upstream latency per service, auth rejections, presence gauges, Redis health.
   `DashboardTests` gains it.
 - **Overview:** the players-online and in-battle panels read `job="rpg-gateway"`; a gateway-up stat and a 503-rate stat.
@@ -252,17 +252,17 @@ tokens from the shared `TestTokens` key, moved to a small shared test helper or 
 | # | Test | Proves |
 |---|---|---|
 | T1 | `Routes_ForwardEachFamily` (table-driven over 3.1: one path per route, plus `/api/v1/inbox` without a slash) | Every family reaches its cluster with method, path, query, body, `Authorization` and `Content-Encoding` unchanged; the answer comes back as sent |
-| T2 | `RouteTable_EveryPathUnderApiV1` + `RouteTable_RefusesInternal_AtStartup` | GW2's check: the shipped table passes; a table with `/internal/{**rest}` or `/{**rest}` fails to start |
+| T2 | `RouteTable_EveryPathUnderApiV1` + `RouteTable_RefusesInternal_AtStartup` + `RouteTable_ClusterWithoutAddress_RefusesToStart` | GW2's check: the shipped table passes; a table with `/internal/{**rest}` or `/{**rest}` fails to start |
 | T3 | `Unrouted_404_NothingForwarded` (`/internal/v1/runs/{id}`, `/api/v1/nope`, `/metrics` of a service) | F9 |
 | T4 | `Anonymous_401`, `ServiceToken_403`, `AnonymousUpload_BodyNeverSent`, `AuthConfig_Anonymous`, `Info_Anonymous_ForwardedToRuns` | GW3, F10, F11 |
-| T5 | `RateLimit_PerRouteBucket` (runs, floors, actions, the economy and inbox writes: 429 1201, `Retry-After` ≥ 1, the same key format as before), `RateLimit_ReadsAndAdminUnlimited`, `RateLimit_RedisDown_FailsOpen`, `RateLimit_BucketsShared_AcrossServices` (an economy write and an upload draw from one `actions` bucket, as today) | GW4, F5, F6 |
+| T5 | `RateLimit_PerRouteBucket` (runs, floors, actions, the economy and inbox writes: 429 1201, `Retry-After` ≥ 1, the same key format as before), `RateLimit_ReadsAndAdminUnlimited`, `RateLimit_RedisDown_FailsOpen`, `RateLimit_FlushedBucket_StartsFull`, `RateLimit_BucketsShared_AcrossServices` (an economy write and an upload draw from one `actions` bucket, as today) | GW4, F5, F6 |
 | T6 | `RateLimitedRoutes_AreExactlyTodays` | The bucketed routes equal the list mapped with `.RateLimited` before this slice (written out in the test) |
 | T7 | `BodyCap_DeclaredLength_413`, `BodyCap_Streamed_413`, `CompressedBody_PassesThroughUntouched` (the stand-in gets the same bytes and header) | GW5, F12 |
 | T8 | `ServiceDown_503_1501_OnItsRoutesOnly` (for each cluster: stopped → its routes 503 1501 with `Retry-After: 5`, the others served; includes **Runs down, wallet/inbox/challenges served**), `ServiceError_PassedThrough` (409, 413, its own 503 1501 with its `Retry-After`) | GW7, F1, F2, F13 |
-| T9 | `SlowService_504_AfterActivityTimeout_NoRetryAfter`, `ConnectionBroken_502`, `Refused_503_1501_NothingSent` (the stand-in saw no request), `ClientGone_NoAnswer_NotCountedUnavailable` | GW7, F3, F3b, F8 |
+| T9 | `SlowService_504_AfterActivityTimeout_NoRetryAfter`, `ConnectionBroken_502`, `Refused_503_1501_NothingSent` (the stand-in saw no request), `ConnectTimeout_503_1501` (section 8), `ClientGone_NoAnswer_NotCountedUnavailable` | GW7, F3, F3b, F8 |
 | T10 | `NoRetry_OneUpstreamRequestPerRequest` (the stand-in fails the first connection) | GW8, F14 |
-| T11 | `Presence_TouchedForEveryCluster`, `Presence_NotForAnonymous`, `Heartbeat_204_And_400`, `Heartbeat_WorksWithRunsDown`, `Gauges_OnlineAndInBattle` | GW6 (moved from `RunAuthorityTests.Gauges_PresenceAndRuns`, the presence half) |
-| T12 | `Metrics_RouteLabels_Bounded` (only 3.1's `MetricRoute` values appear; D6: no `error` label), `Trace_ParentForwarded` (the stand-in sees a `traceparent` whose trace id is the gateway's span's) | Section 5 |
+| T11 | `Presence_TouchedForEveryCluster`, `Presence_NotForAnonymous`, `Heartbeat_204_And_400`, `Heartbeat_BodyOverTheSmallLimit_413` (section 8), `Heartbeat_WorksWithRunsDown`, `Gauges_OnlineAndInBattle` | GW6 (moved from `RunAuthorityTests.Gauges_PresenceAndRuns`, the presence half) |
+| T12 | `Metrics_RouteLabels_Bounded` (only 3.1's `MetricRoute` values appear; D6: no `error` label), `Trace_ParentForwarded` (the stand-in sees a `traceparent` whose trace id is the gateway's span's), `UnavailableSeries_PrecreatedAtZero`, `UnavailableSeries_PrecreatedForAClusterAddedByReload` (D6) | Section 5 |
 | T13 | `Ready_WithRedisDown_Degraded`, `Ready_WithEveryUpstreamDown_StillReady` | GW10 |
 
 ### 6.2 `tests/Rpg.GameServerApi.Tests` (Runs)
@@ -283,7 +283,7 @@ tokens from the shared `TestTokens` key, moved to a small shared test helper or 
   not at 4, names the cluster, fires together with that service's down alert, and resolves; the Runs-down alert's new
   text (PR 2).
 - `DashboardTests`: `gateway.json` parses, every query's metric exists in the gateway's or a service's scrape (PR 2).
-- Godot suite: unchanged (no client change); run once to confirm.
+- Godot suite: unchanged (no client change); run once to confirm (PR 1: 1605/1605, section 8).
 
 ### 6.4 End to end (`tools/e2e.sh`, every scenario now through the gateway)
 Targeted, not the full 40-minute batch for every iteration; the full batch once before
@@ -461,4 +461,4 @@ as a label that meant about 20-25 (status, error) pairs per cluster, kept in ste
 
 **Results (2026-12-16):** `Rpg.Gateway.Tests` 44/44 after D6; e2e `runs_slow_start` and `runs_down` pass after D6; `Rpg.Hosting.Tests` 94/94 (dashboards parse, every metric exists, every instrument graphed or
 listed, every query parses in the pinned Prometheus, the Overview's queries return series for the spike, promtool on
-`alerts.test.yml`); the whole .NET suite 1778/1778 before D6. The Godot suite was not run: PR 2 changes no game code (under `client-godot/` only the e2e expectation file of D6).
+`alerts.test.yml`); the whole .NET suite 1778/1778 before D6, and after D6 `Rpg.Contracts.Tests` 516/516 (`RepoDocsTests`; no other project references the gateway). The Godot suite was not run: PR 2 changes no game code (under `client-godot/` only the e2e expectation file of D6).
