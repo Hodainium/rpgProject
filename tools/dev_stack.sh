@@ -6,8 +6,9 @@
 #   +  Rpg.EconomyApi on :5400 with its own Postgres (economy-postgres on :5434; spec economy-split: always, the API needs it)
 #   +  Rpg.Inbox on :5500 with its own Postgres (inbox-postgres on :5436; spec player-inbox: without it the inbox paths answer 503)
 #   +  Rpg.Challenges on :5300 with its own Postgres (challenges-postgres on :5435; spec challenges: without it its paths answer 503)
+#   +  the data lake: every fact archived (SeaweedFS on :8333, Kafka Connect on :8083; spec data-lake; tools/lake.sh check)
 #
-#   tools/dev_stack.sh start [--no-worker] [--no-analytics] [--no-inbox] [--no-challenges] [--observability] [--no-build]
+#   tools/dev_stack.sh start [--no-worker] [--no-analytics] [--no-inbox] [--no-challenges] [--no-lake] [--observability] [--no-build]
 #                            [--dashboard | --dashboard-dev] [--realm rpg-test|rpg]
 #     --observability: also Prometheus, Grafana, Tempo and the store exporters, and every service sends its traces to Tempo
 #       (spec observability)
@@ -159,6 +160,7 @@ infra_up() {
 		sleep 1
 	done
 	[[ $status == healthy ]] || die "economy-postgres is not healthy (status: ${status:-unknown})"
+	(( want_lake )) && start_lake
 	if (( want_analytics )); then
 		# Spec game-analytics G2: the Analytics service's own Postgres (profile analytics); its password is in infra/.env.
 		if [[ -z ${ANALYTICS_POSTGRES_PASSWORD:-} ]]; then
@@ -212,6 +214,28 @@ infra_up() {
 		# Spec observability O2: every service started below exports its spans to Tempo (unset = no export).
 		export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317
 	fi
+}
+
+start_lake() {
+	# Spec data-lake DL16: the sink runs from the start, so the lake sees every fact. If it cannot start, nothing is lost: the fact
+	# topics keep everything (until spec data-lake PR 3) and the sink reads them from where it stopped, so the stack goes on.
+	if [[ -z ${LAKE_ACCESS_KEY:-} || -z ${LAKE_SECRET_KEY:-} ]]; then
+		say "WARNING: LAKE_ACCESS_KEY and LAKE_SECRET_KEY are not in infra/.env (see .env.example): the data lake is skipped, facts are not archived"
+		want_lake=0
+		return 0
+	fi
+	say "starting the data lake (the first time builds the Kafka Connect image)"
+	if (( ! no_build )); then
+		"${compose[@]}" --profile lake build kafka-connect >> "$state/docker.log" 2>&1 \
+			|| say "the Kafka Connect image could not be built (no network?), using the one there is: see $state/docker.log"
+	fi
+	if "${compose[@]}" --profile lake up -d --wait seaweedfs kafka-connect >> "$state/docker.log" 2>&1 \
+		&& "${compose[@]}" --profile lake run --rm -T lake-init < /dev/null >> "$state/docker.log" 2>&1; then
+		say "the data lake is up (tools/lake.sh check: is it complete?)"
+	else
+		say "WARNING: the data lake did not start, facts are not archived until it does: see $state/docker.log"
+	fi
+	return 0
 }
 
 build() {
@@ -532,7 +556,7 @@ do_stop() {
 	if (( keep_infra )); then
 		say "the docker infra keeps running (--keep-infra)"
 	elif docker info > /dev/null 2>&1; then
-		"${compose[@]}" --profile analytics --profile economy --profile inbox --profile challenges --profile observability stop > "$state/docker.log" 2>&1 && say "stopped the docker infra (data kept)" || say "docker compose stop failed, see $state/docker.log"
+		"${compose[@]}" --profile analytics --profile economy --profile inbox --profile challenges --profile lake --profile observability stop > "$state/docker.log" 2>&1 && say "stopped the docker infra (data kept)" || say "docker compose stop failed, see $state/docker.log"
 	fi
 	say "stopped"
 }
@@ -585,9 +609,11 @@ do_status() {
 		echo "challenges $challenges_url  DOWN"
 	fi
 	if docker info > /dev/null 2>&1; then
-		for service in postgres redis kafka keycloak-postgres keycloak analytics-postgres economy-postgres inbox-postgres challenges-postgres; do
+		for service in postgres redis kafka keycloak-postgres keycloak analytics-postgres economy-postgres inbox-postgres challenges-postgres seaweedfs kafka-connect; do
 			echo "docker   $service  $(docker inspect -f '{{.State.Status}} / {{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '\r' || echo missing)"
 		done
+		line=$(curl -s -m 2 http://127.0.0.1:8083/connectors/lake-sink/status | grep -oE '"id":[0-9]+,"state":"[A-Z]+"' | grep -oE '[A-Z]+' | sort | uniq -c | xargs)
+		echo "lake     sink tasks: ${line:-none (the sink is not up)}"
 	else
 		echo "docker   not running"
 	fi
@@ -604,7 +630,7 @@ do_logs() {
 # --- Main ------------------------------------------------------------------------------------------------------------
 command=${1:-}
 shift || true
-want_worker=1 want_analytics=1 want_inbox=1 want_challenges=1 no_build=0 keep_infra=0 observability=0 dashboard=0 dashboard_dev=0
+want_worker=1 want_analytics=1 want_inbox=1 want_challenges=1 want_lake=1 no_build=0 keep_infra=0 observability=0 dashboard=0 dashboard_dev=0
 expect_realm=0
 for arg in "$@"; do
 	if (( expect_realm )); then realm=$arg; expect_realm=0; continue; fi
@@ -615,6 +641,7 @@ for arg in "$@"; do
 		--no-analytics) want_analytics=0 ;;
 		--no-inbox) want_inbox=0 ;;
 		--no-challenges) want_challenges=0 ;;
+		--no-lake) want_lake=0 ;;
 		--no-build) no_build=1 ;;
 		--keep-infra) keep_infra=1 ;;
 		--observability) observability=1 ;;
@@ -639,5 +666,5 @@ case $command in
 	stop) do_stop ;;
 	status) do_status ;;
 	logs) do_logs "${log_which:-api}" ;;
-	*) sed -n 2,27p "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+	*) sed -n 2,28p "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

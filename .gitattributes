@@ -8,6 +8,7 @@
 *.bat text eol=crlf
 
 # Binary assets
+*.gz binary
 *.png binary
 *.jpg binary
 *.jpeg binary

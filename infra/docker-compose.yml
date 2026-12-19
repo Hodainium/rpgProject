@@ -7,6 +7,7 @@
 #   With Economy:         docker compose --profile economy up -d     (its own Postgres and the service on :5400)
 #   With the Inbox:       docker compose --profile inbox up -d       (its own Postgres and the service on :5500)
 #   With Challenges:      docker compose --profile challenges up -d  (its own Postgres and the service on :5300)
+#   With the data lake:   docker compose --profile lake up -d        (SeaweedFS, the S3 store, on :8333 and Kafka Connect on :8083)
 # All ports bind to 127.0.0.1 only.
 name: rpg
 
@@ -507,12 +508,77 @@ services:
       timeout: 3s
       retries: 30
 
+  # Spec data-lake DL3: the lake's object store, SeaweedFS as the local stand-in for a cloud S3 (everything that uses it speaks
+  # only the S3 API, so production changes the endpoint and the credentials). One process: master, volume server, filer and the S3
+  # gateway on :8333. The AWS_* pair is its one identity; a request without it is refused. With either
+  # of them empty SeaweedFS would let everyone in, so the entrypoint refuses to start then. -ip is the service's name, so the store
+  # finds its own data again when the container gets another address. The lake keeps everything (DL15: no lifecycle rule).
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.58
+    profiles: ["lake"]
+    entrypoint: ["/bin/sh", "-c", ': "$${AWS_ACCESS_KEY_ID:?set LAKE_ACCESS_KEY in infra/.env}" "$${AWS_SECRET_ACCESS_KEY:?set LAKE_SECRET_KEY in infra/.env}"; exec /entrypoint.sh "$$@"', "seaweedfs"]
+    command: ["server", "-s3", "-dir=/data", "-ip=seaweedfs", "-ip.bind=0.0.0.0", "-volume.max=0", "-master.volumeSizeLimitMB=1024", "-metricsPort=9327"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${LAKE_ACCESS_KEY:-}   # required for this profile (see .env.example)
+      AWS_SECRET_ACCESS_KEY: ${LAKE_SECRET_KEY:-}
+    ports:
+      - "127.0.0.1:8333:8333"
+    volumes:
+      - lakedata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null http://localhost:8333/"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # Spec data-lake DL2: Kafka Connect with Confluent's S3 sink, the copy of the five fact topics into the lake
+  # (infra/kafka-connect/). REST API on :8083 (state: curl http://127.0.0.1:8083/connectors/lake-sink/status); the JMX exporter's
+  # port 9404 is not published. Heap 512 MB: enough only with lake-sink.json's elastic upload buffers.
+  kafka-connect:
+    profiles: ["lake"]
+    build:
+      context: ./kafka-connect
+    environment:
+      RPG_CONNECT_BOOTSTRAP: kafka:9092
+      RPG_CONNECT_HEAP: -Xms256m -Xmx512m
+      AWS_ACCESS_KEY_ID: ${LAKE_ACCESS_KEY:-}
+      AWS_SECRET_ACCESS_KEY: ${LAKE_SECRET_KEY:-}
+    ports:
+      - "127.0.0.1:8083:8083"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8083/connectors > /dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  # One-shot: the bucket and the connector's registration (idempotent). The store's image, for its curl.
+  lake-init:
+    image: chrislusf/seaweedfs:4.58
+    profiles: ["lake"]
+    entrypoint: ["/bin/sh", "/lake/lake-init.sh"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${LAKE_ACCESS_KEY:-}
+      AWS_SECRET_ACCESS_KEY: ${LAKE_SECRET_KEY:-}
+    volumes:
+      - ./kafka-connect:/lake:ro
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+      kafka-connect:
+        condition: service_healthy
+
 volumes:
   analyticsdata:
   challengesdata:
   economydata:
   inboxdata:
   kafkadata:
+  lakedata:
   pgdata:
   keycloakdata:
   grafanadata:
