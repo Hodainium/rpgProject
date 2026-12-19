@@ -96,7 +96,9 @@ public sealed class LakeReader(ILakeStore store, LakeOptions options)
     }
 
     /// <summary>One partition's records, one per offset, in offset order. A gap is not hidden: the next offset just jumps.</summary>
-    public async IAsyncEnumerable<LakeRecord> ReadPartitionAsync(LakeTopic topic, int partition, [EnumeratorCancellation] CancellationToken ct)
+    /// <param name="repeated">Given every record that is left out because an earlier file held its offset.</param>
+    public async IAsyncEnumerable<LakeRecord> ReadPartitionAsync(LakeTopic topic, int partition, [EnumeratorCancellation] CancellationToken ct,
+        Action<LakeRecord>? repeated = null)
     {
         var next = 0L;
         foreach (var file in topic.Objects.Where(o => o.Partition == partition))   // by start offset: what is below `next` was given
@@ -108,6 +110,10 @@ public sealed class LakeReader(ILakeStore store, LakeOptions options)
                 {
                     next = record.Offset + 1;
                     yield return record;
+                }
+                else
+                {
+                    repeated?.Invoke(record);
                 }
             }
         }

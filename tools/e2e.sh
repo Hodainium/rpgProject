@@ -55,6 +55,10 @@
 # 127.0.0.1:3200 if it is not up; compose profile observability); its .traces lines ("<service.name> <span name>", or
 # "... >= <n>", n a number or "steps", the run's verified steps, with an optional "+k") must each appear in the traces of the scenario's runs (tools/trace_check.py: a TraceQL search by rpg.run_id,
 # linked traces followed one hop; retried for 90 s), the report in traces.txt.
+# Spec data-lake 6.5: a "#! lake" line (with "#! analytics") proves the rebuild from the fact archive after the script (lake_proof below):
+# it needs the lake running (tools/dev_stack.sh start), and on success writes the marker lake/proven.json to it. The scenario's
+# Analytics database is then rpg_analytics_<db>, the name tools/analytics_rebuild.sh gives DEV_STACK_DB=<db>.
+# --check also runs tools/analytics_rebuild.sh against a stand-in for docker: it must refuse expired topics (spec data-lake F11).
 # Output in build/e2e/<stamp>/<scenario>/; one "ok|FAIL <scenario>" line each. Exit 0 all ok, 1 any failure (incl.
 # infra down), 124 a stalled Godot. Never touches the dev database, Redis index 0 or user://game_main.cfg.
 set -uo pipefail
@@ -91,8 +95,8 @@ validate() {  # <scenario>
 	[[ $name =~ ^[a-z0-9_]+$ ]] || { echo "e2e.sh: $name: scenario names are lower case, digits and _"; problems=$((problems + 1)); }
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
-		if [[ $line == "#! "* && ! $line =~ ^#!\ (worker-)?env\ [A-Za-z_][A-Za-z0-9_]*=.*$ && $line != "#! worker" && $line != "#! worker-stub" && $line != "#! content real" && $line != "#! cards" && $line != "#! analytics" && $line != "#! inbox" && $line != "#! challenges" && $line != "#! traces" ]]; then
-			echo "e2e.sh: $name: bad directive '$line' (only '#! env KEY=VALUE', '#! worker', '#! worker-stub', '#! worker-env KEY=VALUE' , '#! content real', '#! cards', '#! analytics', '#! inbox', '#! challenges' and '#! traces')"; problems=$((problems + 1))
+		if [[ $line == "#! "* && ! $line =~ ^#!\ (worker-)?env\ [A-Za-z_][A-Za-z0-9_]*=.*$ && $line != "#! worker" && $line != "#! worker-stub" && $line != "#! content real" && $line != "#! cards" && $line != "#! analytics" && $line != "#! inbox" && $line != "#! challenges" && $line != "#! traces" && $line != "#! lake" ]]; then
+			echo "e2e.sh: $name: bad directive '$line' (only '#! env KEY=VALUE', '#! worker', '#! worker-stub', '#! worker-env KEY=VALUE' , '#! content real', '#! cards', '#! analytics', '#! inbox', '#! challenges', '#! traces' and '#! lake')"; problems=$((problems + 1))
 		fi
 	done < "$file"
 	local sql_file
@@ -116,6 +120,9 @@ validate() {  # <scenario>
 	fi
 	if [[ -f $scenarios_dir/$name.analytics-sql ]] && ! grep -qE '^#! analytics' "$file"; then
 		echo "e2e.sh: $name: has .analytics-sql but no '#! analytics' line"; problems=$((problems + 1))
+	fi
+	if grep -qE '^#! lake' "$file" && ! grep -qE '^#! analytics' "$file"; then
+		echo "e2e.sh: $name: '#! lake' needs '#! analytics'"; problems=$((problems + 1))
 	fi
 	if [[ -f $scenarios_dir/$name.inbox-sql ]] && ! grep -qE '^#! inbox' "$file"; then
 		echo "e2e.sh: $name: has .inbox-sql but no '#! inbox' line"; problems=$((problems + 1))
@@ -143,7 +150,40 @@ fi
 for tool in "$godot" dotnet docker curl; do
 	command -v "$tool" > /dev/null 2>&1 || [[ -x $tool ]] || { echo "e2e.sh: $tool not found"; problems=$((problems + 1)); }
 done
+# Spec data-lake F11, 6.6: analytics_rebuild.sh without --from-lake refuses, before it touches anything, once a fact topic of its
+# stack has lost its first facts; another stack's topics do not count. Its docker is a stand-in that only notes what it is asked, and
+# DEV_STACK_DB a stack that does not exist, so nothing real can be dropped.
+check_rebuild_refusal() {
+	local dir said
+	dir=$(mktemp -d)
+	cat > "$dir/docker" <<-'STUB'
+		#!/usr/bin/env bash
+		case "$*" in
+			info) ;;
+			inspect*Health*) echo healthy ;;
+			inspect*) echo false ;;
+			*kafka-get-offsets*) echo "$STUB_OFFSETS" ;;
+			*) echo "$*" >> "$STUB_CALLS"; exit 1 ;;
+		esac
+	STUB
+	chmod +x "$dir/docker"
+	: > "$dir/calls"
+	said=$(PATH="$dir:$PATH" STUB_CALLS="$dir/calls" STUB_OFFSETS=$'selfcheck.run.actions:0:0\nselfcheck.run.facts:1:7' \
+		DEV_STACK_DB=selfcheck "$root/tools/analytics_rebuild.sh" --yes 2>&1) && said="it did not fail: $said"
+	[[ $said == *"selfcheck.run.facts are no longer in Kafka"*"--from-lake"* && ! -s $dir/calls ]] \
+		|| { echo "e2e.sh: analytics_rebuild.sh does not refuse an expired topic: $said $(cat "$dir/calls")"; problems=$((problems + 1)); }
+	said=$(PATH="$dir:$PATH" STUB_CALLS="$dir/calls" STUB_OFFSETS=$'selfcheck.run.actions:0:0\nSkip getting offsets for topic-partition selfcheck.run.facts-1 due to error' \
+		DEV_STACK_DB=selfcheck "$root/tools/analytics_rebuild.sh" --yes 2>&1) && said="it did not fail: $said"
+	[[ $said == *"did not tell every topic"* && ! -s $dir/calls ]] \
+		|| { echo "e2e.sh: analytics_rebuild.sh goes on without knowing every offset: $said $(cat "$dir/calls")"; problems=$((problems + 1)); }
+	said=$(PATH="$dir:$PATH" STUB_CALLS="$dir/calls" STUB_OFFSETS=$'run.facts:0:7\nselfcheck.run.facts:0:0' \
+		DEV_STACK_DB=selfcheck "$root/tools/analytics_rebuild.sh" --yes 2>&1)
+	grep -q 'kafka-consumer-groups.* selfcheck[.]rpg-analytics' "$dir/calls" \
+		|| { echo "e2e.sh: analytics_rebuild.sh refuses a stack whose topics are whole: $said"; problems=$((problems + 1)); }
+	rm -rf "$dir"
+}
 if (( check )); then
+	check_rebuild_refusal
 	echo "e2e.sh: scenarios: ${picked[*]}"
 	(( problems == 0 )) && echo "e2e.sh: check ok" || echo "e2e.sh: check found $problems problem(s)"
 	exit $(( problems == 0 ? 0 : 1 ))
@@ -203,6 +243,13 @@ if grep -lqE '^#! analytics' $(for name in "${picked[@]}"; do echo "$scenarios_d
 	"$root/tools/watch.sh" --name e2e-build-analytics --timeout 600 --log "$out/build-analytics.log" -- \
 		dotnet build "$root/src/Rpg.Analytics/Rpg.Analytics.csproj" -v q \
 		|| { echo "e2e.sh: build failed, see $out/build-analytics.log"; exit 1; }
+fi
+# Spec data-lake 6.5: a scenario with "#! lake" needs the store and a running sink (compose profile lake).
+if grep -lqE '^#! lake' $(for name in "${picked[@]}"; do echo "$scenarios_dir/$name.txt"; done) 2> /dev/null; then
+	for service in seaweedfs kafka-connect; do
+		[[ $(docker inspect -f '{{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '\r') == healthy ]] \
+			|| { echo "e2e.sh: $service is not running: tools/dev_stack.sh start (the data lake)"; exit 1; }
+	done
 fi
 # Spec player-inbox 3.7: a scenario with "#! inbox" needs inbox-postgres (compose profile inbox) and the service.
 inbox_dir="$root/src/Rpg.Inbox/bin/Debug/net10.0"
@@ -300,7 +347,7 @@ run_scenario() {  # <name> <index 1-15>
 	local eport=$((5400 + $2)) economy_pid_file="$dir/economy.pid"
 	local inbox=0 iport=$((5500 + $2)) inbox_pid_file="$dir/inbox.pid"
 	local challenges=0 cport=$((5600 + $2)) challenges_pid_file="$dir/challenges.pid"
-	local traces=0
+	local traces=0 lake=0 analytics_db=$db
 	# Spec api-gateway 6.4: $port is the gateway's (the game's one URL); Runs listens on $rport.
 	local rport=$((5700 + $2)) gateway_pid_file="$dir/gateway.pid"
 	mkdir -p "$control"
@@ -356,13 +403,14 @@ run_scenario() {  # <name> <index 1-15>
 		[[ $line == "#! inbox" ]] && inbox=1
 		[[ $line == "#! challenges" ]] && challenges=1
 		[[ $line == "#! traces" ]] && traces=1
+		[[ $line == "#! lake" ]] && { lake=1; analytics_db="rpg_analytics_$db"; }
 	done < "$scenarios_dir/$name.txt"
 	# Spec observability 6.3: every service this scenario starts sends its spans to Tempo (this subshell's environment only).
 	(( traces )) && export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317
 	# Spec game-analytics 6.4: Rpg.Analytics on the scenario's prefix (group <prefix>rpg-analytics), its own database.
 	start_analytics() {
 		(cd "$analytics_dir" && exec env ASPNETCORE_ENVIRONMENT=Development "Urls=http://127.0.0.1:$aport" \
-			"ConnectionStrings__Analytics=Host=127.0.0.1;Port=5433;Database=$db;Username=analytics;Password=$ANALYTICS_POSTGRES_PASSWORD" \
+			"ConnectionStrings__Analytics=Host=127.0.0.1;Port=5433;Database=$analytics_db;Username=analytics;Password=$ANALYTICS_POSTGRES_PASSWORD" \
 			Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" "Auth__Authority=$authority" Auth__RequireHttpsMetadata=false \
 			Analytics__RefreshInterval=00:00:02 Analytics__MonitorInterval=00:00:02 			"Analytics__RedisKeyPrefix=${prefix}analytics:" \
 			dotnet Rpg.Analytics.dll >> "$dir/analytics.log" 2>&1) &
@@ -428,6 +476,68 @@ run_scenario() {  # <name> <index 1-15>
 		return 1
 	}
 	stop_analytics() { [[ -s $analytics_pid_file ]] && kill_tree "$(cat "$analytics_pid_file")"; : > "$analytics_pid_file"; }
+	# Spec data-lake 6.5: Analytics rebuilt from the lake and the topics' rest equals Analytics as it was. Says on stdout what failed.
+	analytics_caught_up() {  # its three groups have read every topic to its end; at most 60 s
+		local until=$((SECONDS + 60)) described
+		while (( SECONDS < until )); do   # columns: GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG; "-": nothing committed
+			described=$(for group in rpg-analytics rpg-analytics-economy rpg-analytics-challenges; do
+				kafka_cli kafka-consumer-groups --describe --group "$prefix$group" 2> /dev/null; done | tr -d '\r' | grep -F " $prefix")
+			[[ $(awk '$5 > 0 {seen[$2] = 1; if ($6 != 0) behind++} END {print length(seen), behind + 0}' <<< "$described") == "5 0" ]] && return 0
+			sleep 2
+		done
+		echo "$described" >&2
+		return 1
+	}
+	analytics_snapshot() {  # every table and view, freshly refreshed; without when a row was written, and without the live tiles (now())
+		local relation
+		local -a args=()
+		while IFS= read -r relation; do args+=(-c "REFRESH MATERIALIZED VIEW $relation"); done \
+			< <(apsql -d "$analytics_db" -c "SELECT matviewname FROM pg_matviews ORDER BY 1" | tr -d '\r')
+		while IFS= read -r relation; do
+			args+=(-c "SELECT '== $relation'" -c "SELECT (to_jsonb(t) - 'processed_at' - 'updated_at' - 'parked_at')::text FROM $relation t ORDER BY 1")
+		done < <(apsql -d "$analytics_db" -c "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'm')
+			AND relname NOT IN ('schema_migrations', 'view_refreshes', 'agg_live_hourly') ORDER BY 1" | tr -d '\r')
+		apsql -q -d "$analytics_db" "${args[@]}" | tr -d '\r'
+	}
+	lake_proof() {
+		local until=$((SECONDS + 480)) checked ends left said
+		while true; do
+			checked=$(DEV_STACK_DB=$db "$root/tools/lake.sh" check 2>&1)
+			[[ $checked == *"lake check: complete"* && ! $checked =~ ,\ [1-9][0-9]*\ still\ to\ come ]] && break
+			if (( SECONDS >= until )); then echo "$checked" >&2; echo "the lake did not receive every fact in 8 minutes"; return 1; fi
+			sleep 5
+		done
+		echo "$checked" >&2
+		analytics_caught_up || { echo "analytics did not read every fact"; return 1; }
+		stop_analytics
+		analytics_snapshot > "$dir/lake-before.txt" || { echo "no snapshot of analytics"; return 1; }
+		grep -q '^{' "$dir/lake-before.txt" || { echo "the snapshot of analytics is empty"; return 1; }
+
+		# The first half of every partition goes, as a retention would take it.
+		ends=$(kafka_cli kafka-get-offsets --time latest | tr -d '\r' | grep -E "^${prefix//./[.]}(run[.]actions|run[.]facts|run[.]verified|economy[.]facts|challenge[.]facts):")
+		awk -F: 'BEGIN {printf "{\"version\":1,\"partitions\":["} $3 > 0 {printf "%s{\"topic\":\"%s\",\"partition\":%d,\"offset\":%d}", sep, $1, $2, int(($3 + 1) / 2); sep = ","} END {print "]}"}' \
+			<<< "$ends" | "${compose[@]}" exec -T kafka sh -c "cat > /tmp/$db.json"
+		kafka_cli kafka-delete-records --offset-json-file "//tmp/$db.json" >&2   # two slashes: Git Bash leaves the path alone
+		left=$(kafka_cli kafka-get-offsets --time earliest | tr -d '\r' | grep -F "$prefix" | awk -F: '$3 > 0 {seen[$1] = 1} END {print length(seen)}')
+		[[ $left == 5 ]] || { echo "only $left of the five topics lost their first facts"; return 1; }
+
+		said=$(DEV_STACK_DB=$db "$root/tools/analytics_rebuild.sh" --yes 2>&1) && { echo "the rebuild without --from-lake was not refused (F11)"; return 1; }
+		[[ $said == *"--from-lake"* ]] || { echo "the rebuild without --from-lake failed otherwise: $said"; return 1; }
+		DEV_STACK_DB=$db "$root/tools/analytics_rebuild.sh" --from-lake --yes >&2 || { echo "the rebuild from the lake failed"; return 1; }
+		start_analytics || { echo "analytics did not start again"; return 1; }
+		analytics_caught_up || { echo "the rebuilt analytics did not read the rest"; return 1; }
+		analytics_snapshot > "$dir/lake-after.txt" || { echo "no snapshot of the rebuilt analytics"; return 1; }
+		diff "$dir/lake-before.txt" "$dir/lake-after.txt" >&2 || { echo "the rebuilt analytics differs"; return 1; }
+
+		# The marker of DL13: this stack's lake rebuilt Analytics. The credentials go to curl on stdin, as in lake-init.sh.
+		{ set +x; } 2> /dev/null   # never traced (this function runs in a subshell of its own)
+		quoted() { printf '%s' "$1" | sed 's/[\\"]/\\&/g'; }
+		said=$(printf 'user = "%s:%s"\n' "$(quoted "$LAKE_ACCESS_KEY")" "$(quoted "$LAKE_SECRET_KEY")" | curl -s -m 20 -o /dev/null -w '%{http_code}' -K - \
+			--aws-sigv4 aws:amz:us-east-1:s3 -X PUT -H 'Content-Type: application/json' \
+			--data-binary "{\"at\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\", \"commit\": \"$(git -C "$root" describe --always --dirty --abbrev=40)\"}" \
+			http://127.0.0.1:8333/rpg-lake/lake/proven.json)
+		[[ $said == 200 ]] || { echo "the marker lake/proven.json was not written (HTTP $said)"; return 1; }
+	}
 	# Spec card-collection: "#! cards" gives Economy the real catalog and seed files (use it with "#! content real": the catalog is
 	# the demo content's). Without it Economy has no catalog: a run start gets no pool (fixture content, as before the split).
 	if (( cards )); then
@@ -668,7 +778,7 @@ run_scenario() {  # <name> <index 1-15>
 			echo "setup failed (the inbox database)" > "$result"
 		elif (( inbox )) && ! start_inbox; then   # after Economy: it reads economy.facts, which Economy creates
 			echo "inbox never ready: $(tail -40 "$dir/inbox.log" | tr '\n' ' ')" > "$result"
-		elif (( analytics )) && ! apsql -d rpg_analytics -c "CREATE DATABASE $db" > /dev/null; then
+		elif (( analytics )) && ! apsql -d rpg_analytics -c "CREATE DATABASE $analytics_db" > /dev/null; then
 			echo "setup failed (the analytics database)" > "$result"
 		elif (( analytics )) && ! start_analytics; then
 			echo "analytics never live: $(tail -40 "$dir/analytics.log" | tr '\n' ' ')" > "$result"
@@ -808,7 +918,7 @@ run_scenario() {  # <name> <index 1-15>
 							[[ $economy_value =~ ^-?[0-9]+$ ]] || economy_value="NULL"
 							query=${query//"{economy:$economy_query}"/$economy_value}
 						done
-						value=$(apsql -d "$db" -c "$query" 2>&1 | tr -d '\r')
+						value=$(apsql -d "$analytics_db" -c "$query" 2>&1 | tr -d '\r')
 						[[ $value == t ]] || (( SECONDS >= until )) && break
 						sleep 1
 					done
@@ -840,6 +950,9 @@ run_scenario() {  # <name> <index 1-15>
 				kafka_read "${prefix}run.actions" "${prefix}run.facts" "${prefix}run.verified" \
 					> "$dir/facts.jsonl" 2> "$dir/facts.err" || failures+=("could not read the fact topics: $(head -3 "$dir/facts.err" | tr '\n' ' ')")
 			fi
+			if (( lake && ${#failures[@]} == 0 )); then   # last: it deletes facts from the scenario's topics
+				local proof; proof=$(lake_proof 2>> "$dir/lake.txt") || failures+=("lake: $proof (see lake.txt)")
+			fi
 			if (( ${#failures[@]} == 0 )); then echo ok > "$result"
 			else printf '%s\n' "${failures[@]}" > "$result"; [[ $code == 124 ]] && echo 124 > "$dir/stalled"; fi
 		fi
@@ -859,7 +972,7 @@ run_scenario() {  # <name> <index 1-15>
 			(( keep )) || cpsql -d rpg_challenges -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
 		fi
 		if (( analytics )); then
-			(( keep )) || apsql -d rpg_analytics -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
+			(( keep )) || apsql -d rpg_analytics -c "DROP DATABASE IF EXISTS $analytics_db WITH (FORCE)" > /dev/null 2>&1
 			delete_groups "${prefix}rpg-analytics" > /dev/null 2>&1
 		fi
 		if [[ -f $dir/kafka-stopped ]]; then  # never leave the shared broker down; up before its topics are deleted below
@@ -913,7 +1026,8 @@ cleanup() {
 				ipsql -d rpg_inbox -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1
 			fi
 			if grep -qE '^#! analytics' "$scenarios_dir/$name.txt" 2> /dev/null; then
-				apsql -d rpg_analytics -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1
+				apsql -d rpg_analytics -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" \
+					-c "DROP DATABASE IF EXISTS rpg_analytics_e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1
 			fi
 		done
 	fi

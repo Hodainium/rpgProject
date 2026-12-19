@@ -1,6 +1,6 @@
 # Spec: data-lake: every fact archived in object storage, Analytics rebuilt from it, the fact topics given a retention
 
-Slice 7c (roadmap "Next up" 1; added 2026-12-14, user, during the `data-retention` review, its DR10). Status: **PR 1 built** (2026-12-18, section 9; reviewed 2026-12-16, every
+Slice 7c (roadmap "Next up" 1; added 2026-12-14, user, during the `data-retention` review, its DR10). Status: **PR 1 merged (#196), PR 2 built** (2026-12-18, section 9; reviewed 2026-12-16, every
 question of section 7 decided by the user). Builds on `data-retention` (DR10: the fact topics stay `retention.ms=-1` until a lake holds every
 fact and a rebuild of Analytics from it is proven), `apache-kafka` (7b2: Apache Kafka 4.4.0, `infra/kafka/Dockerfile`,
 the JMX exporter) and `topic-ids` (7b3: its rule L1, a restore goes only into fresh consumers, never into a live topic).
@@ -198,8 +198,8 @@ when run in the service, adds:
 
 | Metric | Type | Labels | Use |
 |---|---|---|---|
-| `rpg_lake_restore_records_total` | counter | `service`, `topic`, `result` (`processed`, `duplicate`, `deduplicated_in_lake`) | What a restore did |
-| `rpg_lake_restore_seconds` | histogram | `service`, `topic` | Restore time per topic (slice 8 measures it at volume) |
+| `rpg_lake_restore_records_total` | counter | `service`, `topic`, `result` (`processed`, `duplicate`, `deduplicated_in_lake`) | **Not built (9.3):** the command prints it |
+| `rpg_lake_restore_seconds` | histogram | `service`, `topic` | **Not built (9.3):** the command prints it (slice 8 measures it at volume) |
 
 **Alerts** (`infra/prometheus/alerts.yml`, unit tests in `alerts.test.yml`):
 - `LakeSinkDown`: fewer than the 4 tasks of `lake-sink` running for 5 minutes (each holds a quarter of the partitions; no series counts as none). Text: check the store, then restart the failed tasks (F2).
@@ -349,4 +349,37 @@ are not history: `run_steps` is their record); cloud deployment (the S3 endpoint
   and 6.4 against the real sink. The fixture rotates every 5 s instead of 60, only to save waiting.
 - **On the dev stack (2026-12-18):** the first `tools/dev_stack.sh start` with the lake copied the topics' whole history; about two minutes
   after the stack was up `tools/lake.sh check` said complete (1,690 facts, 5 topics, nothing to come).
-- Not in PR 1: `RestoreBatchSize`, the restore and its metrics (PR 2), `expire` and the marker (PR 3).
+- Not in PR 1: `RestoreBatchSize`, the restore (PR 2), `expire` (PR 3).
+
+### 9.3 PR 2, the restore (`feat/data-lake-restore`)
+- `Rpg.Hosting/Lake/`: `LakeRestore<THandler>` (DL9's loop for one group), `LakeRestoreCommand` (settings, empty database, the groups in
+  turn, then the offsets), `LakeKafka` (the admin calls it shares with the check); `Rpg.Analytics --restore-from-lake` (`AnalyticsRestore`)
+  uses the service's own registrations without starting its host. Exit 0 restored, 1 stopped on the way (the database holds a part), 2
+  refused before anything was written.
+- **Offsets are committed only after all three groups are through**, so a hole in the last topic leaves none committed (F7).
+- **Empty** means every table, not only `processed_events` (its rows expire after 7 days); `view_refreshes`, seeded by a migration, aside.
+- **Beyond DL9 it also stops** when the lake reaches past the topic's end, has a partition the topic lacks, holds two different records
+  at one offset, or `lives.json` names another topic id (each: the topic was recreated, DL8).
+- A fact the handler cannot read is parked as in the live loop, **without its dead-letter copy** (DL9: never writes to Kafka). A database
+  or store that goes down ends the restore; it does not wait, since the next try needs a fresh database anyway.
+- **Left out: the two restore metrics of section 5.** The restore is a command that exits, so nothing could scrape them; its summary prints
+  facts, results, repeats dropped and seconds per topic instead.
+- `tools/analytics_rebuild.sh`: before it stops or drops anything, `--from-lake` needs `tools/lake.sh check` to pass, and without it a
+  topic that lost its first facts (or whose first offset Kafka does not tell) refuses (F11). With `--from-lake` it builds
+  `Rpg.Analytics` into `build/analytics-restore` first: an older build would ignore the option and start as the service, and a running
+  one locks the usual output. The groups are reset to the earliest offset **before** the drop (it fails while an instance is still a
+  member, waiting out a killed one's session), so a restore that stops never leaves the old, higher offsets behind. Fixed on the way: the
+  script did not recognise the dev stack's own Analytics (`<db>@<realm>` since `--realm`) and left it running. Analytics is built again
+  (the container: its image) before it starts, so it is never older than the build that migrated the database.
+- **The check (PR 1) changed:** a topic that does not exist and has nothing in the lake is a note, not a problem (a stack without
+  Challenges), unless none of the five exists.
+- **Tests:** `LakeRestoreTests` (6.3, against the real process; the proof compares every table as well as every view), the handover
+  rule and the repeats in `LakeReaderTests`, the script's refusals in `tools/e2e.sh --check` against a stand-in for docker (6.6).
+- **E2E `lake_rebuild` (6.5):** a scenario of its own database and topic prefix with `#! lake`, not the dev stack's own data: the proof deletes
+  facts from its topics. It writes `lake/proven.json` (time, commit) to the stack's lake. Passed 2026-12-18 (169 s):
+  53 facts restored after the first half of every topic was deleted, every view equal.
+- **On the dev stack (2026-12-18):** `tools/analytics_rebuild.sh --from-lake` stopped, restored (1,690 facts) and restarted Analytics in 42 s;
+  every table and materialized view equal, but for `consumer_offsets.topic_id`, empty in five old rows before and now set. The
+  same with Analytics as a container (31 s, everything equal); its image is built and started with `--no-deps`, so Kafka is never
+  recreated on the way.
+- **Deferred to slice 8 (user, 2026-12-18):** the restore's time at volume, read from the seconds per topic that the command prints.

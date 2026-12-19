@@ -210,7 +210,8 @@ public sealed class LakeSinkTests(LakeFixture lake) : IClassFixture<LakeFixture>
         var report = await lake.CheckAsync("absent.run.facts", Ct);
 
         Assert.False(report.Complete);
-        Assert.Contains("does not exist", Assert.Single(report.Problems), StringComparison.Ordinal);
+        Assert.Contains("absent.run.facts: the topic does not exist", Assert.Single(report.Notes), StringComparison.Ordinal);
+        Assert.Contains("none of the topics exists", Assert.Single(report.Problems), StringComparison.Ordinal);
     }
 
     private async Task<LakeTopic> AssertHoldsAsync(string topic, IReadOnlyList<SentFact> sent)
