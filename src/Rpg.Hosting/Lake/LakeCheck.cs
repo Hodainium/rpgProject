@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using Confluent.Kafka;
 using Confluent.Kafka.Admin;
-using Rpg.Hosting.Facts;
 using Rpg.Hosting.Kafka;
 
 namespace Rpg.Hosting.Lake;
@@ -31,8 +30,6 @@ public sealed record LakeReport(IReadOnlyList<LakePartitionReport> Partitions, I
 /// </summary>
 public sealed class LakeCheck(LakeReader reader, KafkaOptions kafka, TimeProvider time)
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
-
     /// <summary>A file younger than this may belong to a flush still running: its missing siblings are no problem yet.</summary>
     private static readonly TimeSpan Settled = 2 * LakeSink.Rotation;
 
@@ -54,7 +51,7 @@ public sealed class LakeCheck(LakeReader reader, KafkaOptions kafka, TimeProvide
 
         // The order matters: the sink's offsets first, then the lake, then the topics' ends. So the lake may only be ahead of the
         // offsets and behind the ends, whatever is produced and uploaded meanwhile.
-        var described = await DescribeAsync(admin, topics, problems);
+        var described = await DescribeAsync(admin, topics, lives, problems, notes, ct);
         var partitions = described.SelectMany(t => Enumerable.Range(0, t.Value.Partitions).Select(p => new TopicPartition(t.Key, p))).ToList();
         var committed = await CommittedAsync(admin, partitions);
 
@@ -169,34 +166,38 @@ public sealed class LakeCheck(LakeReader reader, KafkaOptions kafka, TimeProvide
         return (ranges, broken);
     }
 
-    private static long Digest(byte[] value) => BinaryPrimitives.ReadInt64LittleEndian(SHA256.HashData(value));
+    internal static long Digest(byte[] value) => BinaryPrimitives.ReadInt64LittleEndian(SHA256.HashData(value));
 
-    private static async Task<Dictionary<string, (string Id, int Partitions)>> DescribeAsync(IAdminClient admin, IReadOnlyList<string> topics,
-        List<string> problems)
+    private async Task<Dictionary<string, (string Id, int Partitions)>> DescribeAsync(IAdminClient admin, IReadOnlyList<string> topics,
+        LakeLives lives, List<string> problems, List<string> notes, CancellationToken ct)
     {
-        List<TopicDescription> descriptions;
-        try
-        {
-            descriptions = (await admin.DescribeTopicsAsync(TopicCollection.OfTopicNames(topics),
-                new DescribeTopicsOptions { RequestTimeout = Timeout })).TopicDescriptions;
-        }
-        catch (DescribeTopicsException e)   // thrown when any one topic has an error; the others are still described
-        {
-            descriptions = e.Results.TopicDescriptions;
-        }
-
         var found = new Dictionary<string, (string, int)>(StringComparer.Ordinal);
-        foreach (var topic in descriptions)
+        foreach (var (name, (id, partitions, error)) in await LakeKafka.DescribeAsync(admin, topics))
         {
-            if (topic.Error.IsError)
+            if (error is not null)
             {
-                problems.Add(topic.Error.Code == ErrorCode.UnknownTopicOrPart
-                    ? $"{topic.Name}: the topic does not exist (its service has not run yet?)"
-                    : $"{topic.Name}: {topic.Error.Reason}");
+                if (error.Code != ErrorCode.UnknownTopicOrPart)
+                {
+                    problems.Add($"{name}: {error.Reason}");
+                }
+                else if ((await reader.ListAsync(name, lives, ct)).Objects.Count > 0)
+                {
+                    problems.Add($"{name}: the topic does not exist, but the lake holds facts of it");
+                }
+                else
+                {
+                    notes.Add($"{name}: the topic does not exist (its service has not run yet?), and the lake has nothing of it");
+                }
+
                 continue;
             }
 
-            found[topic.Name] = (KafkaFactTopicIds.Format(topic.TopicId), topic.Partitions.Count);
+            found[name] = (id, partitions);
+        }
+
+        if (found.Count == 0 && problems.Count == 0)
+        {
+            problems.Add("none of the topics exists: is the topic prefix right?");
         }
 
         return found;
@@ -210,22 +211,16 @@ public sealed class LakeCheck(LakeReader reader, KafkaOptions kafka, TimeProvide
         }
 
         var result = await admin.ListConsumerGroupOffsetsAsync([new ConsumerGroupTopicPartitions(LakeSink.ConsumerGroup, partitions)],
-            new ListConsumerGroupOffsetsOptions { RequestTimeout = Timeout });
+            new ListConsumerGroupOffsetsOptions { RequestTimeout = LakeKafka.Timeout });
         return result.Single().Partitions.ToDictionary(p => p.TopicPartition, p => p.Offset.Value >= 0 ? p.Offset.Value : (long?)null);
     }
 
     private static async Task<Dictionary<TopicPartition, (long Earliest, long End, long Due)>> EndsAsync(IAdminClient admin,
         List<TopicPartition> partitions, DateTimeOffset due)
     {
-        async Task<Dictionary<TopicPartition, long>> At(OffsetSpec spec) => partitions.Count == 0
-            ? []
-            : (await admin.ListOffsetsAsync(partitions.Select(p => new TopicPartitionOffsetSpec { TopicPartition = p, OffsetSpec = spec }),
-                new ListOffsetsOptions { RequestTimeout = Timeout })).ResultInfos
-            .ToDictionary(r => r.TopicPartitionOffsetError.TopicPartition, r => r.TopicPartitionOffsetError.Offset.Value);
-
-        var earliest = await At(OffsetSpec.Earliest());
-        var latest = await At(OffsetSpec.Latest());
-        var young = await At(OffsetSpec.ForTimestamp(due.ToUnixTimeMilliseconds()));   // the first fact of then or later; negative: none
+        var earliest = await LakeKafka.OffsetsAsync(admin, partitions, OffsetSpec.Earliest());
+        var latest = await LakeKafka.OffsetsAsync(admin, partitions, OffsetSpec.Latest());
+        var young = await LakeKafka.OffsetsAsync(admin, partitions, OffsetSpec.ForTimestamp(due.ToUnixTimeMilliseconds()));   // the first fact of then or later; negative: none
         return partitions.ToDictionary(p => p, p => (earliest[p], latest[p], young[p] >= 0 ? young[p] : latest[p]));
     }
 }

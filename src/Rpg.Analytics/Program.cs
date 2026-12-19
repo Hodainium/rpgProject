@@ -87,6 +87,11 @@ builder.Services.AddFactConsumer(sp => TableConsumer<EconomyFactProjector>(sp, "
 builder.Services.AddFactConsumer(sp => TableConsumer<ChallengeFactProjector>(sp, "analytics-challenges",
     AnalyticsConsumers.ChallengesGroup, ChallengeFactTopics.ChallengeFacts, ChallengeFactProjector.ParkedTable,
     o => o.ChallengesConsumerEnabled));
+// Spec data-lake DL9: the restore of each group from the fact archive (--restore-from-lake), never part of the running service.
+builder.Services.AddSingleton<ILakeRestore, LakeRestore<FactProjector>>();
+builder.Services.AddSingleton<ILakeRestore, LakeRestore<EconomyFactProjector>>();
+builder.Services.AddSingleton<ILakeRestore, LakeRestore<ChallengeFactProjector>>();
+builder.Services.AddOptions<LakeOptions>().BindConfiguration(LakeOptions.Section);
 builder.Services.AddSingleton<ViewRefresher>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ViewRefresher>());
 builder.Services.AddSingleton<AnalyticsMonitor>();
@@ -109,6 +114,16 @@ builder.AddRpgTelemetry("rpg-analytics",
     tracing => tracing.AddSource(AnalyticsMetrics.Source.Name).AddSource("Npgsql"));
 
 var app = builder.Build();
+
+// Spec data-lake DL9: the restore uses the service's own registrations, then exits; the host never starts, so nothing consumes.
+if (args.Contains(LakeRestoreCommand.Option))
+{
+    await using (app)
+    {
+        return await AnalyticsRestore.RunAsync(app.Services, Console.Out, CancellationToken.None);
+    }
+}
+
 app.Services.GetRequiredService<AnalyticsMetrics>();
 var dashboard = DashboardSite.Resolve(app);   // spec live-dashboard L3: null without Analytics:DashboardPath
 

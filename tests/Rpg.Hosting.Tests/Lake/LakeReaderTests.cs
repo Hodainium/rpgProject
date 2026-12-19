@@ -106,6 +106,47 @@ public sealed class LakeReaderTests
         });
     }
 
+    /// <summary>DL9: the restore counts what the sink wrote twice, and compares it (two lives mixed in one directory differ).</summary>
+    [Fact]
+    public async Task Reader_ReportsEveryRepeatedRecord()
+    {
+        var lake = new MemoryLake();
+        lake.Flush(Topic, 0, 0, 5);
+        lake.Flush(Topic, 0, 3, 4, mark: "b");
+        var topic = await lake.Reader.ListAsync(Topic, LakeLives.None, Ct);
+
+        var repeated = new List<LakeRecord>();
+        await foreach (var _ in lake.Reader.ReadPartitionAsync(topic, 0, Ct, repeated.Add))
+        {
+        }
+
+        Assert.Equal([3, 4], repeated.Select(r => r.Offset));
+        Assert.All(repeated, r => Assert.Contains("\"b\"", Encoding.UTF8.GetString(r.Value), StringComparison.Ordinal));
+    }
+
+    /// <summary>DL9 (3): the live consumer goes on at the lake's end, which must lie in what the topic still has.</summary>
+    [Theory]
+    [InlineData(0, 0, 0, null)]                       // an empty lake, an empty topic
+    [InlineData(0, 0, 9, null)]                       // nothing in the lake yet, nothing expired
+    [InlineData(5, 5, 9, null)]                       // the first retained fact is the next one
+    [InlineData(9, 5, 9, null)]                       // the lake holds all
+    [InlineData(4, 5, 9, "offsets 4 to 4 are missing")]
+    [InlineData(0, 5, 5, "offsets 0 to 4 are missing")]
+    [InlineData(10, 5, 9, "recreated")]
+    public void Handover_NeedsTheLakesEndInsideTheTopic(long lakeEnd, long earliest, long end, string? problem)
+    {
+        var found = LakeHandover.Problem(lakeEnd, earliest, end);
+
+        if (problem is null)
+        {
+            Assert.Null(found);
+        }
+        else
+        {
+            Assert.Contains(problem, found, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public async Task Reader_SkipsAnUnpairedValuesFile_WhenTheRewriteCoversIt()
     {

@@ -22,6 +22,9 @@ public sealed class LakeOptions
 
     /// <summary>From infra/.env (LAKE_SECRET_KEY), never logged.</summary>
     public string SecretKey { get; set; } = "";
+
+    /// <summary>Records per handler transaction of a restore (DL9), as the live consumers' batch.</summary>
+    public int RestoreBatchSize { get; set; } = 500;
 }
 
 /// <summary>The sink as <c>infra/kafka-connect/lake-sink.json</c> configures it (spec data-lake DL7; <c>LakeSinkConfigTests</c> compares them).</summary>

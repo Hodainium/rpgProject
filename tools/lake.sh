@@ -21,7 +21,7 @@ fi
 { _xtrace=$-; set +x; } 2> /dev/null; set -a; source <(tr -d '\r' < "$root/infra/.env"); set +a   # never traced: secrets
 export "Lake__AccessKey=${LAKE_ACCESS_KEY:-}" "Lake__SecretKey=${LAKE_SECRET_KEY:-}"
 [[ $_xtrace == *x* ]] && set -x
-analytics="$root/src/Rpg.Analytics/bin/Debug/net10.0"
+analytics=${LAKE_ANALYTICS_DIR:-$root/src/Rpg.Analytics/bin/Debug/net10.0}   # tools/analytics_rebuild.sh has a build of its own
 [[ -f $analytics/Rpg.Analytics.dll ]] || die "Rpg.Analytics is not built: dotnet build src/Rpg.Analytics"
 cd "$analytics" || exit 2
 ASPNETCORE_ENVIRONMENT=Development exec dotnet Rpg.Analytics.dll --lake-check

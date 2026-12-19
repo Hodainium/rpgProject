@@ -172,8 +172,18 @@ public sealed class LakeFixture : IAsyncLifetime
             }
         }
 
-        var described = await admin.DescribeTopicsAsync(TopicCollection.OfTopicNames([topic]), new DescribeTopicsOptions());
-        return KafkaFactTopicIds.Format(described.TopicDescriptions.Single().TopicId);
+        while (true)
+        {
+            try
+            {
+                var described = await admin.DescribeTopicsAsync(TopicCollection.OfTopicNames([topic]), new DescribeTopicsOptions());
+                return KafkaFactTopicIds.Format(described.TopicDescriptions.Single().TopicId);
+            }
+            catch (DescribeTopicsException) when (clock.Elapsed < TimeSpan.FromSeconds(30))   // created, but not in the broker's metadata yet
+            {
+                await Task.Delay(500);
+            }
+        }
     }
 
     /// <summary>Connect's REST API for <c>lake-sink</c>, as the runbooks call it.</summary>

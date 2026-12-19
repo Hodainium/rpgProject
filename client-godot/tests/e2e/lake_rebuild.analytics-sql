@@ -1,0 +1,3 @@
+SELECT count(*) = 1 FROM run_facts WHERE status = 'Won' AND verified
+SELECT count(*) = 4 FROM challenge_completions
+SELECT sum(amount) = 410 FROM gem_credits
