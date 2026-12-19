@@ -1,0 +1,51 @@
+# Spec data-lake 5: the JMX exporter's rules for the Connect worker, an allowlist as the broker's (infra/kafka/jmx-exporter.yml).
+# Labels are the connector, its tasks, and the fact topics with their partitions: small fixed sets, never an id.
+lowercaseOutputName: true
+lowercaseOutputLabelNames: true
+includeObjectNames:
+  - "kafka.connect:type=connector-task-metrics,connector=*,task=*"
+  - "kafka.connect:type=sink-task-metrics,connector=*,task=*"
+  - "kafka.connect:type=task-error-metrics,connector=*,task=*"
+  - "kafka.consumer:type=consumer-fetch-manager-metrics,client-id=connector-consumer-lake-sink-*,topic=*,partition=*"
+  - "kafka.consumer:type=consumer-fetch-manager-metrics,client-id=connector-consumer-lake-sink-*,topic=*"
+rules:
+  # The task's state is a string attribute: exported as 1 with the state as a label.
+  - pattern: 'kafka.connect<type=connector-task-metrics, connector=(.+), task=(\d+)><>status: ([a-z-]+)'
+    name: kafka_connect_connector_task_status
+    type: GAUGE
+    value: 1
+    labels:
+      connector: "$1"
+      task: "$2"
+      status: "$3"
+  - pattern: 'kafka.connect<type=sink-task-metrics, connector=(.+), task=(\d+)><>(sink-record-read|sink-record-send|offset-commit-completion|offset-commit-skip)-total'
+    name: kafka_connect_sink_task_$3_total
+    type: COUNTER
+    labels:
+      connector: "$1"
+      task: "$2"
+  - pattern: 'kafka.connect<type=sink-task-metrics, connector=(.+), task=(\d+)><>(put-batch-max-time-ms):'
+    name: kafka_connect_sink_task_$3
+    type: GAUGE
+    labels:
+      connector: "$1"
+      task: "$2"
+  - pattern: 'kafka.connect<type=task-error-metrics, connector=(.+), task=(\d+)><>total-record-failures'
+    name: kafka_connect_task_error_total_record_failures
+    type: GAUGE
+    labels:
+      connector: "$1"
+      task: "$2"
+  - pattern: 'kafka.consumer<type=consumer-fetch-manager-metrics, client-id=(.+), topic=([^,]*\..+), partition=(\d+)><>records-lag:'
+    name: kafka_consumer_fetch_manager_records_lag
+    type: GAUGE
+    labels:
+      client_id: "$1"
+      topic: "$2"
+      partition: "$3"
+  - pattern: 'kafka.consumer<type=consumer-fetch-manager-metrics, client-id=(.+), topic=([^,]*\.[^,]+)><>records-consumed-total:'
+    name: kafka_consumer_fetch_manager_records_consumed_total
+    type: COUNTER
+    labels:
+      client_id: "$1"
+      topic: "$2"

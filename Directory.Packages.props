@@ -11,6 +11,8 @@
     <PackageVersion Include="StackExchange.Redis" Version="3.4.5" />
     <!-- Spec kafka-jobs K1: the verification jobs on the Kafka API (Apache Kafka since apache-kafka, 7b2). -->
     <PackageVersion Include="Confluent.Kafka" Version="2.16.0" />
+    <!-- Spec data-lake DL3: the fact archive, through the S3 API only (SeaweedFS locally). -->
+    <PackageVersion Include="AWSSDK.S3" Version="4.1.100.2" />
     <!-- Spec api-gateway GW1 (was economy-split E2): the gateway's reverse proxy in front of every service. -->
     <PackageVersion Include="Yarp.ReverseProxy" Version="2.3.0" />
     <!-- Spec player-auth A9: bearer tokens from the Keycloak realm (RS256, keys from its JWKS). -->

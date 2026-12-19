@@ -1,0 +1,273 @@
+{
+  "uid": "rpg-data-lake",
+  "title": "Data lake",
+  "description": "Spec data-lake 5: the copy of every fact into the object store. Is it complete: tools/lake.sh check.",
+  "tags": [
+    "rpg",
+    "platform"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "graphTooltip": 1,
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "rpg"
+      ],
+      "asDropdown": true,
+      "title": "RPG dashboards",
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "The sink (Kafka Connect, spec data-lake 5)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Tasks by state",
+      "description": "4 running is healthy. A failed task stays failed until it is restarted (LakeSinkDown).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status) (kafka_connect_connector_task_status{connector=\"lake-sink\"})",
+          "legendFormat": "{{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Facts read per second, by topic",
+      "description": "What the sink takes from each topic, DEV_STACK_DB and e2e prefixes included.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (topic) (rate(kafka_consumer_fetch_manager_records_consumed_total{client_id=~\"connector-consumer-lake-sink-.*\"}[1m]))",
+          "legendFormat": "{{topic}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Offset commits per minute, by task",
+      "description": "About 6 a minute, even with nothing to archive. Zero while the task runs: it waits for the store (LakeSinkStuck). The lag beside it stays 0 in that case.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (task) (increase(kafka_connect_sink_task_offset_commit_completion_total{connector=\"lake-sink\"}[1m]))",
+          "legendFormat": "task {{task}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (task) (increase(kafka_connect_sink_task_offset_commit_skip_total{connector=\"lake-sink\"}[1m]))",
+          "legendFormat": "task {{task}} skipped"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Lag, by topic",
+      "description": "Facts in the topic the sink has not read yet (LakeLagHigh above 10,000 for an hour).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (topic) (kafka_consumer_fetch_manager_records_lag{client_id=~\"connector-consumer-lake-sink-.*\"})",
+          "legendFormat": "{{topic}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Longest put batch, by task",
+      "description": "How long the sink took to hand over one batch, uploads included: a slow store shows here.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 17
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (task) (kafka_connect_sink_task_put_batch_max_time_ms{connector=\"lake-sink\"})",
+          "legendFormat": "task {{task}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Records read and handed over per second; failures",
+      "description": "Read and handed over are the same line when nothing is held back. Failures should stay 0: the sink stops rather than skip a fact.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 17
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(kafka_connect_sink_task_sink_record_read_total{connector=\"lake-sink\"}[1m]))",
+          "legendFormat": "read"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(kafka_connect_sink_task_sink_record_send_total{connector=\"lake-sink\"}[1m]))",
+          "legendFormat": "handed over"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(kafka_connect_task_error_total_record_failures{connector=\"lake-sink\"})",
+          "legendFormat": "failures (total)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "The object store (SeaweedFS)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 25
+      },
+      "panels": []
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "S3 requests per second, by code",
+      "description": "The sink's uploads, the checks' and restores' reads.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 26
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (code) (rate(SeaweedFS_s3_request_total[1m]))",
+          "legendFormat": "{{code}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Bytes stored",
+      "description": "The lake keeps every fact (no expiry, spec data-lake DL15).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 26
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(SeaweedFS_volumeServer_total_disk_size{collection=\"rpg-lake\",type=\"normal\"})",
+          "legendFormat": "stored"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

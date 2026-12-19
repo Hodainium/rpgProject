@@ -689,7 +689,7 @@ tests:
         job: rpg-economy
       exp_annotations:
         summary: A consumer of rpg-economy found a fact topic recreated
-        description: "A consumer of rpg-economy found a fact topic recreated (a new topic id); it consumed the new topic from its start. The old topic is gone: facts published to it but not yet consumed were lost with it. Check the broker (data loss, a cluster move, a manual delete) and the log line (group, topic, old and new id, old watermark)."
+        description: "A consumer of rpg-economy found a fact topic recreated (a new topic id); it consumed the new topic from its start. The old topic is gone: facts published to it but not yet consumed were lost with it. Check the broker (data loss, a cluster move, a manual delete) and the log line (group, topic, old and new id, old watermark). The data lake must start a new life for the topic, or its new offsets mix with the old ones: stop the sink (PUT :8083/connectors/lake-sink/stop), forget its offsets (DELETE :8083/connectors/lake-sink/offsets: it copies everything the topics still hold again, or what it already copied of the new topic would be missing from the new directory), set topics.dir in infra/kafka-connect/lake-sink.json to the next free facts-<n>, write lake/lives.json in the bucket (the topic, that directory, the new topic id), then run lake-init again (docker compose --profile lake run --rm lake-init: it starts the sink); see spec data-lake DL8."
   - eval_time: 20m
     alertname: FactTopicRecreated
     exp_alerts: []
@@ -701,7 +701,7 @@ tests:
         job: rpg-challenges
       exp_annotations:
         summary: A consumer of rpg-challenges found a fact topic recreated
-        description: "A consumer of rpg-challenges found a fact topic recreated (a new topic id); it consumed the new topic from its start. The old topic is gone: facts published to it but not yet consumed were lost with it. Check the broker (data loss, a cluster move, a manual delete) and the log line (group, topic, old and new id, old watermark)."
+        description: "A consumer of rpg-challenges found a fact topic recreated (a new topic id); it consumed the new topic from its start. The old topic is gone: facts published to it but not yet consumed were lost with it. Check the broker (data loss, a cluster move, a manual delete) and the log line (group, topic, old and new id, old watermark). The data lake must start a new life for the topic, or its new offsets mix with the old ones: stop the sink (PUT :8083/connectors/lake-sink/stop), forget its offsets (DELETE :8083/connectors/lake-sink/offsets: it copies everything the topics still hold again, or what it already copied of the new topic would be missing from the new directory), set topics.dir in infra/kafka-connect/lake-sink.json to the next free facts-<n>, write lake/lives.json in the bucket (the topic, that directory, the new topic id), then run lake-init again (docker compose --profile lake run --rm lake-init: it starts the sink); see spec data-lake DL8."
 # FactTopicIdUnknown, sampled every 15 s as the services are scraped (5 s): one failed describe at 5m30s is a blip:
 # pending at 6m, never firing.
 - interval: 15s
@@ -798,4 +798,104 @@ tests:
         description: "Prometheus cannot scrape Rpg.GameServerApi (:5600). Server-mode players cannot start runs, upload, reach the stairs or end a run: the gateway answers the run paths 503 1501 (a run start waits, uploads stay queued and retry). The wallet, cards, packs, inbox and challenges keep working. Check the service, its Postgres and Redis."
   - eval_time: 8m
     alertname: GatewayUpstreamUnreachable
+    exp_alerts: []
+# Spec data-lake 5. LakeSinkDown: one failed task of four fires after five minutes, and clears once it runs again.
+- interval: 1m
+  input_series:
+  - series: kafka_connect_connector_task_status{connector="lake-sink",task="0",status="running"}
+    values: 1x40
+  - series: kafka_connect_connector_task_status{connector="lake-sink",task="1",status="running"}
+    values: 1x40
+  - series: kafka_connect_connector_task_status{connector="lake-sink",task="2",status="running"}
+    values: 1x40
+  - series: kafka_connect_connector_task_status{connector="lake-sink",task="3",status="running"}
+    values: 1x10 stale _x9 1x20
+  - series: kafka_connect_connector_task_status{connector="lake-sink",task="3",status="failed"}
+    values: _x11 1x9 stale
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: LakeSinkDown
+    exp_alerts: []
+  - eval_time: 14m
+    alertname: LakeSinkDown
+    exp_alerts: []
+  - eval_time: 18m
+    alertname: LakeSinkDown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: The data lake's sink runs 3 of its 4 tasks
+        description: "Facts are not archived for the partitions of the missing tasks. Nothing is lost while the topics still hold them. Check the store (docker compose --profile lake ps seaweedfs) and why a task failed (curl http://127.0.0.1:8083/connectors/lake-sink/status); a failed task does not come back by itself: curl -X POST 'http://127.0.0.1:8083/connectors/lake-sink/restart?includeTasks=true&onlyFailed=true'. Then tools/lake.sh check."
+  - eval_time: 25m
+    alertname: LakeSinkDown
+    exp_alerts: []
+# LakeSinkDown: no series at all (the worker is down).
+- interval: 1m
+  input_series: []
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: LakeSinkDown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: The data lake's sink runs 0 of its 4 tasks
+        description: "Facts are not archived for the partitions of the missing tasks. Nothing is lost while the topics still hold them. Check the store (docker compose --profile lake ps seaweedfs) and why a task failed (curl http://127.0.0.1:8083/connectors/lake-sink/status); a failed task does not come back by itself: curl -X POST 'http://127.0.0.1:8083/connectors/lake-sink/restart?includeTasks=true&onlyFailed=true'. Then tools/lake.sh check."
+# LakeSinkStuck: the store hangs from 20m to 40m. Task 0 keeps running without a commit and fires; task 1 goes on; task 2 failed,
+# which is LakeSinkDown's.
+- interval: 1m
+  input_series:
+  - series: kafka_connect_connector_task_status{connector="lake-sink",task="0",status="running"}
+    values: 1x60
+  - series: kafka_connect_connector_task_status{connector="lake-sink",task="1",status="running"}
+    values: 1x60
+  - series: kafka_connect_connector_task_status{connector="lake-sink",task="2",status="failed"}
+    values: 1x60
+  - series: kafka_connect_sink_task_offset_commit_completion_total{connector="lake-sink",task="0"}
+    values: 0+6x20 120x19 126+6x20
+  - series: kafka_connect_sink_task_offset_commit_completion_total{connector="lake-sink",task="1"}
+    values: 0+6x60
+  - series: kafka_connect_sink_task_offset_commit_completion_total{connector="lake-sink",task="2"}
+    values: 50x60
+  alert_rule_test:
+  - eval_time: 25m
+    alertname: LakeSinkStuck
+    exp_alerts: []
+  - eval_time: 38m
+    alertname: LakeSinkStuck
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        connector: lake-sink
+        task: "0"
+      exp_annotations:
+        summary: Task 0 of the data lake's sink is stuck
+        description: "Task 0 runs but has committed no offset for 10 minutes (it does every 10 seconds): most likely the object store does not answer. Facts of its partitions are not archived; nothing is lost while the topics still hold them. Check the store (docker compose --profile lake ps seaweedfs, its logs). The task goes on by itself once the store answers. Then tools/lake.sh check."
+  - eval_time: 45m
+    alertname: LakeSinkStuck
+    exp_alerts: []
+# LakeLagHigh: over 10,000 facts behind for an hour, all topics together; other consumers' lag is not counted.
+- interval: 1m
+  input_series:
+  - series: kafka_consumer_fetch_manager_records_lag{client_id="connector-consumer-lake-sink-0",topic="run.actions",partition="0"}
+    values: 6000x90 0x20
+  - series: kafka_consumer_fetch_manager_records_lag{client_id="connector-consumer-lake-sink-1",topic="run.facts",partition="1"}
+    values: 6000x90 0x20
+  - series: kafka_consumer_fetch_manager_records_lag{client_id="another",topic="run.facts",partition="1"}
+    values: 90000x110
+  alert_rule_test:
+  - eval_time: 50m
+    alertname: LakeLagHigh
+    exp_alerts: []
+  - eval_time: 70m
+    alertname: LakeLagHigh
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: The data lake's sink is 12000 facts behind
+        description: "The sink has been more than 10,000 facts behind the topics for an hour. Nothing is lost while the topics still hold them. Find why it is slow: the store (put batch time on the Data lake dashboard), the worker's heap, or more traffic than its 4 tasks carry (tasks.max in infra/kafka-connect/lake-sink.json)."
+  - eval_time: 95m
+    alertname: LakeLagHigh
     exp_alerts: []
