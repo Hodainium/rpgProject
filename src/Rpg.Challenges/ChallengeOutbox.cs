@@ -20,13 +20,13 @@ public static class ChallengeOutbox
     };
 
     /// <summary>
-    /// The topics Challenges owns and creates (3.6): <c>challenge.facts</c> (12 partitions as the other fact topics, kept forever) and
+    /// The topics Challenges owns and creates (3.6): <c>challenge.facts</c> (partitions and retention as the other fact topics) and
     /// its consumer's dead-letter topic <c>challenges.dlq</c> (30 days).
     /// </summary>
     public static IReadOnlyList<JobTopic> Topics(KafkaOptions options) =>
     [
-        new(ChallengeFactTopics.ChallengeFacts, options.FactPartitions, JobTopic.Forever),
-        new(ChallengeConsumers.DeadLetter, options.FactDeadLetterPartitions, TimeSpan.FromDays(30)),
+        JobTopic.Facts(ChallengeFactTopics.ChallengeFacts, options),
+        new(ChallengeConsumers.DeadLetter, options.FactDeadLetterPartitions, JobTopic.Kept),
     ];
 }
 

@@ -1185,7 +1185,7 @@
       "id": 30,
       "type": "timeseries",
       "title": "Kafka: topic sizes",
-      "description": "Bytes on disk per topic (the broker's JMX exporter, spec apache-kafka 5): topics keep their own retention (spec data-retention DR10).",
+      "description": "Bytes on disk per topic (the broker's JMX exporter, spec apache-kafka 5): the fact topics keep 30 days once tools/lake.sh expire ran, everything before (spec data-lake DL14); every other topic 30 days.",
       "gridPos": {
         "h": 8,
         "w": 12,

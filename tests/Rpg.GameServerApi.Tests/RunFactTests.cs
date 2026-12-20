@@ -369,16 +369,20 @@ public class RunFactTests(StackFixture stack)
 
     // ---- topics (G3) and schemas (G11) ----------------------------------------------------------------------------
 
-    [Fact]
-    public async Task TheFactTopics_AreCreatedAtStartup_KeptForever_AndTheDeadLetterTopicFor30Days()
+    /// <summary>Spec data-lake DL14: kept forever by default, and for Kafka:FactRetention where the lake archives the facts.</summary>
+    [Theory]
+    [InlineData("", "-1")]
+    [InlineData("30.00:00:00", "2592000000")]
+    public async Task TheFactTopics_AreCreatedAtStartup_WithTheirRetention_AndTheDeadLetterTopicFor30Days(string configured, string kept)
     {
-        await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
+        await using var factory = await ApiFactory.RunsAsync(stack,
+            settings: new Dictionary<string, string?>(Paused) { ["Kafka:FactRetention"] = configured });
         await factory.KafkaReadyAsync();
         using var probe = KafkaProbe.For(factory);
 
         foreach (var (topic, partitions, retention) in new[]
                  {
-                     (FactTopics.RunActions, 2, "-1"), (FactTopics.RunFacts, 2, "-1"), (FactTopics.RunVerified, 2, "-1"),
+                     (FactTopics.RunActions, 2, kept), (FactTopics.RunFacts, 2, kept), (FactTopics.RunVerified, 2, kept),
                      (FactTopics.AnalyticsDeadLetter, 1, ((long)TimeSpan.FromDays(30).TotalMilliseconds).ToString()),
                  })
         {

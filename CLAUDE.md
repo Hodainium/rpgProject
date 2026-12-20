@@ -175,4 +175,4 @@ Each must have a spec and an automated test before the workflow counts as done:
 - **Use the machine, never hang:** independent headless jobs run in parallel processes; every headless Godot or long
   `dotnet` run goes through `tools/watch.sh` (or a script that uses it), so a stall is killed and reported, never left
   idle. Builders, imports and golden updates stay sequential.
-- Infra: `cd infra && docker compose up -d` (add `--profile observability` for Prometheus/Grafana). Secrets in `infra/.env` (see `.env.example`).
+- Infra: `tools/dev_stack.sh start` (add `--observability` for Prometheus/Grafana). Secrets in `infra/.env` (see `.env.example`).

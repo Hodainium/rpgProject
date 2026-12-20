@@ -19,14 +19,14 @@ public static class EconomyOutbox
     };
 
     /// <summary>
-    /// The topics Economy owns and creates (3.7): <c>economy.facts</c>, 12 partitions as the run fact topics, kept forever; and its
+    /// The topics Economy owns and creates (3.7): <c>economy.facts</c>, 12 partitions and the retention of the run fact topics; and its
     /// grant consumer's dead-letter topic <c>economy-grants.dlq</c> (spec challenges 3.6, 30 days). <c>challenge.facts</c> is
     /// Challenges' to create: the grant consumer reads it once it exists (F28).
     /// </summary>
     public static IReadOnlyList<JobTopic> Topics(KafkaOptions options) =>
     [
-        new(EconomyFactTopics.EconomyFacts, options.FactPartitions, JobTopic.Forever),
-        new(ChallengeConsumers.GrantsDeadLetter, options.FactDeadLetterPartitions, TimeSpan.FromDays(30)),
+        JobTopic.Facts(EconomyFactTopics.EconomyFacts, options),
+        new(ChallengeConsumers.GrantsDeadLetter, options.FactDeadLetterPartitions, JobTopic.Kept),
     ];
 }
 

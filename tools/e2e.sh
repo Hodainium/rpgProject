@@ -58,7 +58,7 @@
 # Spec data-lake 6.5: a "#! lake" line (with "#! analytics") proves the rebuild from the fact archive after the script (lake_proof below):
 # it needs the lake running (tools/dev_stack.sh start), and on success writes the marker lake/proven.json to it. The scenario's
 # Analytics database is then rpg_analytics_<db>, the name tools/analytics_rebuild.sh gives DEV_STACK_DB=<db>.
-# --check also runs tools/analytics_rebuild.sh against a stand-in for docker: it must refuse expired topics (spec data-lake F11).
+# --check also runs tools/analytics_rebuild.sh and tools/lake.sh against stand-ins for docker: what they must refuse (spec data-lake 6.6).
 # Output in build/e2e/<stamp>/<scenario>/; one "ok|FAIL <scenario>" line each. Exit 0 all ok, 1 any failure (incl.
 # infra down), 124 a stalled Godot. Never touches the dev database, Redis index 0 or user://game_main.cfg.
 set -uo pipefail
@@ -163,6 +163,7 @@ check_rebuild_refusal() {
 			inspect*Health*) echo healthy ;;
 			inspect*) echo false ;;
 			*kafka-get-offsets*) echo "$STUB_OFFSETS" ;;
+			*kafka-configs*--describe*) ;;   # lake.sh hold: no topic that expires
 			*) echo "$*" >> "$STUB_CALLS"; exit 1 ;;
 		esac
 	STUB
@@ -182,8 +183,83 @@ check_rebuild_refusal() {
 		|| { echo "e2e.sh: analytics_rebuild.sh refuses a stack whose topics are whole: $said"; problems=$((problems + 1)); }
 	rm -rf "$dir"
 }
+# Spec data-lake DL13, 6.6: lake.sh expire changes nothing unless the lake is complete, the sink runs and the marker is there; hold
+# touches only the fact topics that expire. Docker, dotnet and curl are stand-ins; the stand-in broker remembers what it is told.
+check_lake_expire() {
+	local dir
+	[[ -f $root/infra/.env ]] || { echo "e2e.sh: infra/.env missing, tools/lake.sh expire is not checked"; return; }
+	dir=$(mktemp -d)
+	touch "$dir/Rpg.Analytics.dll"
+	printf '#!/usr/bin/env bash\nexit "$STUB_CHECKED"\n' > "$dir/dotnet"
+	printf '#!/usr/bin/env bash\n[[ $* == *lake-sink/status* ]] && echo "$STUB_SINK" || { cat > /dev/null; printf "%%s" "$STUB_MARKER"; }\n' > "$dir/curl"
+	cat > "$dir/docker" <<-'STUB'
+		#!/usr/bin/env bash
+		if [[ $STUB_CHECKED == silent ]]; then echo "Error while executing config command: timed out"
+		elif [[ $* == *kafka-get-offsets*earliest* ]]; then
+			for topic in run.facts economy.facts; do printf 'selfcheck.%s:0:0\nselfcheck.%s:1:%s\n' "$topic" "$topic" "${STUB_FIRST:-0}"; done
+		elif [[ $* == *kafka-consumer-groups*--all-groups* ]]; then
+			printf '\nGROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG CONSUMER-ID HOST CLIENT-ID\n'
+			for pair in rpg-economy-locks:run.facts rpg-analytics:run.facts rpg-inbox-economy:economy.facts rpg-analytics-economy:economy.facts; do
+				member=rpg-1 read=5 lag=0
+				if [[ ${pair%%:*} == "$STUB_LATE_GROUP" ]]; then
+					case $STUB_LATE in
+						unknown) continue ;;
+						away) member=- ;;
+						behind) read=3 lag=2 ;;
+						unread) read=- lag=- ;;
+					esac
+				fi
+				printf 'selfcheck.%s selfcheck.%s 0 - 0 - %s /h c\n' "${pair%%:*}" "${pair#*:}" "$member"
+				printf 'selfcheck.%s selfcheck.%s 1 %s 5 %s %s /h c\n' "${pair%%:*}" "${pair#*:}" "$read" "$lag" "$member"
+			done
+		elif [[ $* == *--describe* ]]; then
+			while read -r topic ms; do
+				printf 'Dynamic configs for topic %s are:\n  cleanup.policy=delete sensitive=false synonyms={}\n' "$topic"
+				[[ $ms == default ]] || printf '  retention.ms=%s sensitive=false synonyms={DYNAMIC_TOPIC_CONFIG:retention.ms=%s}\n' "$ms" "$ms"
+			done < "$STUB_TOPICS"
+		elif [[ $* =~ --alter\ --entity-name\ ([^ ]+)\ --add-config\ retention.ms=([-0-9]+)$ ]]; then
+			echo "${BASH_REMATCH[1]}" >> "$STUB_TOPICS.changed"
+			sed -i "s/^${BASH_REMATCH[1]} .*/${BASH_REMATCH[1]} ${BASH_REMATCH[2]}/" "$STUB_TOPICS"
+		else exit 1; fi
+	STUB
+	chmod +x "$dir"/{dotnet,curl,docker}
+	expire_case() {  # <what> <wanted exit> <wanted topics> <check's exit> <sink state> <marker's HTTP status> <command>
+		local said code
+		printf '%s\n' 'run.facts -1' 'selfcheck.run.facts -1' 'selfcheck.economy.facts 2592000000' 'selfcheck.verify.steps 604800000' \
+			'other.run.actions default' > "$dir/topics"
+		rm -f "$dir/topics.changed"
+		said=$(PATH="$dir:$PATH" STUB_TOPICS="$dir/topics" STUB_CHECKED=$4 STUB_SINK="{\"connector\":{\"state\":\"RUNNING\"},\"tasks\":[${5:+{\"id\":0,\"state\":\"$5\"\}}]}" STUB_MARKER=$6 LAKE_ANALYTICS_DIR="$dir" LAKE_HELD_FILE="$dir/held" \
+			DEV_STACK_DB=selfcheck "$root/tools/lake.sh" $7 2>&1); code=$?
+		[[ $code == "$2" && $(sort "$dir/topics.changed" 2> /dev/null | xargs) == "$3" ]] \
+			|| { echo "e2e.sh: lake.sh $7, $1: exit $code, changed: $(xargs < "$dir/topics.changed" 2> /dev/null): $said"; problems=$((problems + 1)); }
+	}
+	expire_case "an incomplete lake" 1 "" 1 RUNNING 200 expire
+	expire_case "a lake that does not answer" 2 "" 2 RUNNING 200 expire
+	expire_case "a failed sink" 1 "" 0 FAILED 200 expire
+	expire_case "a sink without tasks" 1 "" 0 "" 200 expire
+	expire_case "no marker" 1 "" 0 RUNNING 404 expire
+	expire_case "a store that does not answer" 2 "" 0 RUNNING 000 expire
+	export STUB_LATE STUB_LATE_GROUP=rpg-inbox-economy
+	for STUB_LATE in unknown away behind unread; do expire_case "an inbox that is $STUB_LATE" 1 "" 0 RUNNING 200 expire; done
+	STUB_LATE=away STUB_LATE_GROUP=rpg-economy-locks
+	expire_case "economy away" 1 "" 0 RUNNING 200 expire
+	STUB_LATE=unread STUB_LATE_GROUP=rpg-inbox-economy STUB_FIRST=5 expire_case "an emptied partition, never committed" 0 "selfcheck.run.facts" 0 RUNNING 200 expire
+	STUB_LATE='' STUB_LATE_GROUP=''
+	expire_case "all well" 0 "selfcheck.run.facts" 0 RUNNING 200 expire
+	printf 'other.run.facts\nselfcheck.run.facts\n' > "$dir/held"
+	expire_case "topics that were held" 0 "selfcheck.run.facts" 0 RUNNING 200 expire
+	[[ $(xargs < "$dir/held") == other.run.facts ]] || { echo "e2e.sh: lake.sh expire left in the held topics: $(xargs < "$dir/held")"; problems=$((problems + 1)); }
+	expire_case "topics that expire" 0 "other.run.actions selfcheck.economy.facts" 0 FAILED 404 hold
+	[[ $(xargs < "$dir/held") == "other.run.actions other.run.facts selfcheck.economy.facts" ]] \
+		|| { echo "e2e.sh: lake.sh hold noted: $(xargs < "$dir/held")"; problems=$((problems + 1)); }
+	expire_case "only its own topics" 0 "selfcheck.economy.facts" 0 FAILED 404 "hold --own"
+	expire_case "a broker that only reports an error" 2 "" silent FAILED 404 hold
+	unset STUB_LATE STUB_LATE_GROUP
+	rm -rf "$dir"
+}
 if (( check )); then
 	check_rebuild_refusal
+	check_lake_expire
 	echo "e2e.sh: scenarios: ${picked[*]}"
 	(( problems == 0 )) && echo "e2e.sh: check ok" || echo "e2e.sh: check found $problems problem(s)"
 	exit $(( problems == 0 ? 0 : 1 ))
@@ -201,11 +277,11 @@ for service in postgres redis kafka; do
 		kafka) probe=(env KAFKA_OPTS= KAFKA_HEAP_OPTS=-Xmx256m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092) ;;
 	esac
 	MSYS2_ARG_CONV_EXCL='/opt/kafka/' "${compose[@]}" exec -T "$service" "${probe[@]}" > /dev/null 2>&1 \
-		|| { echo "e2e.sh: $service is not running: cd infra && docker compose up -d"; exit 1; }
+		|| { echo "e2e.sh: $service is not running: tools/dev_stack.sh start"; exit 1; }
 done
 # Spec player-auth: every scenario signs in through Keycloak's test realm (tools/dev_stack.sh starts it).
 [[ $(docker inspect -f '{{.State.Health.Status}}' rpg-keycloak-1 2> /dev/null | tr -d '\r') == healthy ]] \
-	|| { echo "e2e.sh: keycloak is not running or not healthy yet: tools/dev_stack.sh (or cd infra && docker compose up -d keycloak)"; exit 1; }
+	|| { echo "e2e.sh: keycloak is not running or not healthy yet: tools/dev_stack.sh start"; exit 1; }
 # stdin from /dev/null: `docker compose exec` reads stdin and would swallow the rest of a file being read in a loop.
 psql() { "${compose[@]}" exec -T postgres psql -U "$POSTGRES_USER" -v ON_ERROR_STOP=1 -tA "$@" < /dev/null; }
 redis() { "${compose[@]}" exec -T redis redis-cli "$@" < /dev/null; }
@@ -537,6 +613,11 @@ run_scenario() {  # <name> <index 1-15>
 			--data-binary "{\"at\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\", \"commit\": \"$(git -C "$root" describe --always --dirty --abbrev=40)\"}" \
 			http://127.0.0.1:8333/rpg-lake/lake/proven.json)
 		[[ $said == 200 ]] || { echo "the marker lake/proven.json was not written (HTTP $said)"; return 1; }
+
+		# DL14, last: with the marker there and the lake whole, the scenario's five topics get their 30 days.
+		DEV_STACK_DB=$db "$root/tools/lake.sh" expire >&2 || { echo "tools/lake.sh expire did not set the topics' retention"; return 1; }
+		left=$(kafka_cli kafka-configs --describe --entity-type topics | tr -d '\r' | grep -F -A3 "topic $prefix" | grep -cE '^ *retention[.]ms=2592000000 ')
+		(( left >= 5 )) || { echo "only $left topics of the scenario keep 30 days"; return 1; }
 	}
 	# Spec card-collection: "#! cards" gives Economy the real catalog and seed files (use it with "#! content real": the catalog is
 	# the demo content's). Without it Economy has no catalog: a run start gets no pool (fixture content, as before the split).
