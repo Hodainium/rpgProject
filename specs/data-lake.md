@@ -1,6 +1,6 @@
 # Spec: data-lake: every fact archived in object storage, Analytics rebuilt from it, the fact topics given a retention
 
-Slice 7c (roadmap "Next up" 1; added 2026-12-14, user, during the `data-retention` review, its DR10). Status: **PR 1 merged (#196), PR 2 merged (#198), PR 3 built** (2026-12-18, section 9; reviewed 2026-12-16, every
+Slice 7c (roadmap "Next up" 1; added 2026-12-14, user, during the `data-retention` review, its DR10). Status: **Done** (PR 1 #196, PR 2 #198, PR 3 #199, 2026-12-19, section 9; reviewed 2026-12-16, every
 question of section 7 decided by the user). Builds on `data-retention` (DR10: the fact topics stay `retention.ms=-1` until a lake holds every
 fact and a rebuild of Analytics from it is proven), `apache-kafka` (7b2: Apache Kafka 4.4.0, `infra/kafka/Dockerfile`,
 the JMX exporter) and `topic-ids` (7b3: its rule L1, a restore goes only into fresh consumers, never into a live topic).
@@ -417,6 +417,6 @@ are not history: `run_steps` is their record); cloud deployment (the S3 endpoint
 - **Tests:** `FactRetentionTests` (the setting, the five topics, the scripts' 30 days, the broker's delay), the created topics' real
   `retention.ms` in `RunFactTests`, `expire`'s refusals and `hold` in `tools/e2e.sh --check`; `lake_rebuild` ends with `expire` on its own topics.
 - **Run for real (2026-12-19):** `lake_rebuild` (now with the Inbox) ends with its five topics at 30 days. On a throwaway stack
-  (`DEV_STACK_DB`): new topics keep everything; `expire` gives 30 days; `stop --keep-infra`, `--no-inbox` and `--no-lake` hold them, the
-  next full start gives the 30 days back; `expire` with the services stopped is refused. The dev stack's own topics keep everything
-  until `expire` is run there once.
+  (`DEV_STACK_DB`), with the 7 days it had until later that day: new topics keep everything; `expire` gives the retention; `stop --keep-infra`, `--no-inbox` and `--no-lake` hold them, the
+  next full start gives it back; `expire` with the services stopped is refused. After the merge `expire` ran on the dev stack: the lake
+  complete (1,690 facts), its five topics at 30 days, no fact deleted yet.
