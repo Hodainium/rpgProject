@@ -5,10 +5,11 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 
 ## Next up
 The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12). The table below is sorted by slice number, not by this order.
-1. **8a `redis-per-service`**
-2. **8 `load-and-chaos`**
-3. **9 `ruleset-versioning`**
-4. **10 `cleanup`**
+1. **7d `tiered-storage`**
+2. **8a `redis-per-service`**
+3. **8 `load-and-chaos`**
+4. **9 `ruleset-versioning`**
+5. **10 `cleanup`**
 
 Done since the last reorder: 4l `daily-challenges` (#161), 7 `live-dashboard` (#163, #164, follow-ups #165-#169), 7b
 `data-retention` (#175, #176, #178, #179), 7b2 `apache-kafka` (#183), 7b3 `topic-ids` (#186), 7b4 `api-gateway` (#189, #190) and 7c `data-lake` (#196, #198, #199).
@@ -91,6 +92,7 @@ change log together.
 | 7b3. `topic-ids` | ✅ Done: merged #186 2026-12-16, synced: a `topic_id` per watermark row (four migrations), looked up on assignment, when offsets go backwards and on a partition's first message; a recreate is `topic_recreated` (alert `FactTopicRecreated`), an unknown id holds (`FactTopicIdUnknown`). Limits L4 (a refill outrunning a running consumer) and L5 (prefetched old-life messages after a running recreate) kept, prevented by L1 (`specs/topic-ids.md` 4, 9) | 2026-12-16 |
 | 7b4. `api-gateway` | ✅ Done, synced 2026-12-16: PR 1 merged #189 (the gateway on :5000, Runs trimmed and on :5600, the scripts, e2e `runs_slow_start` and `runs_down`; the full e2e batch and a bot run of The Descent through the gateway pass; spec section 8); PR 2 merged #190 (Grafana `gateway.json`, the Overview's gateway tiles, alerts `GatewayDown` and `GatewayUpstreamUnreachable` with promtool tests, the unavailable series created at 0 (D6), the docs; spec section 9) | |
 | 7c. `data-lake` | ✅ Done: spec #195; PR 1 (the sink: SeaweedFS, Kafka Connect, `tools/lake.sh check`) merged #196 2026-12-18; PR 2 (the restore: `analytics_rebuild.sh --from-lake`) merged #198 2026-12-18; PR 3 (the 30-day retention: `tools/lake.sh expire` / `hold`; 30 days for every other topic too) merged #199 2026-12-19, and `expire` run on the dev stack | |
+| 7d. `tiered-storage` | 📝 Spec approved 2026-12-20 (`specs/tiered-storage.md`), not started: Kafka's own tiered storage keeps every fact, the last 30 days on the broker's disk and the rest in S3; then 7c's lake is removed. A spike first | |
 | 8a. `redis-per-service` | ⬜ Not started (2026-12-16, user: the first part of 8, before its load runs) | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots; Redis per service added 2026-12-16, moved to 8a the same day). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22). **Owed from `data-lake`:** the time `analytics_rebuild.sh --from-lake` takes at volume (its 9.3) | |
 | 9. `ruleset-versioning` | ⬜ Not started | |
@@ -433,6 +435,9 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   the wallet and owned cards not cached. Replaces the Redis bullet added to 8 earlier the same day.
 - 2026-12-19: 7c `data-lake` merged (#196, #198, #199); every Kafka topic keeps 30 days (user; the plan said 7, for the fact topics only).
   Removed from "Next up", where 8a `redis-per-service` is next.
+- 2026-12-20: slice 7d `tiered-storage` added before 8a (user): the history need not live outside Kafka, so Kafka's own tiered storage replaces
+  the lake of 7c: no fact expires, and the sink, the check, the restore and the hold are no longer needed. The fact topics of the dev stack
+  keep everything again until then.
 
 
 ## Design tuning: any time, not just in breaks

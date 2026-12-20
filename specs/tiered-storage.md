@@ -1,0 +1,189 @@
+# Spec: tiered-storage: Kafka keeps every fact, recent ones on its disk and older ones in S3; the data lake goes
+
+Slice 7d (roadmap "Next up" 1; added 2026-12-20, user, after `data-lake` was merged). Status: **spec approved by the user
+2026-12-20**, nothing built yet; section 7's questions stand as recommended. Replaces 7c `data-lake` (its DL1 chose a lake over this). Builds on `apache-kafka` (7b2: Apache Kafka 4.4.0,
+`infra/kafka/Dockerfile`, the JMX exporter), `game-analytics` (4b: Analytics is rebuilt by replaying the fact topics) and `data-retention` (7b).
+
+**Kafka's own tiered storage (KIP-405) with the open-source S3 plugin, on the five fact topics. No fact ever expires. Then the lake and
+everything that guarded its retention is removed: Kafka Connect, the sink, the check, the restore, `tools/lake.sh`. No game change, no
+`Rpg.Contracts` change.**
+
+## 0. Decisions for review
+
+| # | Decision | Recommendation | Why |
+|---|---|---|---|
+| TS1 | Tiered storage instead of the lake | **Decided (user, 2026-12-20).** The fact topics keep everything (`retention.ms=-1`); Kafka moves their older segments to S3 | The user does not need the history outside the broker, and wants it simple and hard to delete by accident. With nothing expiring there is nothing to hold, check or restore. What is given up is written in section 1 |
+| TS2 | The plugin | **Aiven's `tiered-storage-for-apache-kafka` v1.2.1** (Apache 2.0): `core-1.2.1.tgz` and `s3-1.2.1.tgz` added to `infra/kafka/Dockerfile` with `ADD --checksum`, unpacked under `/opt/rpg/tiered/` | Apache Kafka ships the interface and no S3 implementation. This one is maintained (v1.2.1 is from 2026-11-24), builds and unit-tests against Kafka 4.4 and Java 25, and names SeaweedFS as an S3 backend in its settings. **Its integration tests run on 4.1 only, so 4.4 with SeaweedFS is proven by our spike (6.1).** v1.2.1, not 1.2.0: it fixes uploads that stopped for good after one unexpected error |
+| TS3 | The store | **SeaweedFS stays**, same image and volume, moved from profile `lake` to the core services (Kafka uses it now), a new bucket **`rpg-kafka`**, made by a one-shot `store-init` before the broker's first upload | Already running and known. Fallback if the spike fails on it: MinIO or RustFS (the plugin's own test backend), same settings |
+| TS4 | Which topics | **The five fact topics only.** Job, retry, verdict and dead-letter topics stay on disk with their 30 days (`JobTopic.Kept`) | Jobs are not history: `run_steps` is their record |
+| TS5 | How long facts stay on the broker's disk | **`local.retention.ms` = 30 days** (the user's 30 days, now for the disk only); `retention.ms=-1` | Same window as every other topic, one number to remember. A fact leaves the disk only once it is in S3. Q1 |
+| TS6 | Who sets it | **`Kafka:FactLocalRetention`** replaces `Kafka:FactRetention`. Set: the service creates its fact topics with `remote.storage.enable=true`, that `local.retention.ms` and `retention.ms=-1`. Empty (the default): a plain topic, kept forever. `tools/dev_stack.sh` and compose set it; tests and e2e do not | A broker without the plugin refuses a tiered topic, and the tests run the plain image. **No setting can make a fact expire any more** |
+| TS7 | Topics that exist | **Altered once, by hand** (`kafka-configs.sh`, commands in 2.2), as services never change a topic | One stack, one time. Kafka has every fact since the lake's retention was lifted on 2026-12-20, so nothing has to be copied back from the lake |
+| TS8 | Segments close daily on the fact topics | **`segment.ms` = 1 day** on tiered topics | Only a closed segment is uploaded, and by default one closes after 7 days or 1 GB. **A quiet partition closes its segment only when the next fact arrives**, so its last segment stays on disk; that is safe (it is never deleted there either) |
+| TS9 | `lake.sh expire` and `hold` go in the first PR | Removed together with turning tiering on, **not** later with the rest of the lake | `expire` sets `retention.ms` to 30 days. On a tiered topic that deletes the S3 copy as well: the accident this slice exists to rule out |
+| TS10 | Delivery | **The spike, then two PRs.** PR 1 `feat/tiered-storage`: plugin, settings, metrics, alerts, the proof; `expire`, `hold` and their checks out. PR 2 `chore/remove-data-lake`: Kafka Connect, the sink, the check, the restore. **PR 2 only after PR 1 ran on the dev stack** | If the spike or the proof fails, the lake is still whole and nothing was lost |
+| TS11 | Deleting a topic | **Not prevented locally; written down for production** (ACLs: no service may delete topics; versioning or object lock on the bucket) | Deleting a tiered topic deletes its S3 data too. e2e and the tests delete their own topics, so `delete.topic.enable=false` cannot be used here |
+
+## 1. Purpose & enterprise mapping
+
+Analytics is rebuilt by replaying the fact topics from the start, so they must keep every fact. Without help the broker's disk then
+grows without bound. 7c solved that with a lake beside Kafka and a retention on the topics, at the price of a sink, a completeness check, a
+restore and rules for when facts may expire. This slice solves it inside Kafka: **recent segments on the broker, older ones in object storage, one
+topic with one history.** Consumers notice nothing but a slower read of old facts.
+
+**What is given up, knowingly:**
+- **The history no longer survives the cluster.** The segments in S3 are found through Kafka's internal topic `__remote_log_metadata`;
+  if the broker's volume is lost, the objects are left but no broker knows them. Production's answer is three replicas (and, if the history must outlive Kafka, a lake).
+- **Nothing but Kafka reads the history** (the objects are Kafka's log format).
+- **A deleted topic is gone, in S3 too** (TS11).
+
+**Components used:** Apache Kafka (tiered storage, its internal metadata topic), the Aiven plugin (new), SeaweedFS (existing), `Rpg.Hosting` and
+`Rpg.Verification` (one setting, topic creation), Prometheus and Grafana. **Not used:** Postgres, Redis, the gateway, Keycloak, the game.
+
+Enterprise mapping (kept off the README, `hidden-enterprise-goal`): KIP-405 tiered storage with separate local and total retention; storage decoupled from
+brokers, so a replacement broker copies only the local window; replay of old data without a second system.
+
+## 2. Sequence flow
+
+### 2.1 A fact's life
+1. As today: the game uploads (Godot → gateway :5000 → Runs, or Economy / Challenges); the service commits its change and the fact's outbox
+   row in one Postgres transaction; the relay publishes the fact to its topic. Every consumer reads it from the broker's disk within seconds.
+2. A partition's segment closes after a day (or 1 GB) when the next fact arrives (TS8).
+3. The broker's remote log manager (every 30 s) uploads the closed segment and its indexes through the plugin to
+   `s3://rpg-kafka/`, and records it in `__remote_log_metadata`.
+4. After 30 days the broker deletes the local copy, **only of a segment that is uploaded**. The S3 copy stays.
+5. A consumer that asks for an old offset gets it from the same topic; the broker fetches it from S3.
+
+### 2.2 Turning it on for a topic that exists (once per stack)
+1. `tools/dev_stack.sh start` with the new broker image: the broker has tiering available, no topic uses it yet.
+2. Per fact topic: `kafka-configs.sh --alter --entity-type topics --entity-name <topic> --add-config
+   remote.storage.enable=true,local.retention.ms=2592000000,retention.ms=-1,segment.ms=86400000`, then read back.
+3. Closed segments go up within a minute; watch `rpg-kafka` fill and the copy lag reach 0.
+
+### 2.3 Rebuilding Analytics
+`tools/analytics_rebuild.sh` as before 7c: groups back to the first offset, an empty database, Analytics replays. `--from-lake` goes (PR 2). Its check that
+every topic still starts at its first fact **stays**: `kafka-get-offsets --time earliest` counts the facts in S3 (to confirm in the spike), so it now
+proves that nothing was lost.
+
+### 2.4 Going back
+- **Stop uploading:** per topic `remote.log.copy.disable=true` with `local.retention.ms=-2`; S3 stays readable.
+- **Leave tiering for good:** Kafka can only drop the S3 part (`remote.storage.enable=false,remote.log.delete.on.disable=true`), and a broker without the plugin does not start
+  while a tiered topic exists. So from the first local deletion on (30 days after PR 1), going back means copying the topics. Until then every fact is still on the disk and it costs nothing.
+
+## 3. Data contracts
+
+**`Rpg.Contracts`:** N/A, no wire contract changes. Fact envelopes, keys, partitions, groups and the order within a partition are untouched.
+
+**`Rpg.Hosting` / `Rpg.Verification`:**
+```csharp
+public sealed class KafkaOptions
+{
+    /// Null or empty: a fact topic is created plain and kept forever. Set: created tiered, this long on the broker's disk, forever in S3.
+    /// Must be positive. Needs a broker with tiered storage; never applied to a topic that exists. Replaces FactRetention.
+    public TimeSpan? FactLocalRetention { get; set; }
+}
+
+/// Retention: how long a message is kept in all. LocalRetention set: tiered, this long on the broker's disk.
+public sealed record JobTopic(string Name, int Partitions, TimeSpan Retention, TimeSpan? LocalRetention = null);
+```
+
+**Broker settings (compose, `kafka`):**
+
+| Property | Value | Note |
+|---|---|---|
+| `remote.log.storage.system.enable` | `true` | Broker-wide switch; each topic still opts in |
+| `remote.log.storage.manager.class.name` / `.class.path` | `io.aiven.kafka.tieredstorage.RemoteStorageManager` / `/opt/rpg/tiered/core/*:/opt/rpg/tiered/s3/*` | Own class loader, so its libraries do not meet the broker's |
+| `remote.log.metadata.manager.listener.name` | `INTERNAL` | |
+| `rlmm.config.remote.log.metadata.topic.replication.factor` / `.min.isr` / `.num.partitions` | `1` / `1` / `4` | Defaults 3, 2 and 50: for a cluster |
+| `rsm.config.storage.backend.class` | the plugin's S3 storage | Exact class name from the spike |
+| `rsm.config.storage.s3.endpoint.url`, `.bucket.name`, `.region`, `.path.style.access.enabled` | `http://seaweedfs:8333`, `rpg-kafka`, `us-east-1`, `true` | |
+| `rsm.config.storage.aws.access.key.id` / `.secret.access.key` | from `infra/.env` | `LAKE_ACCESS_KEY` / `LAKE_SECRET_KEY` become `STORE_ACCESS_KEY` / `STORE_SECRET_KEY` in PR 2; never printed |
+| `rsm.config.chunk.size`, the chunk cache | 4 MiB; the cache's kind and size from the spike | A replay reads chunks in order |
+| `remote.fetch.max.wait.ms` | from the spike (default 500 ms) | Too short cancels slow fetches |
+| `log.initial.task.delay.ms`, `offsets.retention.minutes` | stay (15 minutes, 35 days) | Job and verdict topics still expire |
+
+**S3:** bucket `rpg-kafka`, objects named by the plugin, read by nobody else. **Redis, queues:** N/A.
+
+## 4. Failure modes
+
+| # | Failure | Behaviour | Test |
+|---|---|---|---|
+| F1 | The store is down | Producing and reading recent facts go on. Uploads fail and are retried; **nothing is deleted from the disk that is not uploaded**, so it only grows. `KafkaTierCopyFailing` fires | 6.3 `StoreDown_FactsFlow_NothingIsDeleted_ThenCatchesUp` |
+| F2 | The store is down during a replay | The fetch fails, the consumer stays at its offset and tries again; no fact is skipped | 6.3 `StoreDown_DuringAReplay_ResumesWithoutAGap` |
+| F3 | The broker dies in the middle of an upload | The segment is uploaded again after the restart; an unfinished upload is never read. Leftover objects are waste, not data | 6.3 `BrokerKilled_DuringAnUpload_EveryFactOnce` |
+| F4 | The store is down when the broker starts | The broker must start (spike). If it does not, compose waits for the store and this spec says so | 6.1 |
+| F5 | The metadata topic cannot be set up within 2 minutes | Kafka stops itself (its own rule); compose's health check shows it | 6.1, once |
+| F6 | A topic is created tiered on a broker without the plugin | The broker refuses; the service logs it and tries again as for any failed creation; verification does not wait for it | 6.2 |
+| F7 | Someone sets a finite `retention.ms` on a fact topic | Kafka would delete from S3 too. No script or setting does it any more (TS6, TS9); the alert `FactTopicExpires` compares each fact topic's first offset with 0 | 6.2 (no script), alert test |
+| F8 | A topic is deleted by hand | Its history is gone (TS11). `FactTopicRecreated` fires as today; consumers start over by topic id (`topic-ids`) | existing |
+
+Idempotency is unchanged: the offsets of a fact are the same from disk and from S3, so the watermark (`data-retention` DR6) and the processed
+rows guard a replay as before. No dead-letter handling is added.
+
+**Root acceptance scenarios:** 3 (Kafka down during uploads) is unchanged and re-run (`outbox_kafka_down`), since the broker's image changes. 1, 2, 4, 5 and 6 are not touched; the 2002 error contract does not apply.
+7 (load spike): slice 8 measures the broker with tiering on.
+
+## 5. Observability
+
+The broker's JMX allowlist (`infra/kafka/jmx-exporter.yml`) gains Kafka's own tiered-storage metrics, per topic, for the five fact topics:
+
+| MBean (`BrokerTopicMetrics`) | Use |
+|---|---|
+| `RemoteCopyBytesPerSec`, `RemoteFetchBytesPerSec` | Upload and replay traffic |
+| `RemoteCopyErrorsPerSec`, `RemoteFetchErrorsPerSec` | `KafkaTierCopyFailing`; a panel |
+| `RemoteCopyLagSegments`, `RemoteCopyLagBytes` | What is waiting to go up |
+| `RemoteLogSizeBytes` | Size in S3 beside the size on disk |
+
+Exact metric names after the exporter are fixed in the spike; labels are topic (and partition) only.
+
+**Alerts:** `KafkaTierCopyFailing` (copy errors, or a copy lag that does not fall, for 1 hour: not data loss, the disk grows); `FactTopicExpires` (F7; the
+source of the first offset is chosen in the spike, left out if Kafka exposes none). **Go:** `LakeSinkDown`, `LakeSinkStuck`, `LakeLagHigh` (PR 2), `EconomyPaymentsPausedLong` (PR 1:
+a long pause loses nothing any more). The Economy, Inbox and Challenges alerts say again that the facts wait on the topic, without a limit.
+**Grafana:** the Overview gets "fact topics: on disk and in S3"; `data_lake.json` goes (PR 2).
+
+## 6. Test plan
+
+### 6.1 Spike (before PR 1; results in section 9). A throwaway broker, not the dev stack
+1. Kafka 4.4.0 with the plugin and SeaweedFS: start, create a tiered topic, close segments, see them uploaded and deleted from the disk, read from offset 0.
+2. **Pass:** every record comes back once, in order, with its key, headers and offset; `--time earliest` is still 0; a `Confluent.Kafka` consumer (ours) reads it, not only the Java one.
+3. Store stopped: broker keeps serving, starts without it (F4), catches up.
+4. An existing topic switched to tiered keeps everything.
+5. Numbers: memory with the 1 GB heap, image size, start time, the replay's speed from S3 against disk, the settings left open in section 3.
+6. **Fail → stop and report.** The store's fallback (TS3) is tried once; if that fails too, the lake stays and `lake.sh expire` is run again.
+
+### 6.2 Unit tests (no Docker)
+- `FactRetentionTests` becomes the new rule: empty → plain and forever; set → tiered, that local retention, `retention.ms=-1`; never a finite total retention; the dead letters unchanged.
+- **No script sets a finite `retention.ms` on a fact topic** (the text of `tools/` is searched).
+- Pins: the plugin's version and checksums, one SeaweedFS tag, compose's settings, the dashboard's and alerts' metric names (`DashboardTests`, `promtool`).
+
+### 6.3 Docker tests (`Rpg.Hosting.Tests`, the built broker image and SeaweedFS, tiny segments, cleanup every second)
+- `AFact_MovesToTheStore_AndReadsTheSame`: uploaded, gone from the disk, read again from offset 0; equal byte for byte.
+- F1, F2 and F3 as named in section 4.
+- **The proof, `Analytics_RebuiltFromFactsOnlyInTheStore_IsTheSame`** (`Rpg.Analytics.Tests`, taking over from 7c's restore test): the golden stream goes through all five topics; the test waits until the
+  first facts of each are only in S3; Analytics is rebuilt into an empty database; every table and view is equal.
+
+The plugin image starts only in these suites; the other Docker projects keep the plain image.
+
+### 6.4 On the dev stack (PR 1)
+- A throwaway stack (`DEV_STACK_DB`) with a small `local.retention.ms`: play a run, see its facts leave the disk, `tools/analytics_rebuild.sh`, same numbers.
+- Then 2.2 on the real topics, read back; `outbox_kafka_down` and `analytics` e2e.
+
+### 6.5 Removing the lake (PR 2)
+- Everything from 7c that nothing uses: `infra/kafka-connect/`, `Rpg.Hosting/Lake/`, `AWSSDK.S3`, `--lake-check` and `--restore-from-lake`, `tools/lake.sh`, `--from-lake`, the e2e directive `#! lake` and `lake_rebuild`, its tests and
+  fixtures, dashboard, alerts, Prometheus jobs, the profile `lake`. A repo search for `lake` leaves only specs and history.
+- The bucket `rpg-lake`, the `connect-*` topics and the sink's group on the dev stack are deleted **after the user's OK**, once 6.4 passed.
+- Full .NET suite, `tools/e2e.sh --check`. `specs/data-lake.md` gets a "withdrawn, replaced by `tiered-storage`" note on top and keeps its record.
+
+**Golden vectors:** the existing Analytics golden stream; no new wire format.
+
+## 7. Questions for the user
+The user approved the spec without changing these, so the recommendations apply; both can still be changed before PR 1.
+- **Q1, days on the broker's disk (TS5):** recommended 30, as you chose for every topic. 7 would show tiering at work sooner; at this size it makes no other difference.
+- **Q2, when the old lake data goes (6.5):** recommended right after 6.4 passed, so nothing stale is left. Alternative: keep the volume until slice 8.
+
+## 8. Out of scope
+Tiering the job topics; encrypting or compressing the segments in S3; the plugin's Iceberg mode (alpha); more than one broker; running against AWS itself (the endpoint is a setting);
+recovering the S3 data of a lost cluster; the measurement under load (slice 8).
+
+## 9. As built
+(Filled in by the spike and the PRs.)
