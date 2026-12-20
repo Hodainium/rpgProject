@@ -275,7 +275,7 @@ Every payload is v1, pinned by a golden; JSON Schemas committed with the registr
 ### 3.7 Kafka
 | Topic | Producer → consumers | Key | Partitions | Retention |
 |---|---|---|---|---|
-| `verify.verdicts` | workers → `rpg-runs-verdicts` | runId | 16 | 7 days |
+| `verify.verdicts` | workers → `rpg-runs-verdicts` | runId | 16 | 30 days (7 until 2026-12-19) |
 | `verify.verdicts.dlq` | Runs' parked results | runId | 1 | 30 days |
 | `run.facts`, `run.verified` (existing; `RunRejected` added) | Runs → + `rpg-economy-runs` | account | as G3 | forever |
 | `economy.facts` | Economy (outbox) → none yet (4e, Analytics later) | account | 12 | forever (as G3) |
@@ -518,7 +518,7 @@ What was built:
   `StepInputConflict(Status, Reason)` and `StepInputReasons` (duplicate, superseded, run_gone, genesis_missing). Pinned in
   `RunVerifyContractTests` and `VerifyTopicsTests`.
 - **Hosting / verification:** `KafkaClients.Consumer` pins `read_committed`; `KafkaClients.TransactionalProducer`;
-  `KafkaOptions.VerdictPartitions` (16); `VerifyKafka` ensures `verify.verdicts` (7 days) and `verify.verdicts.dlq` (30 days)
+  `KafkaOptions.VerdictPartitions` (16); `VerifyKafka` ensures `verify.verdicts` (30 days since 2026-12-19) and `verify.verdicts.dlq` (30 days)
   and builds a result's key, body and headers (`message-id` = UUIDv5 of `runId:epoch:stepNo:kind:gen`, `fact-type`,
   `schema-version` 1, `traceparent`); `PlayerAuth.RunsInternalRole` / `IsRunsInternal()`.
 - **Runs (E4, E5, E16):** `RunAggregator` moved to `Rpg.GameServerApi/Runs/`; the worker's `StepStore`, `VerdictStore` (now

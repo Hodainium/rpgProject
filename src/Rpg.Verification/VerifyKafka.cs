@@ -15,11 +15,21 @@ namespace Rpg.Verification;
 
 /// <summary>
 /// One topic Runs creates: its (unprefixed) name, the partitions it is created with, how long messages are kept
-/// (<see cref="Forever"/>: <c>retention.ms=-1</c>, the fact topics).
+/// (<see cref="Forever"/>: <c>retention.ms=-1</c>).
 /// </summary>
 public sealed record JobTopic(string Name, int Partitions, TimeSpan Retention)
 {
     public static readonly TimeSpan Forever = TimeSpan.FromMilliseconds(-1);
+
+    /// <summary>
+    /// How long every topic but the fact topics keeps its messages (user, 2026-12-19; tools/lake.sh expire gives the fact topics the
+    /// same). The broker remembers a group's offsets for longer (compose: 35 days), so an idle group never rereads them.
+    /// </summary>
+    public static readonly TimeSpan Kept = TimeSpan.FromDays(30);
+
+    /// <summary>A fact topic: kept forever, or <see cref="KafkaOptions.FactRetention"/> where the data lake archives it (spec data-lake DL14).</summary>
+    public static JobTopic Facts(string name, KafkaOptions options) =>
+        new(name, options.FactPartitions, options.FactRetention ?? Forever);
 }
 
 /// <summary>
@@ -35,25 +45,26 @@ public static class VerifyKafka
     /// <summary>Every job topic with the partitions it is created with (spec kafka-jobs 3, "Topics").</summary>
     public static IReadOnlyList<JobTopic> Topics(KafkaOptions options) =>
     [
-        new(VerifyTopics.Steps, options.Partitions, TimeSpan.FromDays(7)),
-        .. VerifyTopics.RetryTiers.Select(t => new JobTopic(t.Topic, options.RetryPartitions, TimeSpan.FromDays(1))),
-        new(VerifyTopics.DeadLetter, options.RetryPartitions, TimeSpan.FromDays(14)),
+        new(VerifyTopics.Steps, options.Partitions, JobTopic.Kept),
+        .. VerifyTopics.RetryTiers.Select(t => new JobTopic(t.Topic, options.RetryPartitions, JobTopic.Kept)),
+        new(VerifyTopics.DeadLetter, options.RetryPartitions, JobTopic.Kept),
         // Spec economy-split 3.7: the workers' results and the ones Runs parked.
-        new(VerifyTopics.Verdicts, options.VerdictPartitions, TimeSpan.FromDays(7)),
-        new(VerifyTopics.VerdictsDeadLetter, options.FactDeadLetterPartitions, TimeSpan.FromDays(30)),
+        new(VerifyTopics.Verdicts, options.VerdictPartitions, JobTopic.Kept),
+        new(VerifyTopics.VerdictsDeadLetter, options.FactDeadLetterPartitions, JobTopic.Kept),
     ];
 
     /// <summary>
-    /// The fact topics (spec game-analytics G3, G22), kept forever so a new consumer can replay them all, and the parking
+    /// The fact topics (spec game-analytics G3, G22), kept forever unless the data lake archives them
+    /// (<see cref="KafkaOptions.FactRetention"/>), and the parking
     /// topics of their consumers (analytics', and Economy's payouts: spec economy-split 3.7). Created by the API only, and apart from the job topics: verification never waits on them.
     /// </summary>
     public static IReadOnlyList<JobTopic> FactTopicList(KafkaOptions options) =>
     [
-        new(FactTopics.RunActions, options.FactPartitions, JobTopic.Forever),
-        new(FactTopics.RunFacts, options.FactPartitions, JobTopic.Forever),
-        new(FactTopics.RunVerified, options.FactPartitions, JobTopic.Forever),
-        new(FactTopics.AnalyticsDeadLetter, options.FactDeadLetterPartitions, TimeSpan.FromDays(30)),
-        new(EconomyRunFacts.DeadLetter, options.FactDeadLetterPartitions, TimeSpan.FromDays(30)),   // spec economy-split 3.7
+        JobTopic.Facts(FactTopics.RunActions, options),
+        JobTopic.Facts(FactTopics.RunFacts, options),
+        JobTopic.Facts(FactTopics.RunVerified, options),
+        new(FactTopics.AnalyticsDeadLetter, options.FactDeadLetterPartitions, JobTopic.Kept),
+        new(EconomyRunFacts.DeadLetter, options.FactDeadLetterPartitions, JobTopic.Kept),   // spec economy-split 3.7
     ];
 
     /// <summary>The job topics and the fact topics: what the API watches (the partition gauge, <c>Missing</c>).</summary>

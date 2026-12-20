@@ -70,6 +70,9 @@ if (( from_lake )); then
 		|| die "the analytics build failed (build/analytics-restore.log): nothing done"
 	LAKE_ANALYTICS_DIR="$analytics" "$root/tools/lake.sh" check || die "the lake is not complete (above), so it cannot rebuild $database: nothing done"
 else
+	# Nothing may expire between this look and the end of the replay (spec data-lake 9.4); the next full dev_stack.sh start, or
+	# tools/lake.sh expire, gives the 30 days back.
+	"$root/tools/lake.sh" hold --own || die "could not keep the facts from expiring: nothing done"
 	offsets=$(kafka_cli kafka-get-offsets --time earliest) || die "could not read the topics' first offsets: nothing done"
 	# Every line must be an offset: for a partition it cannot ask (no leader) the tool prints a message instead, and exits 0.
 	unread=$(tr -d '\r' <<< "$offsets" | grep -vE '^[^: ]+:[0-9]+:[0-9]+$')

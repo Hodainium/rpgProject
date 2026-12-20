@@ -45,11 +45,13 @@ public class KafkaTopologyTests(StackFixture stack)
         Assert.Equal(2, probe.Partitions(VerifyTopics.DeadLetter));
         Assert.Equal(2, probe.Partitions(VerifyTopics.Verdicts));             // spec economy-split E5
         Assert.Equal(1, probe.Partitions(VerifyTopics.VerdictsDeadLetter));
-        var config = await probe.Admin.DescribeConfigsAsync([new Confluent.Kafka.Admin.ConfigResource
+        string[] topics = [VerifyTopics.Steps, .. VerifyTopics.RetryTiers.Select(t => t.Topic), VerifyTopics.DeadLetter, VerifyTopics.Verdicts, VerifyTopics.VerdictsDeadLetter];
+        var configs = await probe.Admin.DescribeConfigsAsync(topics.Select(t => new Confluent.Kafka.Admin.ConfigResource
         {
-            Type = Confluent.Kafka.Admin.ResourceType.Topic, Name = probe.Topic(VerifyTopics.Steps),
-        }]);
-        Assert.Equal(((long)TimeSpan.FromDays(7).TotalMilliseconds).ToString(), config[0].Entries["retention.ms"].Value);
+            Type = Confluent.Kafka.Admin.ResourceType.Topic, Name = probe.Topic(t),
+        }));
+        Assert.Equal(topics.Length, configs.Count);
+        Assert.All(configs, c => Assert.Equal("2592000000", c.Entries["retention.ms"].Value));   // 30 days
     }
 
     [Fact]

@@ -3,7 +3,7 @@
 # StackFixture.KafkaImage in the tests (KafkaPinTests). Adds the Prometheus JMX exporter as a Java agent (Apache 2.0, pinned,
 # checksum checked) and its allowlist, and a small entrypoint wrapper that hands the heap and the agent to the broker only
 # (AK2: never container-wide, so a kafka-*.sh started by docker compose exec or the healthcheck neither reserves 1 GB nor
-# binds the agent's port). Slice 7c adds the tiered-storage plugin here.
+# binds the agent's port).
 FROM apache/kafka:4.4.0
 
 ADD --checksum=sha256:0ad843261c567d1924a017d542e14c40f2afff523d940c25ee000742fde4b3a9 --chmod=0644 \

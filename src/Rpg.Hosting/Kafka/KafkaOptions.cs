@@ -33,6 +33,18 @@ public sealed class KafkaOptions
     /// <summary>The partition count of each fact topic (spec game-analytics G3): keyed by player id.</summary>
     public int FactPartitions { get; set; } = 12;
 
+    /// <summary>
+    /// How long a fact topic created by its service keeps its facts (spec data-lake DL14); null or empty: forever. Set only where the
+    /// data lake archives them. Never applied to a topic that exists: tools/lake.sh expire does that.
+    /// </summary>
+    public TimeSpan? FactRetention
+    {
+        get;
+        set => field = value is not { } retention || retention > TimeSpan.Zero
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(value), value, "Kafka:FactRetention must be positive; leave it empty to keep facts forever");
+    }
+
     /// <summary>The partition count of <c>analytics.dlq</c>.</summary>
     public int FactDeadLetterPartitions { get; set; } = 4;
 

@@ -8,6 +8,8 @@
 #   With the Inbox:       docker compose --profile inbox up -d       (its own Postgres and the service on :5500)
 #   With Challenges:      docker compose --profile challenges up -d  (its own Postgres and the service on :5300)
 #   With the data lake:   docker compose --profile lake up -d        (SeaweedFS, the S3 store, on :8333 and Kafka Connect on :8083)
+#                         After tools/lake.sh expire, Kafka without this profile deletes facts older than 30 days unarchived: start the
+#                         stack with tools/dev_stack.sh, or run tools/lake.sh hold
 # All ports bind to 127.0.0.1 only.
 name: rpg
 
@@ -68,6 +70,12 @@ services:
       KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "1"
       KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "1"
       KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # Spec data-lake 9.4: the first cleanup comes 15 minutes after a start. By default it is 30 s, and then facts that passed their
+      # retention while the stack was off are gone before the sink, Economy or any other consumer is up to read them.
+      KAFKA_LOG_INITIAL_TASK_DELAY_MS: "900000"
+      KAFKA_LOG_RETENTION_HOURS: "720"   # 30 days, as the services' topics (JobTopic.Kept); only for a topic made without its own
+      # 35 days: longer than any topic keeps its messages. By default 7, and then a service that was away for longer rereads them all.
+      KAFKA_OFFSETS_RETENTION_MINUTES: "50400"
       CLUSTER_ID: eV8RdNNpTqul_VOA7Ta4Kw   # fixed: the KRaft log on kafkadata is formatted with it on the first start
       RPG_BROKER_HEAP: -Xms1g -Xmx1g
       RPG_BROKER_AGENT: -javaagent:/opt/rpg/jmx_prometheus_javaagent.jar=9404:/etc/kafka/jmx-exporter.yml
@@ -374,6 +382,7 @@ services:
       ConnectionStrings__Economy: Host=economy-postgres;Database=rpg_economy;Username=economy;Password=${ECONOMY_POSTGRES_PASSWORD:-}
       ConnectionStrings__Redis: redis:6379,abortConnect=false   # E17: its caches, keys under economy:
       Kafka__BootstrapServers: kafka:9092
+      Kafka__FactRetention: ${KAFKA_FACT_RETENTION:-}   # spec data-lake DL14: of the fact topic it creates; empty = forever
       Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
       Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
       Auth__RequireHttpsMetadata: "false"
@@ -487,6 +496,7 @@ services:
     environment:
       ConnectionStrings__Challenges: Host=challenges-postgres;Database=rpg_challenges;Username=challenges;Password=${CHALLENGES_POSTGRES_PASSWORD:-}
       Kafka__BootstrapServers: kafka:9092
+      Kafka__FactRetention: ${KAFKA_FACT_RETENTION:-}   # spec data-lake DL14: of the fact topic it creates; empty = forever
       Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
       Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
       Auth__RequireHttpsMetadata: "false"

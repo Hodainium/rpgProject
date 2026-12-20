@@ -214,9 +214,9 @@ e2e):
 
 | Topic | Partitions | Key | Retention | Written by | Read by |
 |---|---|---|---|---|---|
-| `verify.steps` | 64 (`Kafka:Partitions`) | `runId:stepNo` | 7 days | the outbox relay; the retry consumer | `rpg-verifier` |
-| `verify.steps.retry.5s` / `.30s` / `.120s` | 8 each | `runId:stepNo` | 1 day | the worker | `rpg-verifier-retry` |
-| `verify.steps.dlq` | 8 | `runId:stepNo` (a poison message keeps its original key) | 14 days | the worker | nobody (inspection, the DLQ gauge) |
+| `verify.steps` | 64 (`Kafka:Partitions`) | `runId:stepNo` | 30 days (7 until 2026-12-19) | the outbox relay; the retry consumer | `rpg-verifier` |
+| `verify.steps.retry.5s` / `.30s` / `.120s` | 8 each | `runId:stepNo` | 30 days (1 until 2026-12-19) | the worker | `rpg-verifier-retry` |
+| `verify.steps.dlq` | 8 | `runId:stepNo` (a poison message keeps its original key) | 30 days (14 until 2026-12-19) | the worker | nobody (inspection, the DLQ gauge) |
 
 Replication factor `Kafka:ReplicationFactor`, 1 locally (one broker); a production setting would be 3 with
 `min.insync.replicas=2`, written in the compose comment, not used.
@@ -286,7 +286,7 @@ Replay mismatches are untouched: a verdict with `errorCode` 2002 in Postgres, ne
 | F17 | Unpublished `rabbit` rows at deploy | Migration 0015 moves them to `kafka`; they are published after the deploy | `MigrationTests.UnpublishedRabbitRows_MoveToKafka` |
 | F18 | Graceful stop | No new fetches; running jobs finish within `Verifier:ShutdownGrace`; their offsets are committed; the consumer closes. As a static member it does not leave the group: a restart takes its partitions back at once, a stop that does not come back hands them over after the 10 s session timeout (K7) | `KafkaJobTests.AGracefulStop_FinishesAndCommits` |
 | F19 | A slot stuck outside Godot (a call that never returns) while the poll loop and heartbeats stay healthy | The poll loop's watchdog sees the slot past its deadline: marks the worker unready, lets the other slots finish, commits their offsets and exits non-zero; the restart takes the partitions back and the stuck job runs again (the step guard makes it harmless). The watchdog cannot kill a Godot child: the consumer holds no handle to it, and each Godot run already has its own process timeout (90 s, the whole tree killed), so a slot stuck past that is stuck outside Godot (user, 2026-11-29). RabbitMQ's equivalent is `consumer_timeout` (30 min default) | `KafkaJobTests.AStuckSlot_TripsTheWatchdog_AndTheJobRunsAgain` (a fake runner that never returns) |
-| F20 | A job that never reaches a worker: retention expired while workers were down (7 days), the broker lost data (one replica locally), or jobs left in RabbitMQ at the cutover | **Postgres is the record, not the topic.** The sweeper is not a queue: it acts only when a job is provably gone from Kafka, never because a backlog is long. Rule in 4.1 | `StaleStepTests` (6) |
+| F20 | A job that never reaches a worker: retention expired while workers were down (30 days), the broker lost data (one replica locally), or jobs left in RabbitMQ at the cutover | **Postgres is the record, not the topic.** The sweeper is not a queue: it acts only when a job is provably gone from Kafka, never because a backlog is long. Rule in 4.1 | `StaleStepTests` (6) |
 | F21 | The verifier group sits idle long enough for the broker to forget its committed offsets | Not a loss and not F20's case: `auto.offset.reset=earliest` sends the group back to the oldest message still kept, so jobs are read again and the step guard makes the repeats harmless. (`latest` would skip every unread job, which is why it is not used.) F20 is needed only where a job is gone from everywhere: retention, broker data loss, the cutover. RabbitMQ never needed F20 because it keeps a message until it is acknowledged; Kafka deletes by time | `KafkaJobTests.ExpiredGroupOffsets_RereadFromEarliest_Harmlessly` (offsets deleted with the admin client, the group restarted) |
 
 ### 4.1 The stale-step sweeper (F20)
