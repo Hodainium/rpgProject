@@ -1185,7 +1185,7 @@
       "id": 30,
       "type": "timeseries",
       "title": "Kafka: topic sizes",
-      "description": "Bytes on disk per topic (the broker's JMX exporter, spec apache-kafka 5): the fact topics keep 30 days once tools/lake.sh expire ran, everything before (spec data-lake DL14); every other topic 30 days.",
+      "description": "Bytes on the broker's disk per topic (its JMX exporter, spec apache-kafka 5). Every topic keeps 30 days there; the fact topics' older segments are in S3 (next row).",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -1202,6 +1202,71 @@
       "fieldConfig": {
         "defaults": {
           "unit": "bytes"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 33,
+      "type": "timeseries",
+      "title": "Fact topics: on disk and in S3",
+      "description": "All five fact topics (spec tiered-storage): the last 30 days on the broker's disk, every closed segment in S3; none of it ever expires. The S3 line also counts uploads that failed, so it reads too high after an outage of the store.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 94
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(kafka_log_log_size{topic=~\"(.+[.])?(run[.]actions|run[.]facts|run[.]verified|economy[.]facts|challenge[.]facts)\"})",
+          "legendFormat": "on disk"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(kafka_server_brokertopicmetrics_remotelogsizebytes)",
+          "legendFormat": "in S3"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 34,
+      "type": "timeseries",
+      "title": "Fact topics: waiting for S3, and errors",
+      "description": "Closed segments not uploaded yet (normally 0 within a minute; KafkaTierCopyFailing after an hour) and failed uploads and reads per minute. A failed read is a consumer that asked for old facts while the store was away: it tries again and skips nothing.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 94
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(kafka_server_brokertopicmetrics_remotecopylagsegments)",
+          "legendFormat": "segments waiting"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(kafka_server_brokertopicmetrics_remotecopyerrors_total[5m])) * 60",
+          "legendFormat": "failed uploads / min"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(kafka_server_brokertopicmetrics_remotefetcherrors_total[5m])) * 60",
+          "legendFormat": "failed reads / min"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
         },
         "overrides": []
       }

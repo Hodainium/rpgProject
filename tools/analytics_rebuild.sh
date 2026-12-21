@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spec game-analytics 2.5: rebuild the Analytics service's data from the fact topics. Every projection, view and board is
 # derived from the facts of the three run topics and, since spec analytics-economy (4k), economy.facts and challenge.facts, so
-# the database can be thrown away and replayed, from the topics alone while they still hold every fact, or (--from-lake, spec
-# data-lake DL11) from the fact archive and then the topics' rest:
+# the database can be thrown away and replayed from the topics, which keep every fact (the older ones in S3, spec tiered-storage),
+# or (--from-lake, spec data-lake DL11) from the fact archive and then the topics' rest:
 #   1. stop Rpg.Analytics (the dev_stack.sh process, or the compose container of profile analytics),
 #   2. reset its consumer groups to the earliest offsets (kafka-consumer-groups.sh --reset-offsets --to-earliest: <prefix>rpg-analytics,
 #      <prefix>rpg-analytics-economy and <prefix>rpg-analytics-challenges; every group replays),
@@ -15,7 +15,7 @@
 #   tools/analytics_rebuild.sh [--from-lake] [--yes]      (asks before dropping unless --yes; DEV_STACK_DB as in tools/dev_stack.sh)
 #
 # Before anything is dropped it refuses, when the rebuild could not be complete: without --from-lake once a topic has lost its first
-# facts (spec data-lake F11), with it unless tools/lake.sh check says the lake is complete.
+# facts (spec data-lake F11), when one could lose some, or when the S3 store does not give the older ones; with it unless tools/lake.sh check says the lake is complete.
 # Local only: it works on the docker compose infra of infra/docker-compose.yml. Secrets come from infra/.env, never printed.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -70,9 +70,7 @@ if (( from_lake )); then
 		|| die "the analytics build failed (build/analytics-restore.log): nothing done"
 	LAKE_ANALYTICS_DIR="$analytics" "$root/tools/lake.sh" check || die "the lake is not complete (above), so it cannot rebuild $database: nothing done"
 else
-	# Nothing may expire between this look and the end of the replay (spec data-lake 9.4); the next full dev_stack.sh start, or
-	# tools/lake.sh expire, gives the 30 days back.
-	"$root/tools/lake.sh" hold --own || die "could not keep the facts from expiring: nothing done"
+	# The first offset counts the facts that are in S3 only (spec tiered-storage 2.3), so it is 0 for as long as nothing was deleted.
 	offsets=$(kafka_cli kafka-get-offsets --time earliest) || die "could not read the topics' first offsets: nothing done"
 	# Every line must be an offset: for a partition it cannot ask (no leader) the tool prints a message instead, and exits 0.
 	unread=$(tr -d '\r' <<< "$offsets" | grep -vE '^[^: ]+:[0-9]+:[0-9]+$')
@@ -81,6 +79,22 @@ else
 		BEGIN { n = split("run.actions run.facts run.verified economy.facts challenge.facts", names, " "); for (i = 1; i <= n; i++) facts[prefix names[i]] = 1 }
 		($1 in facts) && $3 > 0 && !seen[$1]++ { printf "%s%s", sep, $1; sep = ", " }')
 	[[ -z $expired ]] || die "the first facts of $expired are no longer in Kafka, a replay would lose them: use --from-lake. Nothing done"
+	DEV_STACK_DB=${DEV_STACK_DB:-} "$root/tools/fact_topics.sh" check || die "facts could expire during the replay (tools/fact_topics.sh keep): nothing done"
+	# Facts that are in S3 only: can the broker read them now? Offsets come from its own records, not from the store.
+	local_offsets=$(kafka_cli kafka-get-offsets --time earliest-local) || die "could not read the topics' first offsets on the disk: nothing done"
+	unread=$(tr -d '\r' <<< "$local_offsets" | grep -vE '^[^: ]+:[0-9]+:[0-9]+$')
+	[[ -z $unread ]] || die "Kafka did not tell every topic's first offset on the disk ($(head -1 <<< "$unread")): nothing done"
+	in_store=$(tr -d '\r' <<< "$local_offsets" | awk -F: -v prefix="$prefix" '
+		BEGIN { n = split("run.actions run.facts run.verified economy.facts challenge.facts", names, " "); for (i = 1; i <= n; i++) facts[prefix names[i]] = 1 }
+		($1 in facts) && $3 > 0 && !seen[$1]++ { print $1 ":" $2 }')
+	if [[ -n $in_store ]]; then
+		[[ $(docker inspect -f '{{.State.Health.Status}}' rpg-seaweedfs-1 2> /dev/null | tr -d '\r') == healthy ]] \
+			|| die "the older facts are in the S3 store (seaweedfs), which is not running and healthy: nothing done"
+		for first in $in_store; do   # one partition of each topic
+			said=$(kafka_cli kafka-console-consumer --topic "${first%:*}" --partition "${first##*:}" --offset 0 --max-messages 1 --timeout-ms 30000)
+			grep -q 'Processed a total of 1 messages' <<< "$said" || die "Kafka cannot read the first fact of ${first%:*} from the S3 store: nothing done"
+		done
+	fi
 fi
 
 if (( ! yes )); then

@@ -1,5 +1,5 @@
 # Local dev infrastructure. Secrets come from infra/.env (copy .env.example).
-#   Core only:            docker compose up -d   (Postgres, Redis, Kafka, Keycloak + its Postgres, Mailpit)
+#   Core only:            docker compose up -d   (Postgres, Redis, Kafka and its S3 store SeaweedFS, Keycloak + its Postgres, Mailpit)
 #   With Prom + Grafana:  docker compose --profile observability up -d   (also Redpanda Console, the topic UI, on 127.0.0.1:8088 and
 #                         Tempo, the trace store: OTLP on 127.0.0.1:4317/4318, its API on 127.0.0.1:3200; and the
 #                         postgres and redis exporters, read by Prometheus only)
@@ -7,9 +7,7 @@
 #   With Economy:         docker compose --profile economy up -d     (its own Postgres and the service on :5400)
 #   With the Inbox:       docker compose --profile inbox up -d       (its own Postgres and the service on :5500)
 #   With Challenges:      docker compose --profile challenges up -d  (its own Postgres and the service on :5300)
-#   With the data lake:   docker compose --profile lake up -d        (SeaweedFS, the S3 store, on :8333 and Kafka Connect on :8083)
-#                         After tools/lake.sh expire, Kafka without this profile deletes facts older than 30 days unarchived: start the
-#                         stack with tools/dev_stack.sh, or run tools/lake.sh hold
+#   With the data lake:   docker compose --profile lake up -d        (Kafka Connect on :8083)
 # All ports bind to 127.0.0.1 only.
 name: rpg
 
@@ -40,6 +38,41 @@ services:
       timeout: 3s
       retries: 10
 
+  # Spec tiered-storage TS3 (since data-lake DL3, where only the lake used it): the object store, S3's API on one small server. The
+  # broker keeps the fact topics' older segments in its bucket rpg-kafka (store-init makes it). Production: cloud S3 or Ceph; only the
+  # broker's endpoint setting changes. One process: master, volume server, filer and the S3 gateway on :8333. Its one identity is
+  # LAKE_ACCESS_KEY / LAKE_SECRET_KEY of infra/.env (letters and digits: the broker reads them from a properties file); with either
+  # empty it would let everyone in, so compose refuses to start then. -ip is the service's name, so the store finds its own data again
+  # when the container gets another address.
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.58
+    command: ["server", "-s3", "-dir=/data", "-ip=seaweedfs", "-ip.bind=0.0.0.0", "-volume.max=0", "-master.volumeSizeLimitMB=1024", "-metricsPort=9327"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${LAKE_ACCESS_KEY:?set LAKE_ACCESS_KEY in infra/.env (see .env.example)}
+      AWS_SECRET_ACCESS_KEY: ${LAKE_SECRET_KEY:?set LAKE_SECRET_KEY in infra/.env (see .env.example)}
+    ports:
+      - "127.0.0.1:8333:8333"
+    volumes:
+      - lakedata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null http://localhost:8333/"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # One-shot: the broker's bucket (idempotent). The store's image, for its curl.
+  store-init:
+    image: chrislusf/seaweedfs:4.58
+    entrypoint: ["/bin/sh", "/kafka/store-init.sh"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${LAKE_ACCESS_KEY:?set LAKE_ACCESS_KEY in infra/.env (see .env.example)}
+      AWS_SECRET_ACCESS_KEY: ${LAKE_SECRET_KEY:?set LAKE_SECRET_KEY in infra/.env (see .env.example)}
+    volumes:
+      - ./kafka/store-init.sh:/kafka/store-init.sh:ro
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+
   # Spec apache-kafka AK1, AK2 (was Redpanda until slice 7b2): the broker, Apache Kafka in KRaft combined mode (broker and
   # controller in one process, node 1), built from infra/kafka/Dockerfile (the pinned apache/kafka image plus the JMX exporter,
   # AK5). Topics are created by the services (auto-create off, so a misspelt topic is an error). Inspect with the image's CLI:
@@ -49,7 +82,12 @@ services:
   # it and write the retry and dead-letter topics). The heap and the metrics agent reach the broker process only, through
   # RPG_BROKER_HEAP / RPG_BROKER_AGENT read by infra/kafka/broker.sh: never set KAFKA_OPTS or KAFKA_HEAP_OPTS here (every CLI
   # started in the container would inherit them; KafkaPinTests checks it). The metrics port 9404 is not published.
+  #
+  # Spec tiered-storage: a topic with remote.storage.enable=true (the five fact topics) keeps local.retention.ms on this disk; its
+  # older segments are in S3 only, read through the same topic. The broker starts and serves without the store (F1, F4); nothing
+  # leaves the disk that is not uploaded. Never give a fact topic a finite retention.ms: it deletes the copy in S3 too (F7).
   kafka:
+    image: rpg-kafka:4.4.0-tiered-1.2.1   # named after what is in it: an older image without the plugin is never started with these settings
     build:
       context: ./kafka
     environment:
@@ -70,12 +108,39 @@ services:
       KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "1"
       KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "1"
       KAFKA_LOG_DIRS: /var/lib/kafka/data
-      # Spec data-lake 9.4: the first cleanup comes 15 minutes after a start. By default it is 30 s, and then facts that passed their
-      # retention while the stack was off are gone before the sink, Economy or any other consumer is up to read them.
+      # The first cleanup comes 15 minutes after a start. By default it is 30 s, and then jobs and verdicts that passed their
+      # retention while the stack was off are gone before their consumer is up to read them.
       KAFKA_LOG_INITIAL_TASK_DELAY_MS: "900000"
       KAFKA_LOG_RETENTION_HOURS: "720"   # 30 days, as the services' topics (JobTopic.Kept); only for a topic made without its own
       # 35 days: longer than any topic keeps its messages. By default 7, and then a service that was away for longer rereads them all.
       KAFKA_OFFSETS_RETENTION_MINUTES: "50400"
+      # Tiered storage (KIP-405): Kafka's side, the record of what is in S3 (the internal topic __remote_log_metadata: 1 replica and 4
+      # partitions here, a cluster keeps the defaults of 3 and 50), then the plugin's (rsm.config.*, infra/kafka/Dockerfile).
+      KAFKA_REMOTE_LOG_STORAGE_SYSTEM_ENABLE: "true"
+      KAFKA_REMOTE_LOG_STORAGE_MANAGER_CLASS_NAME: io.aiven.kafka.tieredstorage.RemoteStorageManager
+      KAFKA_REMOTE_LOG_STORAGE_MANAGER_CLASS_PATH: /opt/rpg/tiered/core/*:/opt/rpg/tiered/s3/*
+      KAFKA_REMOTE_LOG_METADATA_MANAGER_LISTENER_NAME: INTERNAL
+      KAFKA_RLMM_CONFIG_REMOTE_LOG_METADATA_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_RLMM_CONFIG_REMOTE_LOG_METADATA_TOPIC_MIN_ISR: "1"
+      KAFKA_RLMM_CONFIG_REMOTE_LOG_METADATA_TOPIC_NUM_PARTITIONS: "4"
+      KAFKA_RSM_CONFIG_STORAGE_BACKEND_CLASS: io.aiven.kafka.tieredstorage.storage.s3.S3Storage
+      KAFKA_RSM_CONFIG_STORAGE_S3_ENDPOINT_URL: http://seaweedfs:8333
+      KAFKA_RSM_CONFIG_STORAGE_S3_BUCKET_NAME: rpg-kafka
+      KAFKA_RSM_CONFIG_STORAGE_S3_REGION: us-east-1
+      KAFKA_RSM_CONFIG_STORAGE_S3_PATH_STYLE_ACCESS_ENABLED: "true"
+      KAFKA_RSM_CONFIG_STORAGE_AWS_ACCESS_KEY_ID: ${LAKE_ACCESS_KEY:?set LAKE_ACCESS_KEY in infra/.env (see .env.example)}
+      KAFKA_RSM_CONFIG_STORAGE_AWS_SECRET_ACCESS_KEY: ${LAKE_SECRET_KEY:?set LAKE_SECRET_KEY in infra/.env (see .env.example)}
+      # A try and a whole call. Without them an upload to a store that hangs waits for ever, and neither an error nor the lag shows it
+      # (measured: 5 minutes of silence); with them it fails, is retried, and KafkaTierCopyFailing sees it.
+      KAFKA_RSM_CONFIG_STORAGE_S3_API_CALL_ATTEMPT_TIMEOUT: "30000"
+      KAFKA_RSM_CONFIG_STORAGE_S3_API_CALL_TIMEOUT: "120000"
+      KAFKA_RSM_CONFIG_CHUNK_SIZE: "4194304"
+      # A consumer fetches 1 MB at a time; without a cache each fetch reads its 4 MB chunk from S3 again (measured: seven times the
+      # traffic). On disk, in the container: the plugin empties it at each start, and a cache on the heap was too small to help.
+      KAFKA_RSM_CONFIG_FETCH_CHUNK_CACHE_CLASS: io.aiven.kafka.tieredstorage.fetch.cache.DiskChunkCache
+      KAFKA_RSM_CONFIG_FETCH_CHUNK_CACHE_PATH: /var/cache/kafka-chunks
+      KAFKA_RSM_CONFIG_FETCH_CHUNK_CACHE_SIZE: "1073741824"
+      KAFKA_RSM_CONFIG_FETCH_CHUNK_CACHE_PREFETCH_MAX_SIZE: "16777216"
       CLUSTER_ID: eV8RdNNpTqul_VOA7Ta4Kw   # fixed: the KRaft log on kafkadata is formatted with it on the first start
       RPG_BROKER_HEAP: -Xms1g -Xmx1g
       RPG_BROKER_AGENT: -javaagent:/opt/rpg/jmx_prometheus_javaagent.jar=9404:/etc/kafka/jmx-exporter.yml
@@ -382,7 +447,7 @@ services:
       ConnectionStrings__Economy: Host=economy-postgres;Database=rpg_economy;Username=economy;Password=${ECONOMY_POSTGRES_PASSWORD:-}
       ConnectionStrings__Redis: redis:6379,abortConnect=false   # E17: its caches, keys under economy:
       Kafka__BootstrapServers: kafka:9092
-      Kafka__FactRetention: ${KAFKA_FACT_RETENTION:-}   # spec data-lake DL14: of the fact topic it creates; empty = forever
+      Kafka__FactLocalRetention: ${KAFKA_FACT_LOCAL_RETENTION-30.00:00:00}   # spec tiered-storage TS6: the fact topic it creates is tiered
       Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
       Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
       Auth__RequireHttpsMetadata: "false"
@@ -496,7 +561,7 @@ services:
     environment:
       ConnectionStrings__Challenges: Host=challenges-postgres;Database=rpg_challenges;Username=challenges;Password=${CHALLENGES_POSTGRES_PASSWORD:-}
       Kafka__BootstrapServers: kafka:9092
-      Kafka__FactRetention: ${KAFKA_FACT_RETENTION:-}   # spec data-lake DL14: of the fact topic it creates; empty = forever
+      Kafka__FactLocalRetention: ${KAFKA_FACT_LOCAL_RETENTION-30.00:00:00}   # spec tiered-storage TS6: the fact topic it creates is tiered
       Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
       Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
       Auth__RequireHttpsMetadata: "false"
@@ -515,29 +580,6 @@ services:
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:5300/health/ready || exit 1"]
       interval: 10s
-      timeout: 3s
-      retries: 30
-
-  # Spec data-lake DL3: the lake's object store, SeaweedFS as the local stand-in for a cloud S3 (everything that uses it speaks
-  # only the S3 API, so production changes the endpoint and the credentials). One process: master, volume server, filer and the S3
-  # gateway on :8333. The AWS_* pair is its one identity; a request without it is refused. With either
-  # of them empty SeaweedFS would let everyone in, so the entrypoint refuses to start then. -ip is the service's name, so the store
-  # finds its own data again when the container gets another address. The lake keeps everything (DL15: no lifecycle rule).
-  seaweedfs:
-    image: chrislusf/seaweedfs:4.58
-    profiles: ["lake"]
-    entrypoint: ["/bin/sh", "-c", ': "$${AWS_ACCESS_KEY_ID:?set LAKE_ACCESS_KEY in infra/.env}" "$${AWS_SECRET_ACCESS_KEY:?set LAKE_SECRET_KEY in infra/.env}"; exec /entrypoint.sh "$$@"', "seaweedfs"]
-    command: ["server", "-s3", "-dir=/data", "-ip=seaweedfs", "-ip.bind=0.0.0.0", "-volume.max=0", "-master.volumeSizeLimitMB=1024", "-metricsPort=9327"]
-    environment:
-      AWS_ACCESS_KEY_ID: ${LAKE_ACCESS_KEY:-}   # required for this profile (see .env.example)
-      AWS_SECRET_ACCESS_KEY: ${LAKE_SECRET_KEY:-}
-    ports:
-      - "127.0.0.1:8333:8333"
-    volumes:
-      - lakedata:/data
-    healthcheck:
-      test: ["CMD-SHELL", "curl -s -o /dev/null http://localhost:8333/"]
-      interval: 5s
       timeout: 3s
       retries: 30
 

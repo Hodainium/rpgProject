@@ -348,7 +348,19 @@ public sealed class FactConsumerHost<THandler>(IOptions<KafkaOptions> kafkaOptio
                 break;
             }
 
-            var next = consumer.Consume(left);
+            ConsumeResult<byte[]?, byte[]?>? next;
+            try
+            {
+                next = consumer.Consume(left);
+            }
+            catch (ConsumeException ex) when (!ex.Error.IsFatal)
+            {
+                // Spec tiered-storage F2: another partition's fetch failed (its old facts are in S3, and the store is away). The batch
+                // closes here and is handled: the client's position is past its messages, so dropped ones would never be read again.
+                logger.LogDebug("Consume, with {Count} messages gathered: {Reason}", _gathering.Count, ex.Error.Reason);
+                break;
+            }
+
             if (next?.Message is null)
             {
                 break;
@@ -683,8 +695,18 @@ public sealed class FactConsumerHost<THandler>(IOptions<KafkaOptions> kafkaOptio
     private void PollWhilePaused(IConsumer<byte[]?, byte[]?> consumer, DateTimeOffset until)
     {
         var wait = until - clock.GetUtcNow();
-        var result = consumer.Consume(wait < TimeSpan.FromMilliseconds(10) ? TimeSpan.FromMilliseconds(10)
-            : wait > TimeSpan.FromMilliseconds(500) ? TimeSpan.FromMilliseconds(500) : wait);
+        ConsumeResult<byte[]?, byte[]?>? result = null;
+        try
+        {
+            result = consumer.Consume(wait < TimeSpan.FromMilliseconds(10) ? TimeSpan.FromMilliseconds(10)
+                : wait > TimeSpan.FromMilliseconds(500) ? TimeSpan.FromMilliseconds(500) : wait);
+        }
+        catch (ConsumeException ex) when (!ex.Error.IsFatal)
+        {
+            // Spec tiered-storage F2: thrown on, it would end the batch being handled message by message and leave it unfinished.
+            logger.LogDebug("Consume while paused: {Reason}", ex.Error.Reason);
+        }
+
         lock (_gate)
         {
             consumer.Pause(_assigned);

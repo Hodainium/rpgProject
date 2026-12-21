@@ -81,7 +81,7 @@ Measured against the goals above, not against internal slices. Percentages are r
 | 2. Server authority | Done: HMAC floor seeds, Keycloak accounts (sign-in through the browser), ordered idempotent action batches with checkpoints, local saves and resume, stairs and win gates, step-by-step run verification by stateless headless Godot workers with rollback, every run end waiting for the server's final word, an API gateway in front of every service. Still to do: routing jobs by ruleset version. | ~90% |
 | 3. Correct under failure | 5 of the 7 acceptance scenarios pass automated end-to-end tests (duplicate request, worker killed mid-job, Kafka down, Redis flushed, tampered log). Done as well: services that each own their database, exactly-once effects across them (outbox, Kafka transactions, idempotent consumers), parking and redrive, data retention. Still to do: ruleset change during an open battle, load spike with recovery. | ~75% |
 | 4. Account economy | Done: an economy service with its own database (gem ledger paid from verified facts, versioned reward rules, card catalog, packs with pity, dust and craft, the run's item pool as a verified input), weekly and daily challenges, an inbox with prompts and claimable gifts, and their screens in the game. Still to do: card balance and the economy numbers. | ~85% |
-| 5. Player analytics | Done: an analytics service with its own database that consumes the run, economy and challenge facts from Kafka into projections and views (most played classes and parties, moves, items, event decisions, packs, dust and gems), a read API, verified leaderboards in Redis. Every fact is archived to object storage (a data lake), from which analytics can be rebuilt, so the Kafka topics need to keep only 30 days. | ~80% |
+| 5. Player analytics | Done: an analytics service with its own database that consumes the run, economy and challenge facts from Kafka into projections and views (most played classes and parties, moves, items, event decisions, packs, dust and gems), a read API, verified leaderboards in Redis. Kafka keeps every fact (tiered storage: the last 30 days on the broker's disk, older ones in object storage), so analytics can be rebuilt by replaying them. | ~80% |
 | 6. Observability and dashboard | Done: Prometheus metrics on every service, OpenTelemetry traces across Kafka into Tempo with exemplars and a service graph, an Overview and one Grafana dashboard per service (checked by tests), alerts tested with promtool, and a React staff dashboard (live players, feed, players, economy, leaderboards, review flags). Still to do: the worker's scrape and trace alert at scale. | ~90% |
 | 7. Load and chaos | A fixed bot workload measured the verification transport (RabbitMQ against Kafka). Still to do: Locust load profiles, chaos runs, scaling the verifiers, the Grafana demo. | ~10% |
 
@@ -123,8 +123,7 @@ dotnet build && dotnet test                  # build and test the .NET side
 
 cd infra
 cp .env.example .env                         # then edit
-docker compose up -d                         # Postgres, Redis, Kafka (or the whole backend: tools/dev_stack.sh start, always
-                                             # once the data lake expires facts: alone, Kafka deletes unread ones)
+docker compose up -d                         # Postgres, Redis, Kafka and its S3 store (or the whole backend: tools/dev_stack.sh start)
 docker compose --profile observability up -d # + Prometheus (9090) and Grafana (3000)
 ```
 

@@ -34,15 +34,16 @@ public sealed class KafkaOptions
     public int FactPartitions { get; set; } = 12;
 
     /// <summary>
-    /// How long a fact topic created by its service keeps its facts (spec data-lake DL14); null or empty: forever. Set only where the
-    /// data lake archives them. Never applied to a topic that exists: tools/lake.sh expire does that.
+    /// Null or empty: a fact topic is created plain. Set: tiered, its facts this long on the broker's disk and then in S3 only (spec
+    /// tiered-storage TS6). Kept forever either way: no setting makes a fact expire. Needs a broker with tiered storage; never applied to
+    /// a topic that exists.
     /// </summary>
-    public TimeSpan? FactRetention
+    public TimeSpan? FactLocalRetention
     {
         get;
         set => field = value is not { } retention || retention > TimeSpan.Zero
             ? value
-            : throw new ArgumentOutOfRangeException(nameof(value), value, "Kafka:FactRetention must be positive; leave it empty to keep facts forever");
+            : throw new ArgumentOutOfRangeException(nameof(value), value, "Kafka:FactLocalRetention must be positive; leave it empty for plain topics");
     }
 
     /// <summary>The partition count of <c>analytics.dlq</c>.</summary>

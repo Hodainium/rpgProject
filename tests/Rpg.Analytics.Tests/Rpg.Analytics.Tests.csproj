@@ -26,6 +26,8 @@
     <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\StackFixture.cs" Link="Infrastructure\StackFixture.cs" />
     <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\TestKafka.cs" Link="Infrastructure\TestKafka.cs" />
     <Compile Include="..\Rpg.GameServerApi.Tests\Infrastructure\TestTokens.cs" Link="Infrastructure\TestTokens.cs" />
+    <!-- The broker with tiered storage and its store (spec tiered-storage 6.3). -->
+    <Compile Include="..\Rpg.Hosting.Tests\Tiered\TieredKafka.cs" Link="Infrastructure\TieredKafka.cs" />
   </ItemGroup>
 
   <ItemGroup>

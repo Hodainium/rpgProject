@@ -20,16 +20,7 @@ groups:
           severity: warning
         annotations:
           summary: "Verified battles are paid late"
-          description: "The p99 delay from a battle's ActionVerified to its payout is above 60 s, or the rpg-economy-runs backlog on run.verified keeps growing. Players see their gems late (nothing is lost while the topic holds the facts: 30 days, where tools/lake.sh expire ran; tools/lake.sh hold keeps them longer). Check Economy's logs (payout.apply spans) and its Postgres."
-      # Spec data-lake 9.4: a pause excuses the two lag alerts, but not for ever: the facts it leaves unread expire.
-      - alert: EconomyPaymentsPausedLong
-        expr: (rpg_economy_consumer_lag{group="rpg-economy-runs"} > 0 and on() (max(rpg_economy_payouts_paused) == 1)) or (rpg_economy_consumer_lag{group="rpg-economy-grants"} > 0 and on() (max(rpg_economy_grants_paused) == 1))
-        for: 1d
-        labels:
-          severity: warning
-        annotations:
-          summary: "Payouts have been switched off for a day and gems are owed"
-          description: "{{ $labels.group }} has been paused for a day (Settlement:Enabled, EconomyRuns:Enabled or EconomyGrants:Enabled) while battles or challenges wait for their gems. The facts wait on their topic: 30 days, where tools/lake.sh expire ran, then Kafka deletes the oldest and they are never paid. Run tools/lake.sh hold if the pause may last, or switch the payouts on again."
+          description: "The p99 delay from a battle's ActionVerified to its payout is above 60 s, or the rpg-economy-runs backlog on run.verified keeps growing. Players see their gems late (nothing is lost: the facts wait on the topic, without a limit). Check Economy's logs (payout.apply spans) and its Postgres."
       # Spec economy-split PR 4b: the run-lock consumer (group rpg-economy-locks on run.facts) is never paused, so any growing
       # backlog alerts: cards of ended runs stay locked (and an orphan check may drop a lock its RunStarted would have kept).
       - alert: EconomyRunLocksLagging
@@ -69,7 +60,7 @@ groups:
           severity: warning
         annotations:
           summary: "Challenge grants are paid late"
-          description: "The rpg-economy-grants backlog on challenge.facts keeps growing: completed challenges' gems arrive late (nothing is lost while the topic holds the facts: 30 days, where tools/lake.sh expire ran; tools/lake.sh hold keeps them longer). Check Rpg.EconomyApi (/health/ready, its logs: grant.apply spans) and its Postgres."
+          description: "The rpg-economy-grants backlog on challenge.facts keeps growing: completed challenges' gems arrive late (nothing is lost: the facts wait on the topic, without a limit). Check Rpg.EconomyApi (/health/ready, its logs: grant.apply spans) and its Postgres."
       # Spec challenges F12: any parked grant is money a player was promised and did not get.
       - alert: EconomyGrantsParked
         expr: rpg_economy_grants_parked > 0
@@ -226,7 +217,7 @@ groups:
           severity: critical
         annotations:
           summary: "The Economy service is down"
-          description: "Prometheus cannot scrape Rpg.EconomyApi (:5400). Run starts and abandons are refused 503 1501 and the card, pack and wallet paths answer 503; runs in play go on, payouts wait on run.verified (30 days, where tools/lake.sh expire ran; tools/lake.sh hold keeps them longer). Check the service and its Postgres."
+          description: "Prometheus cannot scrape Rpg.EconomyApi (:5400). Run starts and abandons are refused 503 1501 and the card, pack and wallet paths answer 503; runs in play go on, payouts wait on run.verified, without a limit. Check the service and its Postgres."
 
   # Spec game-analytics 5.2: the Analytics service (consumer of the run fact topics, its own database).
   - name: analytics
@@ -267,7 +258,7 @@ groups:
           severity: warning
         annotations:
           summary: "The Inbox is behind on the economy or challenge facts"
-          description: "The {{ $labels.group }} backlog (economy.facts or challenge.facts) keeps growing: reward and challenge prompts and gift mail show late (nothing is lost while the topic holds the facts: 30 days, where tools/lake.sh expire ran; tools/lake.sh hold keeps them longer; claims and grants still pay through Economy). Check Rpg.Inbox (:5500 /health/ready, its logs: inbox.apply spans) and its Postgres."
+          description: "The {{ $labels.group }} backlog (economy.facts or challenge.facts) keeps growing: reward and challenge prompts and gift mail show late (nothing is lost: the facts wait on their topic, without a limit, and claims and grants still pay through Economy). Check Rpg.Inbox (:5500 /health/ready, its logs: inbox.apply spans) and its Postgres."
       - alert: InboxDown
         expr: up{job="rpg-inbox"} == 0
         for: 1m
@@ -276,7 +267,7 @@ groups:
           severity: warning
         annotations:
           summary: "The Inbox service is down"
-          description: "Prometheus cannot scrape Rpg.Inbox (:5500). The inbox paths answer 503 1501: no prompts, a plain Inbox button; runs, rewards and claims go on. Facts wait on economy.facts (30 days, where tools/lake.sh expire ran; tools/lake.sh hold keeps them longer). Check the service and its Postgres."
+          description: "Prometheus cannot scrape Rpg.Inbox (:5500). The inbox paths answer 503 1501: no prompts, a plain Inbox button; runs, rewards and claims go on. Facts wait on economy.facts, without a limit. Check the service and its Postgres."
       - alert: InboxParked
         expr: rpg_inbox_parked > 0
         for: 0m
@@ -296,7 +287,7 @@ groups:
           severity: warning
         annotations:
           summary: "Challenges is behind on the verified run facts"
-          description: "The rpg-challenges backlog on run.verified keeps growing: challenge progress, completions and their gems show late (nothing is lost while the topic holds the facts: 30 days, where tools/lake.sh expire ran; tools/lake.sh hold keeps them longer). Check Rpg.Challenges (:5300 /health/ready, its logs: challenges.count spans) and its Postgres. Degraded and \"No challenge catalog yet\" in the logs: the consumer waits for a first catalog (seed or PUT /api/v1/admin/challenges/catalog)."
+          description: "The rpg-challenges backlog on run.verified keeps growing: challenge progress, completions and their gems show late (nothing is lost: the facts wait on the topic, without a limit). Check Rpg.Challenges (:5300 /health/ready, its logs: challenges.count spans) and its Postgres. Degraded and \"No challenge catalog yet\" in the logs: the consumer waits for a first catalog (seed or PUT /api/v1/admin/challenges/catalog)."
       - alert: ChallengesDown
         expr: up{job="rpg-challenges"} == 0
         for: 1m
@@ -305,7 +296,7 @@ groups:
           severity: warning
         annotations:
           summary: "The Challenges service is down"
-          description: "Prometheus cannot scrape Rpg.Challenges (:5300). The challenge paths answer 503 1501 (the screen says Challenges are unavailable); runs go on and their facts wait on run.verified (30 days, where tools/lake.sh expire ran; tools/lake.sh hold keeps them longer). Check the service and its Postgres."
+          description: "Prometheus cannot scrape Rpg.Challenges (:5300). The challenge paths answer 503 1501 (the screen says Challenges are unavailable); runs go on and their facts wait on run.verified, without a limit. Check the service and its Postgres."
       - alert: ChallengesFactsDeadLettered
         expr: rpg_outbox_dead_lettered{job="rpg-challenges"} > 0
         for: 0m
@@ -474,7 +465,7 @@ groups:
           severity: warning
         annotations:
           summary: "The data lake's sink runs {{ $value }} of its 4 tasks"
-          description: "Facts are not archived for the partitions of the missing tasks. Nothing is lost while the topics still hold them: 30 days, where tools/lake.sh expire ran; if this lasts, tools/lake.sh hold keeps everything until expire runs again. Check the store (docker compose --profile lake ps seaweedfs) and why a task failed (curl http://127.0.0.1:8083/connectors/lake-sink/status); a failed task does not come back by itself: curl -X POST 'http://127.0.0.1:8083/connectors/lake-sink/restart?includeTasks=true&onlyFailed=true'. Then tools/lake.sh check."
+          description: "Facts are not archived for the partitions of the missing tasks. Nothing is lost: the topics keep every fact. Check the store (docker compose --profile lake ps seaweedfs) and why a task failed (curl http://127.0.0.1:8083/connectors/lake-sink/status); a failed task does not come back by itself: curl -X POST 'http://127.0.0.1:8083/connectors/lake-sink/restart?includeTasks=true&onlyFailed=true'. Then tools/lake.sh check."
       # A store that hangs leaves the tasks running and waiting in an upload: their state and lag look healthy (measured, spec
       # data-lake 9). Only the offset commits stop, which otherwise come every 10 s even with nothing to archive.
       - alert: LakeSinkStuck
@@ -484,7 +475,7 @@ groups:
           severity: warning
         annotations:
           summary: "Task {{ $labels.task }} of the data lake's sink is stuck"
-          description: "Task {{ $labels.task }} runs but has committed no offset for 10 minutes (it does every 10 seconds): most likely the object store does not answer. Facts of its partitions are not archived; nothing is lost while the topics still hold them: 30 days, where tools/lake.sh expire ran; if this lasts, tools/lake.sh hold keeps everything until expire runs again. Check the store (docker compose --profile lake ps seaweedfs, its logs). The task goes on by itself once the store answers. Then tools/lake.sh check."
+          description: "Task {{ $labels.task }} runs but has committed no offset for 10 minutes (it does every 10 seconds): most likely the object store does not answer. Facts of its partitions are not archived; nothing is lost: the topics keep every fact. Check the store (docker compose --profile lake ps seaweedfs, its logs). The task goes on by itself once the store answers. Then tools/lake.sh check."
       - alert: LakeLagHigh
         expr: sum(kafka_consumer_fetch_manager_records_lag{client_id=~"connector-consumer-lake-sink-.*"}) > 10000
         for: 1h
@@ -492,4 +483,29 @@ groups:
           severity: warning
         annotations:
           summary: "The data lake's sink is {{ $value }} facts behind"
-          description: "The sink has been more than 10,000 facts behind the topics for an hour. Nothing is lost while the topics still hold them: 30 days, where tools/lake.sh expire ran; if this lasts, tools/lake.sh hold keeps everything until expire runs again. Find why it is slow: the store (put batch time on the Data lake dashboard), the worker's heap, or more traffic than its 4 tasks carry (tasks.max in infra/kafka-connect/lake-sink.json)."
+          description: "The sink has been more than 10,000 facts behind the topics for an hour. Nothing is lost: the topics keep every fact. Find why it is slow: the store (put batch time on the Data lake dashboard), the worker's heap, or more traffic than its 4 tasks carry (tasks.max in infra/kafka-connect/lake-sink.json)."
+
+  # Spec tiered-storage 5: the fact topics' older segments go to S3 (Kafka's tiered storage); the broker's metrics.
+  - name: tiered-storage
+    rules:
+      # Errors that go on, or closed segments that wait and do not get fewer (a catch-up after an outage does). Not data loss: what is
+      # not uploaded never leaves the broker's disk. A store that hangs shows as errors too (the broker's S3 timeouts in compose); the
+      # lag alone would not show it: Kafka counts it only after an upload round.
+      - alert: KafkaTierCopyFailing
+        expr: sum by (topic) (increase(kafka_server_brokertopicmetrics_remotecopyerrors_total[10m])) > 0 or (sum by (topic) (kafka_server_brokertopicmetrics_remotecopylagsegments) > 0 and sum by (topic) (deriv(kafka_server_brokertopicmetrics_remotecopylagsegments[30m])) >= 0)
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.topic }} has not been copied to S3 for an hour"
+          description: "The broker cannot upload closed segments of {{ $labels.topic }}. No fact is lost: what is not uploaded stays on the broker's disk, which grows until it works again, and the broker tries again by itself. Reading facts that are in S3 only (a rebuild of Analytics) fails meanwhile if the store is down. Check the store (docker compose ps seaweedfs, its logs), its bucket rpg-kafka (docker compose run --rm store-init makes it) and the broker's log (RemoteLogManager)."
+      # F7: nothing deletes a fact. The first offset of a partition moves only when someone gave the topic a finite retention or
+      # deleted records, and then the copy in S3 goes too.
+      - alert: FactTopicExpires
+        expr: max by (topic) (kafka_log_log_start_offset{topic=~"(.+[.])?(run[.]actions|run[.]facts|run[.]verified|economy[.]facts|challenge[.]facts)"}) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.topic }} has lost its first facts"
+          description: "The first readable offset of a partition of {{ $labels.topic }} is {{ $value }}, not 0: Kafka deleted facts, in S3 as well. At once: kafka-configs.sh --alter --entity-type topics --entity-name {{ $labels.topic }} --add-config retention.ms=-1,retention.bytes=-1 (in the kafka container), then look for who set a retention or ran kafka-delete-records. What is gone is gone; Analytics keeps what it projected, so do not rebuild it (tools/analytics_rebuild.sh refuses)."
