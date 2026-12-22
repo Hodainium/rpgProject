@@ -2,7 +2,7 @@ namespace Rpg.Contracts.Facts;
 
 /// <summary>
 /// Spec challenges 3.2, 3.6 (slice 4j): the Challenges service's fact topic, published through its own outbox in the transaction
-/// that records each completion. Keyed by the player; kept forever, or 30 days where the data lake archives it; created by Challenges (as Economy creates
+/// that records each completion. Keyed by the player; kept forever; created by Challenges (as Economy creates
 /// <c>economy.facts</c>). Unprefixed: <c>Kafka:TopicPrefix</c> is added by the sink. The headers are the run facts'
 /// (<see cref="FactTopics"/>) and the envelope is <see cref="FactEnvelope{T}"/> with <c>RunId</c> = the run whose fact completed
 /// the tier. A rename breaks the deployed consumers, so the golden test pins every string.

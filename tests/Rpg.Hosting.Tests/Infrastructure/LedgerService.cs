@@ -230,12 +230,14 @@ public sealed class LedgerService : IAsyncDisposable
     /// <param name="watermark">Spec data-retention DR6: keep the group's watermark in <c>ledger_consumer_offsets</c>.</param>
     /// <param name="topicIds">Spec topic-ids: where the host learns the topic ids; null: Kafka's admin API.</param>
     /// <param name="topics">The topics consumed; null: <see cref="Facts"/> and <see cref="Other"/>.</param>
+    /// <param name="bootstrap">Another broker than the stack's (the tiered one).</param>
     public LedgerService(StackFixture stack, string database, string prefix, string group = "ledger", bool consumerEnabled = true,
-        bool watermark = false, Func<KafkaOptions, IFactTopicIds>? topicIds = null, IReadOnlyList<string>? topics = null)
+        bool watermark = false, Func<KafkaOptions, IFactTopicIds>? topicIds = null, IReadOnlyList<string>? topics = null,
+        string? bootstrap = null, TimeSpan? batchWait = null)
     {
         Database = database;
         Prefix = prefix;
-        Kafka = new KafkaOptions { BootstrapServers = stack.KafkaBootstrap, TopicPrefix = prefix, SessionTimeoutMs = 6000 };
+        Kafka = new KafkaOptions { BootstrapServers = bootstrap ?? stack.KafkaBootstrap, TopicPrefix = prefix, SessionTimeoutMs = 6000 };
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
         builder.Logging.AddProvider(Logs);
@@ -263,6 +265,7 @@ public sealed class LedgerService : IAsyncDisposable
             SpanName = "ledger.handle",
             Enabled = consumerEnabled,
             MaxBatch = 200,
+            BatchWait = batchWait ?? TimeSpan.FromMilliseconds(100),
             DownBackoffStart = TimeSpan.FromMilliseconds(200),
             DownBackoffMax = TimeSpan.FromSeconds(1),
         });

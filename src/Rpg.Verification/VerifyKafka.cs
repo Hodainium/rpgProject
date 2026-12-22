@@ -15,21 +15,42 @@ namespace Rpg.Verification;
 
 /// <summary>
 /// One topic Runs creates: its (unprefixed) name, the partitions it is created with, how long messages are kept
-/// (<see cref="Forever"/>: <c>retention.ms=-1</c>).
+/// (<see cref="Forever"/>: <c>retention.ms=-1</c>). <paramref name="LocalRetention"/> set: a tiered topic (spec tiered-storage), its
+/// messages this long on the broker's disk and for the rest of <paramref name="Retention"/> in S3 only.
 /// </summary>
-public sealed record JobTopic(string Name, int Partitions, TimeSpan Retention)
+public sealed record JobTopic(string Name, int Partitions, TimeSpan Retention, TimeSpan? LocalRetention = null)
 {
     public static readonly TimeSpan Forever = TimeSpan.FromMilliseconds(-1);
 
     /// <summary>
-    /// How long every topic but the fact topics keeps its messages (user, 2026-12-19; tools/lake.sh expire gives the fact topics the
-    /// same). The broker remembers a group's offsets for longer (compose: 35 days), so an idle group never rereads them.
+    /// How long every topic but the fact topics keeps its messages (user, 2026-12-19). The broker remembers a group's offsets for longer (compose: 35 days), so an idle group never rereads them.
     /// </summary>
     public static readonly TimeSpan Kept = TimeSpan.FromDays(30);
 
-    /// <summary>A fact topic: kept forever, or <see cref="KafkaOptions.FactRetention"/> where the data lake archives it (spec data-lake DL14).</summary>
+    /// <summary>
+    /// A tiered topic closes its segments daily (TS8): only a closed segment is uploaded, and by default one closes after 7 days or 1 GB.
+    /// </summary>
+    public static readonly TimeSpan TieredSegment = TimeSpan.FromDays(1);
+
+    /// <summary>A fact topic: kept forever; tiered where <see cref="KafkaOptions.FactLocalRetention"/> is set.</summary>
     public static JobTopic Facts(string name, KafkaOptions options) =>
-        new(name, options.FactPartitions, options.FactRetention ?? Forever);
+        new(name, options.FactPartitions, Forever, options.FactLocalRetention);
+
+    /// <summary>The settings the topic is created with.</summary>
+    public Dictionary<string, string> Configs()
+    {
+        var configs = new Dictionary<string, string> { ["retention.ms"] = Milliseconds(Retention), ["cleanup.policy"] = "delete" };
+        if (LocalRetention is { } local)
+        {
+            configs["remote.storage.enable"] = "true";
+            configs["local.retention.ms"] = Milliseconds(local);
+            configs["segment.ms"] = Milliseconds(TieredSegment);
+        }
+
+        return configs;
+    }
+
+    private static string Milliseconds(TimeSpan span) => ((long)span.TotalMilliseconds).ToString(CultureInfo.InvariantCulture);
 }
 
 /// <summary>
@@ -54,8 +75,7 @@ public static class VerifyKafka
     ];
 
     /// <summary>
-    /// The fact topics (spec game-analytics G3, G22), kept forever unless the data lake archives them
-    /// (<see cref="KafkaOptions.FactRetention"/>), and the parking
+    /// The fact topics (spec game-analytics G3, G22), kept forever, and the parking
     /// topics of their consumers (analytics', and Economy's payouts: spec economy-split 3.7). Created by the API only, and apart from the job topics: verification never waits on them.
     /// </summary>
     public static IReadOnlyList<JobTopic> FactTopicList(KafkaOptions options) =>
@@ -106,11 +126,7 @@ public static class VerifyKafka
                     Name = options.Topic(t.Name),
                     NumPartitions = t.Partitions,
                     ReplicationFactor = options.ReplicationFactor,
-                    Configs = new Dictionary<string, string>
-                    {
-                        ["retention.ms"] = ((long)t.Retention.TotalMilliseconds).ToString(CultureInfo.InvariantCulture),
-                        ["cleanup.policy"] = "delete",
-                    },
+                    Configs = t.Configs(),
                 }), new CreateTopicsOptions { RequestTimeout = TimeSpan.FromSeconds(10) });
                 logger.LogInformation("Created the topics {Topics}", string.Join(", ", missing.Select(t => options.Topic(t.Name))));
             }

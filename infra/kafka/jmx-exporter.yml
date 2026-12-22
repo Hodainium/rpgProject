@@ -5,8 +5,16 @@ lowercaseOutputLabelNames: true
 includeObjectNames:
   - "kafka.server:type=BrokerTopicMetrics,name=BytesInPerSec,topic=*"
   - "kafka.server:type=BrokerTopicMetrics,name=BytesOutPerSec,topic=*"
+  - "kafka.server:type=BrokerTopicMetrics,name=RemoteCopyBytesPerSec,topic=*"
+  - "kafka.server:type=BrokerTopicMetrics,name=RemoteCopyErrorsPerSec,topic=*"
+  - "kafka.server:type=BrokerTopicMetrics,name=RemoteCopyLagBytes,topic=*"
+  - "kafka.server:type=BrokerTopicMetrics,name=RemoteCopyLagSegments,topic=*"
+  - "kafka.server:type=BrokerTopicMetrics,name=RemoteFetchBytesPerSec,topic=*"
+  - "kafka.server:type=BrokerTopicMetrics,name=RemoteFetchErrorsPerSec,topic=*"
+  - "kafka.server:type=BrokerTopicMetrics,name=RemoteLogSizeBytes,topic=*"
   - "kafka.server:type=ReplicaManager,name=UnderReplicatedPartitions"
   - "kafka.log:type=Log,name=Size,topic=*,partition=*"
+  - "kafka.log:type=Log,name=LogStartOffset,topic=*,partition=*"
 rules:
   # Overview "Kafka: produce and fetch bytes per second".
   - pattern: 'kafka.server<type=BrokerTopicMetrics, name=(BytesIn|BytesOut)PerSec, topic=(.+)><>Count'
@@ -21,6 +29,25 @@ rules:
   # Overview "Kafka: topic sizes" (spec data-retention DR10).
   - pattern: 'kafka.log<type=Log, name=Size, topic=(.+), partition=(.+)><>Value'
     name: kafka_log_log_size
+    type: GAUGE
+    labels:
+      topic: "$1"
+      partition: "$2"
+  # Spec tiered-storage 5: the fact topics' way to S3 and back (any DEV_STACK_DB or e2e prefix), and what is still to go up.
+  - pattern: 'kafka.server<type=BrokerTopicMetrics, name=(RemoteCopyBytes|RemoteCopyErrors|RemoteFetchBytes|RemoteFetchErrors)PerSec, topic=((?:.+[.])?(?:run[.]actions|run[.]facts|run[.]verified|economy[.]facts|challenge[.]facts))><>Count'
+    name: kafka_server_brokertopicmetrics_$1_total
+    type: COUNTER
+    labels:
+      topic: "$2"
+  # RemoteLogSizeBytes also counts uploads that failed, for as long as Kafka knows them (it keeps reading too high after an outage).
+  - pattern: 'kafka.server<type=BrokerTopicMetrics, name=(RemoteCopyLagBytes|RemoteCopyLagSegments|RemoteLogSizeBytes), topic=((?:.+[.])?(?:run[.]actions|run[.]facts|run[.]verified|economy[.]facts|challenge[.]facts))><>Value'
+    name: kafka_server_brokertopicmetrics_$1
+    type: GAUGE
+    labels:
+      topic: "$2"
+  # The first offset that can still be read, on the disk or in S3: 0 for as long as no fact was deleted (alert FactTopicExpires).
+  - pattern: 'kafka.log<type=Log, name=LogStartOffset, topic=((?:.+[.])?(?:run[.]actions|run[.]facts|run[.]verified|economy[.]facts|challenge[.]facts)), partition=(.+)><>Value'
+    name: kafka_log_log_start_offset
     type: GAUGE
     labels:
       topic: "$1"

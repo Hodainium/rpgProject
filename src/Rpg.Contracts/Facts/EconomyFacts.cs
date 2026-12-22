@@ -2,7 +2,7 @@ namespace Rpg.Contracts.Facts;
 
 /// <summary>
 /// Economy's fact topic (spec economy-split E15, 3.4, 3.7): what changed in an account, published by Economy through its own
-/// outbox in the transaction of each change. Keyed by the account (player id); kept forever, or 30 days where the data lake archives it. No consumer in slice 4h (the Inbox in
+/// outbox in the transaction of each change. Keyed by the account (player id); kept forever. No consumer in slice 4h (the Inbox in
 /// 4e, Analytics' economy figures in 4k). Unprefixed: <c>Kafka:TopicPrefix</c> is added by the sink. The headers are the run
 /// facts' (<see cref="FactTopics"/>), and the envelope is <see cref="FactEnvelope{T}"/> with <c>RunId</c> = <see cref="Guid.Empty"/>
 /// for a fact that is not about a run. A rename breaks the deployed consumers, so the golden test pins every string.

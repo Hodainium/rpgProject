@@ -1,13 +1,11 @@
-# Spec data-lake 6.5: the proof the fact topics' retention rests on. The challenges scenario's run (the fixtures' titan wins the
+# Spec data-lake 6.5. The challenges scenario's run (the fixtures' titan wins the
 # two-floor run; the boss and four challenges pay gems) puts facts on all five fact topics. After the script e2e.sh ("#! lake") waits
 # until the lake holds every one of them, snapshots Analytics, deletes the first half of every topic (as an expiry would), rebuilds
-# Analytics with tools/analytics_rebuild.sh --from-lake, compares, and writes the marker lake/proven.json (DL13). Last, tools/lake.sh expire on its topics, which needs
-# every service that reads them (so the inbox too).
+# Analytics with tools/analytics_rebuild.sh --from-lake, and compares.
 # The sink finds a new topic only at Kafka's metadata refresh, so this takes up to five minutes more than the run.
 #! worker
 #! analytics
 #! challenges
-#! inbox
 #! lake
 #! env Monitors__Interval=00:00:01
 new fixture.character.titan run=fixture.run.two_floors

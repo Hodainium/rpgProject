@@ -14,6 +14,7 @@ using Rpg.Analytics.Tests.Infrastructure;
 using Rpg.Contracts.Facts;
 using Rpg.GameServerApi.Tests.Infrastructure;
 using Rpg.Hosting.Lake;
+using static Rpg.Analytics.Tests.RebuildFromStoreTests;
 
 namespace Rpg.Analytics.Tests;
 
@@ -340,31 +341,6 @@ public sealed class LakeRestoreTests(StackFixture stack, LakeStoreFixture lake) 
         }
     }
 
-    /// <summary>Two more players' runs and three players' economy and challenge facts, at the golden stream's time.</summary>
-    private static List<StreamFact> OtherFacts(DateTimeOffset now)
-    {
-        var start = now.AddHours(-2);
-        var economy = new EconomyStream(start);
-        for (var i = 0; i < 3; i++)
-        {
-            var player = new Guid(i + 1, 0, 0, new byte[8]);
-            economy.Session(player, name: $"Player \"{i}\" é");
-            economy.Credit(player, 500);
-            economy.Buy(player, "descent-pack", 2, 100);
-            economy.Open(player, "descent-pack", [EconomyStream.Card("a"), EconomyStream.Card("b", "Rare", dust: 20)]);
-            economy.Dusted(player, "a", "Common", 5);
-            economy.Crafted(player, "c", "Common", 10);
-            for (var tier = 1; tier <= 4; tier++)
-            {
-                economy.Completed(player, "slime_slayer", tier, 100, tierCount: 4);
-                economy.Grant(player, "slime_slayer", tier, 100);
-            }
-        }
-
-        return [.. Scenario.Build(new Guid(8, 0, 0, new byte[8]), start).Stream.Facts, .. Scenario.Build(new Guid(9, 0, 0, new byte[8]), start).Stream.Facts,
-            .. economy.Facts];
-    }
-
     private async Task<(string Prefix, List<ConsumeResult<byte[], byte[]>> Records)> ProducedAsync()
     {
         var prefix = $"a{Guid.NewGuid():N}.";
@@ -421,21 +397,6 @@ public sealed class LakeRestoreTests(StackFixture stack, LakeStoreFixture lake) 
                 await lake.FlushAsync(held[start..Math.Min(start + 7, held.Count)]);
             }
         }
-    }
-
-    private async Task<Dictionary<string, List<string>>> SnapshotAsync(AnalyticsFactory factory, DateTimeOffset now)
-    {
-        Assert.True(await factory.RefreshAsync());
-        var snapshot = await ViewSnapshot.TakeAsync(factory.Data, liveNow: now, economy: true);
-        // Every projection too, with what a replay does not repeat (when a row was written) left out.
-        foreach (var table in await ViewSnapshot.RowsAsync(factory.Data,
-            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename NOT IN ('schema_migrations', 'view_refreshes')"))
-        {
-            snapshot["table " + table] = await ViewSnapshot.RowsAsync(factory.Data,
-                $"SELECT (to_jsonb(t) - 'processed_at' - 'updated_at' - 'parked_at')::text FROM {table} t");
-        }
-
-        return snapshot;
     }
 
     private async Task WaitForLagZeroAsync(string prefix, int facts) => await Eventually.TrueAsync(async () =>

@@ -369,20 +369,16 @@ public class RunFactTests(StackFixture stack)
 
     // ---- topics (G3) and schemas (G11) ----------------------------------------------------------------------------
 
-    /// <summary>Spec data-lake DL14: kept forever by default, and for Kafka:FactRetention where the lake archives the facts.</summary>
-    [Theory]
-    [InlineData("", "-1")]
-    [InlineData("30.00:00:00", "2592000000")]
-    public async Task TheFactTopics_AreCreatedAtStartup_WithTheirRetention_AndTheDeadLetterTopicFor30Days(string configured, string kept)
+    [Fact]
+    public async Task TheFactTopics_AreCreatedAtStartup_KeptForever_AndTheDeadLetterTopicFor30Days()
     {
-        await using var factory = await ApiFactory.RunsAsync(stack,
-            settings: new Dictionary<string, string?>(Paused) { ["Kafka:FactRetention"] = configured });
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Paused);
         await factory.KafkaReadyAsync();
         using var probe = KafkaProbe.For(factory);
 
         foreach (var (topic, partitions, retention) in new[]
                  {
-                     (FactTopics.RunActions, 2, kept), (FactTopics.RunFacts, 2, kept), (FactTopics.RunVerified, 2, kept),
+                     (FactTopics.RunActions, 2, "-1"), (FactTopics.RunFacts, 2, "-1"), (FactTopics.RunVerified, 2, "-1"),
                      (FactTopics.AnalyticsDeadLetter, 1, ((long)TimeSpan.FromDays(30).TotalMilliseconds).ToString()),
                  })
         {
@@ -393,6 +389,25 @@ public class RunFactTests(StackFixture stack)
             }]);
             Assert.Equal(retention, config[0].Entries["retention.ms"].Value);
         }
+    }
+
+    /// <summary>Spec tiered-storage F6: the tests' broker has no tiered storage and refuses such a topic. Verification does not wait for it.</summary>
+    [Fact]
+    public async Task ABrokerWithoutTieredStorage_RefusesTheFactTopics_AndTheStepJobsStillGoOut()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack,
+            settings: new Dictionary<string, string?>(Paused) { ["Kafka:FactLocalRetention"] = "30.00:00:00" });
+        var connection = factory.Services.GetRequiredService<Rpg.GameServerApi.Infrastructure.KafkaConnection>();
+        await KafkaProbe.WaitUntilAsync(() => Task.FromResult(connection.IsHealthy && connection.Missing.Contains(FactTopics.RunFacts)),
+            "the job topics, without the fact topics", TimeSpan.FromSeconds(45));
+        using var probe = KafkaProbe.For(factory);
+        var client = await ClientAsync(factory, "alice");
+        var run = await client.StartFencedRunAsync(Start, Ct);
+
+        await DrainAsync(factory);
+
+        Assert.False(connection.FactTopicsReady);
+        Assert.Contains(probe.Read(), m => m.Job?.RunId.ToString("D") == run.RunId);
     }
 
     /// <summary>

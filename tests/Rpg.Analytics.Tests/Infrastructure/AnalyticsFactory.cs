@@ -128,13 +128,15 @@ public static class Topics
         BootstrapServers = bootstrap, TopicPrefix = prefix, FactPartitions = 3, FactDeadLetterPartitions = 1,
     };
 
-    public static async Task EnsureAsync(string bootstrap, string prefix, bool economy = false)
+    /// <param name="localRetention">Tiered topics (spec tiered-storage): only on a broker that has tiered storage.</param>
+    public static async Task EnsureAsync(string bootstrap, string prefix, bool economy = false, TimeSpan? localRetention = null)
     {
         await Gate.WaitAsync();
         try
         {
             using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = bootstrap }).Build();
             var options = Options(bootstrap, prefix);
+            options.FactLocalRetention = localRetention;
             await VerifyKafka.EnsureFactTopicsAsync(admin, options, NullLogger.Instance, CancellationToken.None);
             if (!economy)
             {
@@ -144,8 +146,8 @@ public static class Topics
             // Spec analytics-economy: the topics Economy and Challenges create in a deployment, as their outboxes do.
             await VerifyKafka.EnsureTopicListAsync(admin, options,
                 [
-                    new JobTopic(Rpg.Contracts.Facts.EconomyFactTopics.EconomyFacts, options.FactPartitions, JobTopic.Forever),
-                    new JobTopic(Rpg.Contracts.Facts.ChallengeFactTopics.ChallengeFacts, options.FactPartitions, JobTopic.Forever),
+                    new JobTopic(Rpg.Contracts.Facts.EconomyFactTopics.EconomyFacts, options.FactPartitions, JobTopic.Forever, localRetention),
+                    new JobTopic(Rpg.Contracts.Facts.ChallengeFactTopics.ChallengeFacts, options.FactPartitions, JobTopic.Forever, localRetention),
                 ], NullLogger.Instance, CancellationToken.None);
         }
         finally

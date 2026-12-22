@@ -56,6 +56,9 @@ public static class SpikeScrape
         // Spec apache-kafka 5: the broker's JMX exporter (job kafka).
         yield return new("kafka_server_brokertopicmetrics_bytesin", "job=\"kafka\",topic=\"verify.steps\"", i => 1000 * Load(i));
         yield return new("kafka_server_brokertopicmetrics_bytesout", "job=\"kafka\",topic=\"verify.steps\"", i => 2000 * Load(i));
+        // Spec tiered-storage 5: the store is away for a moment during the spike.
+        yield return new("kafka_server_brokertopicmetrics_remotecopyerrors", "job=\"kafka\",topic=\"run.verified\"", i => 0.1 * (Load(i) - 1));
+        yield return new("kafka_server_brokertopicmetrics_remotefetcherrors", "job=\"kafka\",topic=\"run.verified\"", i => 0.1 * (Load(i) - 1));
         // Spec data-retention 5: retention keeps going through the spike (small batches, a pause, a budget).
         yield return new("rpg_retention_rows", "job=\"rpg-economy\",service=\"economy\",rule=\"processed_events\",result=\"deleted\"", _ => 2);
         // Spec api-gateway 5.3: during the spike a slow Runs is not reached on some requests (the gateway's own 503 1501).
@@ -99,6 +102,8 @@ public static class SpikeScrape
         yield return new("kafka_server_replicamanager_underreplicatedpartitions", "job=\"kafka\"", _ => 0);
         yield return new("rpg_db_table_bytes", "job=\"rpg-economy\",service=\"economy\",table=\"economy_processed_events\"", i => 1e6 + 1e4 * i);
         yield return new("rpg_retention_backlog", "job=\"rpg-economy\",service=\"economy\",rule=\"processed_events\"", Backlog);
+        yield return new("kafka_server_brokertopicmetrics_remotelogsizebytes", "job=\"kafka\",topic=\"run.verified\"", i => 1e7 + 1e3 * i);
+        yield return new("kafka_server_brokertopicmetrics_remotecopylagsegments", "job=\"kafka\",topic=\"run.verified\"", i => Load(i) - 1);
         yield return new("kafka_log_log_size", "job=\"kafka\",topic=\"run.verified\",partition=\"0\"", i => 1e6 + 5e3 * i * Load(i));
     }
 

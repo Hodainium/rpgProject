@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # The whole local backend for playing the game in server mode, started and stopped in one command:
-#   docker infra (Postgres, Redis, Kafka)  +  Rpg.Gateway on :5000 (the URL the game uses; spec api-gateway)
+#   docker infra (Postgres, Redis, Kafka and its S3 store, SeaweedFS on :8333)  +  Rpg.Gateway on :5000 (the URL the game uses; spec api-gateway)
 #   +  Rpg.GameServerApi (Runs) on :5600  +  the verifier worker on :5100
 #   +  Rpg.Analytics on :5200 with its own Postgres (analytics-postgres on :5433; spec game-analytics)
 #   +  Rpg.EconomyApi on :5400 with its own Postgres (economy-postgres on :5434; spec economy-split: always, the API needs it)
 #   +  Rpg.Inbox on :5500 with its own Postgres (inbox-postgres on :5436; spec player-inbox: without it the inbox paths answer 503)
 #   +  Rpg.Challenges on :5300 with its own Postgres (challenges-postgres on :5435; spec challenges: without it its paths answer 503)
-#   +  the data lake: every fact archived (SeaweedFS on :8333, Kafka Connect on :8083; spec data-lake; tools/lake.sh check).
-#      start first sets every fact topic to keep everything, and back to 30 days once all that read them are up; with one left
-#      out (the lake, the inbox, challenges, analytics) or a start that fails it stays so until the next full start (or tools/lake.sh expire).
+#   +  the data lake: every fact archived (Kafka Connect on :8083; spec data-lake; tools/lake.sh check).
+# The fact topics keep every fact: 30 days on the broker's disk, the rest in the S3 store (spec tiered-storage).
 #
 #   tools/dev_stack.sh start [--no-worker] [--no-analytics] [--no-inbox] [--no-challenges] [--no-lake] [--observability] [--no-build]
 #                            [--dashboard | --dashboard-dev] [--realm rpg-test|rpg]
@@ -40,6 +39,7 @@
 # The worker only verifies a build whose ruleset version is its own: the version is computed from the project's source, so
 # re-export the full build (tools/build_tools/build_full.bat) after any source change before testing server mode with it.
 # DEV_STACK_DB: optional, a database of its own for the server and the worker (the load baseline, spec kafka-jobs 5.3).
+# Kafka__FactLocalRetention (30.00:00:00): how long a new stack's facts stay on the broker's disk; smaller to see them leave it.
 # State and logs: build/dev-stack/ (api.log, worker.log, *.pid). Secrets come from infra/.env and user-secrets and are never
 # printed. Never touches the e2e harness's throwaway databases.
 set -uo pipefail
@@ -147,39 +147,28 @@ wait_healthy() {  # <compose service>: at most three minutes
 	die "$service is not healthy (status: ${status:-unknown}): docker compose logs $service"
 }
 
-hold_facts() {
-	"$root/tools/lake.sh" hold || say "WARNING: facts older than 30 days may be deleted before everyone has read them: tools/lake.sh hold"
-}
-readers_up() {  # everyone who reads the facts runs already, on this stack (a start that only replaces a worker): nothing to hold
-	local name
-	for name in economy inbox challenges analytics; do
-		[[ $(cat "$state/$name.db" 2> /dev/null) == "${DEV_STACK_DB:-default}@$realm"* ]] && alive "$state/$name.pid" || return 1
-	done
-}
-built() { (( ! no_build )) || [[ -f $1 ]]; }  # <dll>
-
 infra_up() {
 	docker info > /dev/null 2>&1 || die "docker is not running: start Docker Desktop first"
+	[[ -n ${LAKE_ACCESS_KEY:-} && -n ${LAKE_SECRET_KEY:-} ]] \
+		|| die "LAKE_ACCESS_KEY and LAKE_SECRET_KEY are not in infra/.env (see .env.example): Kafka's S3 store needs them, and no docker compose command works without them"
 	say "starting the docker infra"
 	local service tries status
-	# Spec data-lake 9.4: no fact expires before everyone who reads it is up (do_start then undoes it). First of all: whatever fails or
-	# takes long below, Kafka may delete expired facts 15 minutes after its start. Every stack's topics: they share the broker.
-	"${compose[@]}" up -d --remove-orphans kafka > "$state/docker.log" 2>&1 || die "kafka did not start, see $state/docker.log"
+	: > "$state/docker.log"
+	if (( ! no_build )); then   # a change in infra/kafka/ (compose alone builds only an image that is missing)
+		"${compose[@]}" build kafka >> "$state/docker.log" 2>&1 || say "the broker's image could not be built (no network?), using the one there is: see $state/docker.log"
+	fi
+	# The broker first, and no fact topic with an end (F7): whatever fails below, its first cleanup is 15 minutes away.
+	"${compose[@]}" up -d --remove-orphans kafka >> "$state/docker.log" 2>&1 || die "kafka did not start, see $state/docker.log"
 	wait_healthy kafka
-	readers_up && joining=0 || hold_facts
+	"$root/tools/fact_topics.sh" keep || say "WARNING: a fact topic may delete facts (above)"
 	"${compose[@]}" up -d --remove-orphans postgres redis kafka keycloak-postgres keycloak mailpit >> "$state/docker.log" 2>&1 || die "docker compose up failed, see $state/docker.log"
 	for service in postgres redis; do wait_healthy "$service"; done
+	# Spec tiered-storage: the fact topics this stack's services create are tiered. Without the store or its bucket nothing is lost (F1):
+	# the facts stay on the broker's disk until it can upload them, so the stack goes on.
+	export "Kafka__FactLocalRetention=${Kafka__FactLocalRetention:-30.00:00:00}"
+	"${compose[@]}" up -d seaweedfs >> "$state/docker.log" 2>&1 && "${compose[@]}" run --rm -T store-init < /dev/null >> "$state/docker.log" 2>&1 \
+		|| say "WARNING: the S3 store or its bucket is not there, the facts stay on the broker's disk until it is: see $state/docker.log"
 	(( want_lake )) && start_lake
-	# A missing password leaves its service out, below; with --no-build, so does a missing build.
-	(( lake_up )) || away="the data lake"
-	(( want_inbox )) && [[ -n ${INBOX_POSTGRES_PASSWORD:-} ]] && built "$inbox_dir/Rpg.Inbox.dll" || away+="${away:+, }the inbox"
-	(( want_challenges )) && [[ -n ${CHALLENGES_POSTGRES_PASSWORD:-} ]] && built "$challenges_dir/Rpg.Challenges.dll" || away+="${away:+, }challenges"
-	(( want_analytics )) && [[ -n ${ANALYTICS_POSTGRES_PASSWORD:-} ]] && built "$analytics_dir/Rpg.Analytics.dll" || away+="${away:+, }analytics"
-	unset Kafka__FactRetention   # new fact topics keep everything here: the 30 days come from tools/lake.sh expire alone, with its checks
-	if [[ -n $away ]]; then
-		say "without $away: the fact topics keep everything"
-		hold_facts   # again: above it was skipped if the services ran already
-	fi
 	# Keycloak (spec player-auth) imports its realms on a first start: give it up to three minutes.
 	for service in keycloak-postgres keycloak; do wait_healthy "$service"; done
 	# Spec economy-split E1: the Economy service's own Postgres (profile economy). Required: the API forwards the card, pack and
@@ -248,13 +237,8 @@ infra_up() {
 }
 
 start_lake() {
-	# Spec data-lake DL16: the sink runs from the start, so the lake sees every fact. If it cannot start, nothing is lost: infra_up
-	# then lets the fact topics keep everything and the sink reads them from where it stopped, so the stack goes on.
-	if [[ -z ${LAKE_ACCESS_KEY:-} || -z ${LAKE_SECRET_KEY:-} ]]; then
-		say "WARNING: LAKE_ACCESS_KEY and LAKE_SECRET_KEY are not in infra/.env (see .env.example): the data lake is skipped, facts are not archived"
-		want_lake=0
-		return 0
-	fi
+	# Spec data-lake DL16: the sink runs from the start, so the lake sees every fact. If it cannot start, nothing is lost: the fact
+	# topics keep everything and the sink reads them from where it stopped, so the stack goes on.
 	say "starting the data lake (the first time builds the Kafka Connect image)"
 	if (( ! no_build )); then
 		"${compose[@]}" --profile lake build kafka-connect >> "$state/docker.log" 2>&1 \
@@ -262,7 +246,6 @@ start_lake() {
 	fi
 	if "${compose[@]}" --profile lake up -d --wait seaweedfs kafka-connect >> "$state/docker.log" 2>&1 \
 		&& "${compose[@]}" --profile lake run --rm -T lake-init < /dev/null >> "$state/docker.log" 2>&1; then
-		lake_up=1
 		say "the data lake is up (tools/lake.sh check: is it complete?)"
 	else
 		say "WARNING: the data lake did not start, facts are not archived until it does: see $state/docker.log"
@@ -553,19 +536,6 @@ for client in ("rpg-runs", "rpg-verifier", "rpg-economy"):
 	say "realm $realm: the services trust $issuer (the service clients' secrets read from Keycloak)"
 }
 
-expire_again() {  # spec data-lake 9.4: the 30 days a hold took from this stack's topics, once everyone has read them
-	local prefix=${DEV_STACK_DB:+$DEV_STACK_DB.} topic tries mine=0
-	for topic in run.actions run.facts run.verified economy.facts challenge.facts; do
-		grep -qxF "$prefix$topic" "$state/lake-held" 2> /dev/null && mine=1
-	done
-	(( mine )) && [[ -z $away ]] || return 0   # never had the 30 days, or someone is away
-	for tries in 1 2 3 4 5 6; do   # the consumers need a moment to join their groups
-		(( tries == 1 )) || { (( joining )) && sleep 10 || break; }
-		"$root/tools/lake.sh" expire > "$state/lake-expire.log" 2>&1 && { say "the fact topics keep 30 days again"; return 0; }
-	done
-	say "the fact topics keep everything until the next start or tools/lake.sh expire: $(tail -1 "$state/lake-expire.log")"
-}
-
 do_start() {
 	infra_up
 	read_realm_secrets
@@ -583,7 +553,6 @@ do_start() {
 	fi
 	(( want_analytics )) && { start_analytics || exit 1; }
 	(( dashboard_dev )) && { start_dashboard_dev || exit 1; }
-	expire_again
 	echo
 	say "everything is up. Play in server mode (the game's Settings url is $gateway_url)."
 	say "status: tools/dev_stack.sh status   logs: tools/dev_stack.sh logs   stop: tools/dev_stack.sh stop"
@@ -600,7 +569,6 @@ do_stop() {
 	stop_one inbox
 	stop_one challenges
 	if (( keep_infra )); then
-		docker info > /dev/null 2>&1 && hold_facts   # Kafka goes on, and nobody reads
 		say "the docker infra keeps running (--keep-infra)"
 	elif docker info > /dev/null 2>&1; then
 		"${compose[@]}" --profile analytics --profile economy --profile inbox --profile challenges --profile lake --profile observability stop > "$state/docker.log" 2>&1 && say "stopped the docker infra (data kept)" || say "docker compose stop failed, see $state/docker.log"
@@ -677,7 +645,7 @@ do_logs() {
 # --- Main ------------------------------------------------------------------------------------------------------------
 command=${1:-}
 shift || true
-want_worker=1 want_analytics=1 want_inbox=1 want_challenges=1 want_lake=1 lake_up=0 away="" joining=1 no_build=0 keep_infra=0 observability=0 dashboard=0 dashboard_dev=0
+want_worker=1 want_analytics=1 want_inbox=1 want_challenges=1 want_lake=1 no_build=0 keep_infra=0 observability=0 dashboard=0 dashboard_dev=0
 expect_realm=0
 for arg in "$@"; do
 	if (( expect_realm )); then realm=$arg; expect_realm=0; continue; fi
