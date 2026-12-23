@@ -70,7 +70,7 @@ public sealed class FactRetentionTests
     public void NoScript_SetsAFiniteRetention()
     {
         var finite = new Regex(@"(?<![\w.])retention\.(ms|bytes)\s*=\s*(?!-1\b)", RegexOptions.IgnoreCase);
-        Assert.Matches(finite, "--add-config retention.ms=$2");   // the pattern finds what 7c's lake.sh did
+        Assert.Matches(finite, "--add-config retention.ms=$2");   // the pattern finds what 7c's expiry did
         Assert.Matches(finite, "remote.storage.enable=true,retention.ms=2592000000");
         Assert.DoesNotMatch(finite, "local.retention.ms=2592000000,retention.ms=-1");
         string[] folders = [Path.Combine(Dashboards.Root, "tools"), Path.Combine(Dashboards.Root, "infra", "kafka"), Path.Combine(Dashboards.Root, "infra", "prometheus")];

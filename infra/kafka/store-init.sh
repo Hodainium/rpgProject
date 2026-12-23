@@ -3,7 +3,7 @@
 # bucket through the S3 API (so any S3 store works). Safe to run again. The broker does not wait for it: without the bucket its
 # uploads fail and are retried, and nothing leaves its disk (F1, F4). The credentials go to curl on stdin, never in its arguments.
 set -eu
-: "${AWS_ACCESS_KEY_ID:?set LAKE_ACCESS_KEY in infra/.env (see .env.example)}" "${AWS_SECRET_ACCESS_KEY:?set LAKE_SECRET_KEY in infra/.env (see .env.example)}"
+: "${AWS_ACCESS_KEY_ID:?set STORE_ACCESS_KEY in infra/.env (see .env.example)}" "${AWS_SECRET_ACCESS_KEY:?set STORE_SECRET_KEY in infra/.env (see .env.example)}"
 store=${STORE_URL:-http://seaweedfs:8333}
 bucket=${STORE_BUCKET:-rpg-kafka}
 

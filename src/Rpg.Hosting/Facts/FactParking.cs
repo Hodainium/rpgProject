@@ -24,8 +24,7 @@ public sealed class FactParking<THandler>(FactConsumerSettings<THandler> setting
             .Build());
 
     /// <summary>Writes the row (once: a message parked again keeps its first row), then the dead letter.</summary>
-    /// <param name="deadLetter">False: the row only (a restore from the lake, spec data-lake DL9, never writes to Kafka).</param>
-    public async Task ParkAsync(FactMessage message, string reason, int attempts, CancellationToken ct, bool deadLetter = true)
+    public async Task ParkAsync(FactMessage message, string reason, int attempts, CancellationToken ct)
     {
         await settings.Migrations.EnsureMigratedAsync(ct);
         await using (var command = settings.DataSource.CreateCommand(
@@ -53,11 +52,6 @@ public sealed class FactParking<THandler>(FactConsumerSettings<THandler> setting
 
         logger.LogWarning("Parked {EventId} ({Type}) from {Topic}[{Partition}]@{Offset} after {Attempts} attempt(s): {Reason}",
             message.EventId, message.Type, message.Topic, message.Partition, message.Offset, attempts, reason);
-        if (!deadLetter)
-        {
-            return;
-        }
-
         try
         {
             var headers = new Headers();

@@ -6,10 +6,9 @@
 #   +  Rpg.EconomyApi on :5400 with its own Postgres (economy-postgres on :5434; spec economy-split: always, the API needs it)
 #   +  Rpg.Inbox on :5500 with its own Postgres (inbox-postgres on :5436; spec player-inbox: without it the inbox paths answer 503)
 #   +  Rpg.Challenges on :5300 with its own Postgres (challenges-postgres on :5435; spec challenges: without it its paths answer 503)
-#   +  the data lake: every fact archived (Kafka Connect on :8083; spec data-lake; tools/lake.sh check).
 # The fact topics keep every fact: 30 days on the broker's disk, the rest in the S3 store (spec tiered-storage).
 #
-#   tools/dev_stack.sh start [--no-worker] [--no-analytics] [--no-inbox] [--no-challenges] [--no-lake] [--observability] [--no-build]
+#   tools/dev_stack.sh start [--no-worker] [--no-analytics] [--no-inbox] [--no-challenges] [--observability] [--no-build]
 #                            [--dashboard | --dashboard-dev] [--realm rpg-test|rpg]
 #     --observability: also Prometheus, Grafana, Tempo and the store exporters, and every service sends its traces to Tempo
 #       (spec observability)
@@ -149,8 +148,8 @@ wait_healthy() {  # <compose service>: at most three minutes
 
 infra_up() {
 	docker info > /dev/null 2>&1 || die "docker is not running: start Docker Desktop first"
-	[[ -n ${LAKE_ACCESS_KEY:-} && -n ${LAKE_SECRET_KEY:-} ]] \
-		|| die "LAKE_ACCESS_KEY and LAKE_SECRET_KEY are not in infra/.env (see .env.example): Kafka's S3 store needs them, and no docker compose command works without them"
+	[[ -n ${STORE_ACCESS_KEY:-} && -n ${STORE_SECRET_KEY:-} ]] \
+		|| die "STORE_ACCESS_KEY and STORE_SECRET_KEY are not in infra/.env (see .env.example): Kafka's S3 store needs them, and no docker compose command works without them"
 	say "starting the docker infra"
 	local service tries status
 	: > "$state/docker.log"
@@ -168,7 +167,6 @@ infra_up() {
 	export "Kafka__FactLocalRetention=${Kafka__FactLocalRetention:-30.00:00:00}"
 	"${compose[@]}" up -d seaweedfs >> "$state/docker.log" 2>&1 && "${compose[@]}" run --rm -T store-init < /dev/null >> "$state/docker.log" 2>&1 \
 		|| say "WARNING: the S3 store or its bucket is not there, the facts stay on the broker's disk until it is: see $state/docker.log"
-	(( want_lake )) && start_lake
 	# Keycloak (spec player-auth) imports its realms on a first start: give it up to three minutes.
 	for service in keycloak-postgres keycloak; do wait_healthy "$service"; done
 	# Spec economy-split E1: the Economy service's own Postgres (profile economy). Required: the API forwards the card, pack and
@@ -234,23 +232,6 @@ infra_up() {
 		# Spec observability O2: every service started below exports its spans to Tempo (unset = no export).
 		export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317
 	fi
-}
-
-start_lake() {
-	# Spec data-lake DL16: the sink runs from the start, so the lake sees every fact. If it cannot start, nothing is lost: the fact
-	# topics keep everything and the sink reads them from where it stopped, so the stack goes on.
-	say "starting the data lake (the first time builds the Kafka Connect image)"
-	if (( ! no_build )); then
-		"${compose[@]}" --profile lake build kafka-connect >> "$state/docker.log" 2>&1 \
-			|| say "the Kafka Connect image could not be built (no network?), using the one there is: see $state/docker.log"
-	fi
-	if "${compose[@]}" --profile lake up -d --wait seaweedfs kafka-connect >> "$state/docker.log" 2>&1 \
-		&& "${compose[@]}" --profile lake run --rm -T lake-init < /dev/null >> "$state/docker.log" 2>&1; then
-		say "the data lake is up (tools/lake.sh check: is it complete?)"
-	else
-		say "WARNING: the data lake did not start, facts are not archived until it does: see $state/docker.log"
-	fi
-	return 0
 }
 
 build() {
@@ -571,7 +552,7 @@ do_stop() {
 	if (( keep_infra )); then
 		say "the docker infra keeps running (--keep-infra)"
 	elif docker info > /dev/null 2>&1; then
-		"${compose[@]}" --profile analytics --profile economy --profile inbox --profile challenges --profile lake --profile observability stop > "$state/docker.log" 2>&1 && say "stopped the docker infra (data kept)" || say "docker compose stop failed, see $state/docker.log"
+		"${compose[@]}" --profile analytics --profile economy --profile inbox --profile challenges --profile observability stop > "$state/docker.log" 2>&1 && say "stopped the docker infra (data kept)" || say "docker compose stop failed, see $state/docker.log"
 	fi
 	say "stopped"
 }
@@ -624,11 +605,9 @@ do_status() {
 		echo "challenges $challenges_url  DOWN"
 	fi
 	if docker info > /dev/null 2>&1; then
-		for service in postgres redis kafka keycloak-postgres keycloak analytics-postgres economy-postgres inbox-postgres challenges-postgres seaweedfs kafka-connect; do
+		for service in postgres redis kafka keycloak-postgres keycloak analytics-postgres economy-postgres inbox-postgres challenges-postgres seaweedfs; do
 			echo "docker   $service  $(docker inspect -f '{{.State.Status}} / {{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '\r' || echo missing)"
 		done
-		line=$(curl -s -m 2 http://127.0.0.1:8083/connectors/lake-sink/status | grep -oE '"id":[0-9]+,"state":"[A-Z]+"' | grep -oE '[A-Z]+' | sort | uniq -c | xargs)
-		echo "lake     sink tasks: ${line:-none (the sink is not up)}"
 	else
 		echo "docker   not running"
 	fi
@@ -645,7 +624,7 @@ do_logs() {
 # --- Main ------------------------------------------------------------------------------------------------------------
 command=${1:-}
 shift || true
-want_worker=1 want_analytics=1 want_inbox=1 want_challenges=1 want_lake=1 no_build=0 keep_infra=0 observability=0 dashboard=0 dashboard_dev=0
+want_worker=1 want_analytics=1 want_inbox=1 want_challenges=1 no_build=0 keep_infra=0 observability=0 dashboard=0 dashboard_dev=0
 expect_realm=0
 for arg in "$@"; do
 	if (( expect_realm )); then realm=$arg; expect_realm=0; continue; fi
@@ -656,7 +635,6 @@ for arg in "$@"; do
 		--no-analytics) want_analytics=0 ;;
 		--no-inbox) want_inbox=0 ;;
 		--no-challenges) want_challenges=0 ;;
-		--no-lake) want_lake=0 ;;
 		--no-build) no_build=1 ;;
 		--keep-infra) keep_infra=1 ;;
 		--observability) observability=1 ;;

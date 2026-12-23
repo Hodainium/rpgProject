@@ -16,8 +16,6 @@
   <ItemGroup>
     <PackageReference Include="Npgsql" />
     <PackageReference Include="Confluent.Kafka" />
-    <!-- Spec data-lake DL10: Lake/, the reader of the fact archive. -->
-    <PackageReference Include="AWSSDK.S3" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
     <!-- Spec observability: RpgTelemetry, the telemetry setup every service shares. -->
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
