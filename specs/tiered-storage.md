@@ -1,7 +1,7 @@
 # Spec: tiered-storage: Kafka keeps every fact, recent ones on its disk and older ones in S3; the data lake goes
 
 Slice 7d (roadmap "Next up" 1; added 2026-12-20, user, after `data-lake` was merged). Status: **spec approved by the user
-2026-12-20**; the spike passed, PR 1 is built and proven on the dev stack (section 9), PR 2 not started; section 7's questions stand as recommended. Replaces 7c `data-lake` (its DL1 chose a lake over this). Builds on `apache-kafka` (7b2: Apache Kafka 4.4.0,
+2026-12-20**; the spike passed, PR 1 is merged (#202) and proven on the dev stack, PR 2 is built (section 9); section 7's questions stand as recommended. Replaces 7c `data-lake` (its DL1 chose a lake over this). Builds on `apache-kafka` (7b2: Apache Kafka 4.4.0,
 `infra/kafka/Dockerfile`, the JMX exporter), `game-analytics` (4b: Analytics is rebuilt by replaying the fact topics) and `data-retention` (7b).
 
 **Kafka's own tiered storage (KIP-405) with the open-source S3 plugin, on the five fact topics. No fact ever expires. Then the lake and
@@ -97,7 +97,7 @@ public sealed record JobTopic(string Name, int Partitions, TimeSpan Retention, T
 | `rlmm.config.remote.log.metadata.topic.replication.factor` / `.min.isr` / `.num.partitions` | `1` / `1` / `4` | Defaults 3, 2 and 50: for a cluster |
 | `rsm.config.storage.backend.class` | `io.aiven.kafka.tieredstorage.storage.s3.S3Storage` | |
 | `rsm.config.storage.s3.endpoint.url`, `.bucket.name`, `.region`, `.path.style.access.enabled` | `http://seaweedfs:8333`, `rpg-kafka`, `us-east-1`, `true` | |
-| `rsm.config.storage.aws.access.key.id` / `.secret.access.key` | from `infra/.env` | `LAKE_ACCESS_KEY` / `LAKE_SECRET_KEY` become `STORE_ACCESS_KEY` / `STORE_SECRET_KEY` in PR 2; never printed |
+| `rsm.config.storage.aws.access.key.id` / `.secret.access.key` | from `infra/.env` | `STORE_ACCESS_KEY` / `STORE_SECRET_KEY` (`LAKE_*` until PR 2); never printed |
 | `rsm.config.storage.s3.api.call.attempt.timeout` / `.api.call.timeout` | 30 s / 2 minutes | Without them an upload to a store that hangs waits for ever and no metric shows it (9.1) |
 | `rsm.config.chunk.size`, the chunk cache | 4 MiB; `DiskChunkCache`, 1 GiB, prefetch 16 MiB | A replay reads chunks in order; why this cache: 9.1 |
 | `remote.fetch.max.wait.ms` | the default, 500 ms | Enough with the cache |
@@ -223,3 +223,16 @@ A throwaway stack, since removed. Kafka 4.4.0, the plugin 1.2.1, SeaweedFS 4.58.
 - **E2e:** `analytics` and `outbox_kafka_down` (alone) pass. After `outbox_kafka_down` restarted the broker, the real topics kept their settings and all 332 facts of `tier64.run.verified` were read again from S3.
 - **Clean-up (user's OK):** the stack went back to its own databases (`dev_stack.sh start`, no warnings, the real topics untouched by `fact_topics.sh keep`, every consumer at lag 0). The `tier64` topics, groups, databases and Redis keys
   were deleted; Kafka removed the deleted topics' folders from `rpg-kafka` by itself within two minutes, leaving the bucket empty.
+
+### 9.4 PR 2 (`chore/remove-data-lake`)
+- **Out, all of 6.5:** `infra/kafka-connect/`, the compose profile `lake`, `Rpg.Hosting/Lake/`, `AnalyticsRestore`, `AWSSDK.S3`, `--lake-check`, `--restore-from-lake`, `tools/lake.sh`, `--from-lake`, `--no-lake`, the e2e
+  directive `#! lake` with `lake_rebuild`, their tests and fixtures, `data_lake.json`, `LakeSinkDown`, `LakeSinkStuck`, `LakeLagHigh`, the Prometheus jobs `kafka-connect` and `seaweedfs` (only the lake's dashboard read it; the store's
+  metrics port is off again), and `FactParking`'s switch for no dead letter (only the restore used it).
+- **`FactTopicRecreated`** no longer tells how to start a new life in the lake. It says that the facts in S3 are gone only after a topic delete (after a lost broker volume the objects are still there: do not clear them), and not to rebuild Analytics from the new topic: it starts at offset 0, so the rebuild's guard sees nothing missing.
+- **The store's volume keeps its old name, `lakedata`.** It holds `rpg-kafka` too: under a new name the store would start empty and the facts that are in S3 only would be lost (`TheStoresVolume_KeepsItsName`).
+- **`infra/.env` changes once by hand:** `LAKE_ACCESS_KEY` → `STORE_ACCESS_KEY`, `LAKE_SECRET_KEY` → `STORE_SECRET_KEY`, the values as they are. Until then every `docker compose` command and `dev_stack.sh start` stop with that name.
+- **The first `dev_stack.sh start`** on this version removes the container `rpg-kafka-connect-1` (`--remove-orphans`).
+- **Done on the dev stack (2026-12-21, with the user's OK):** the keys renamed, the bucket `rpg-lake`, the topics `connect-configs`, `connect-offsets`, `connect-status` and the group `connect-lake-sink` deleted. Before it, every partition of the five fact topics still started at offset 0; the counts were the same after it.
+- **Open, found by the review (neither is in this spec):** nothing alerts when the store itself is down until a segment has failed to upload for an hour (up to about a day later); and `tools/analytics_rebuild.sh` cannot tell
+  that a topic was recreated once `FactTopicRecreated` has resolved (10 minutes).
+- **e2e:** `analytics` and `challenges` pass (2026-12-21); the other scenarios were not run.

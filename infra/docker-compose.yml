@@ -7,7 +7,6 @@
 #   With Economy:         docker compose --profile economy up -d     (its own Postgres and the service on :5400)
 #   With the Inbox:       docker compose --profile inbox up -d       (its own Postgres and the service on :5500)
 #   With Challenges:      docker compose --profile challenges up -d  (its own Postgres and the service on :5300)
-#   With the data lake:   docker compose --profile lake up -d        (Kafka Connect on :8083)
 # All ports bind to 127.0.0.1 only.
 name: rpg
 
@@ -38,18 +37,19 @@ services:
       timeout: 3s
       retries: 10
 
-  # Spec tiered-storage TS3 (since data-lake DL3, where only the lake used it): the object store, S3's API on one small server. The
+  # Spec tiered-storage TS3: the object store, S3's API on one small server. The
   # broker keeps the fact topics' older segments in its bucket rpg-kafka (store-init makes it). Production: cloud S3 or Ceph; only the
   # broker's endpoint setting changes. One process: master, volume server, filer and the S3 gateway on :8333. Its one identity is
-  # LAKE_ACCESS_KEY / LAKE_SECRET_KEY of infra/.env (letters and digits: the broker reads them from a properties file); with either
+  # STORE_ACCESS_KEY / STORE_SECRET_KEY of infra/.env (letters and digits: the broker reads them from a properties file); with either
   # empty it would let everyone in, so compose refuses to start then. -ip is the service's name, so the store finds its own data again
-  # when the container gets another address.
+  # when the container gets another address. Its volume holds facts that are nowhere else (the broker deletes its copy after 30 days):
+  # never rename or remove it. "lakedata" is only its old name, from slice 7c.
   seaweedfs:
     image: chrislusf/seaweedfs:4.58
-    command: ["server", "-s3", "-dir=/data", "-ip=seaweedfs", "-ip.bind=0.0.0.0", "-volume.max=0", "-master.volumeSizeLimitMB=1024", "-metricsPort=9327"]
+    command: ["server", "-s3", "-dir=/data", "-ip=seaweedfs", "-ip.bind=0.0.0.0", "-volume.max=0", "-master.volumeSizeLimitMB=1024"]
     environment:
-      AWS_ACCESS_KEY_ID: ${LAKE_ACCESS_KEY:?set LAKE_ACCESS_KEY in infra/.env (see .env.example)}
-      AWS_SECRET_ACCESS_KEY: ${LAKE_SECRET_KEY:?set LAKE_SECRET_KEY in infra/.env (see .env.example)}
+      AWS_ACCESS_KEY_ID: ${STORE_ACCESS_KEY:?set STORE_ACCESS_KEY in infra/.env (see .env.example)}
+      AWS_SECRET_ACCESS_KEY: ${STORE_SECRET_KEY:?set STORE_SECRET_KEY in infra/.env (see .env.example)}
     ports:
       - "127.0.0.1:8333:8333"
     volumes:
@@ -65,8 +65,8 @@ services:
     image: chrislusf/seaweedfs:4.58
     entrypoint: ["/bin/sh", "/kafka/store-init.sh"]
     environment:
-      AWS_ACCESS_KEY_ID: ${LAKE_ACCESS_KEY:?set LAKE_ACCESS_KEY in infra/.env (see .env.example)}
-      AWS_SECRET_ACCESS_KEY: ${LAKE_SECRET_KEY:?set LAKE_SECRET_KEY in infra/.env (see .env.example)}
+      AWS_ACCESS_KEY_ID: ${STORE_ACCESS_KEY:?set STORE_ACCESS_KEY in infra/.env (see .env.example)}
+      AWS_SECRET_ACCESS_KEY: ${STORE_SECRET_KEY:?set STORE_SECRET_KEY in infra/.env (see .env.example)}
     volumes:
       - ./kafka/store-init.sh:/kafka/store-init.sh:ro
     depends_on:
@@ -128,8 +128,8 @@ services:
       KAFKA_RSM_CONFIG_STORAGE_S3_BUCKET_NAME: rpg-kafka
       KAFKA_RSM_CONFIG_STORAGE_S3_REGION: us-east-1
       KAFKA_RSM_CONFIG_STORAGE_S3_PATH_STYLE_ACCESS_ENABLED: "true"
-      KAFKA_RSM_CONFIG_STORAGE_AWS_ACCESS_KEY_ID: ${LAKE_ACCESS_KEY:?set LAKE_ACCESS_KEY in infra/.env (see .env.example)}
-      KAFKA_RSM_CONFIG_STORAGE_AWS_SECRET_ACCESS_KEY: ${LAKE_SECRET_KEY:?set LAKE_SECRET_KEY in infra/.env (see .env.example)}
+      KAFKA_RSM_CONFIG_STORAGE_AWS_ACCESS_KEY_ID: ${STORE_ACCESS_KEY:?set STORE_ACCESS_KEY in infra/.env (see .env.example)}
+      KAFKA_RSM_CONFIG_STORAGE_AWS_SECRET_ACCESS_KEY: ${STORE_SECRET_KEY:?set STORE_SECRET_KEY in infra/.env (see .env.example)}
       # A try and a whole call. Without them an upload to a store that hangs waits for ever, and neither an error nor the lag shows it
       # (measured: 5 minutes of silence); with them it fails, is retried, and KafkaTierCopyFailing sees it.
       KAFKA_RSM_CONFIG_STORAGE_S3_API_CALL_ATTEMPT_TIMEOUT: "30000"
@@ -582,47 +582,6 @@ services:
       interval: 10s
       timeout: 3s
       retries: 30
-
-  # Spec data-lake DL2: Kafka Connect with Confluent's S3 sink, the copy of the five fact topics into the lake
-  # (infra/kafka-connect/). REST API on :8083 (state: curl http://127.0.0.1:8083/connectors/lake-sink/status); the JMX exporter's
-  # port 9404 is not published. Heap 512 MB: enough only with lake-sink.json's elastic upload buffers.
-  kafka-connect:
-    profiles: ["lake"]
-    build:
-      context: ./kafka-connect
-    environment:
-      RPG_CONNECT_BOOTSTRAP: kafka:9092
-      RPG_CONNECT_HEAP: -Xms256m -Xmx512m
-      AWS_ACCESS_KEY_ID: ${LAKE_ACCESS_KEY:-}
-      AWS_SECRET_ACCESS_KEY: ${LAKE_SECRET_KEY:-}
-    ports:
-      - "127.0.0.1:8083:8083"
-    depends_on:
-      kafka:
-        condition: service_healthy
-      seaweedfs:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8083/connectors > /dev/null"]
-      interval: 5s
-      timeout: 5s
-      retries: 60
-
-  # One-shot: the bucket and the connector's registration (idempotent). The store's image, for its curl.
-  lake-init:
-    image: chrislusf/seaweedfs:4.58
-    profiles: ["lake"]
-    entrypoint: ["/bin/sh", "/lake/lake-init.sh"]
-    environment:
-      AWS_ACCESS_KEY_ID: ${LAKE_ACCESS_KEY:-}
-      AWS_SECRET_ACCESS_KEY: ${LAKE_SECRET_KEY:-}
-    volumes:
-      - ./kafka-connect:/lake:ro
-    depends_on:
-      seaweedfs:
-        condition: service_healthy
-      kafka-connect:
-        condition: service_healthy
 
 volumes:
   analyticsdata:

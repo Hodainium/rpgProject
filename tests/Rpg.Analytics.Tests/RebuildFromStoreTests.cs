@@ -63,7 +63,7 @@ public sealed class RebuildFromStoreTests(StackFixture stack, TieredKafka kafka)
     }
 
     /// <summary>Two more players' runs and three players' economy and challenge facts, at the golden stream's time.</summary>
-    internal static List<StreamFact> OtherFacts(DateTimeOffset now)
+    private static List<StreamFact> OtherFacts(DateTimeOffset now)
     {
         var start = now.AddHours(-2);
         var economy = new EconomyStream(start);
@@ -87,7 +87,7 @@ public sealed class RebuildFromStoreTests(StackFixture stack, TieredKafka kafka)
             .. economy.Facts];
     }
 
-    internal static async Task<Dictionary<string, List<string>>> SnapshotAsync(AnalyticsFactory factory, DateTimeOffset now)
+    private static async Task<Dictionary<string, List<string>>> SnapshotAsync(AnalyticsFactory factory, DateTimeOffset now)
     {
         Assert.True(await factory.RefreshAsync());
         var snapshot = await ViewSnapshot.TakeAsync(factory.Data, liveNow: now, economy: true);

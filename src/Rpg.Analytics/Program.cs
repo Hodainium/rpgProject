@@ -6,7 +6,6 @@ using OpenTelemetry.Trace;
 using Rpg.Analytics;
 using Rpg.Contracts.Facts;
 using Rpg.Contracts.Serialization;
-using Rpg.Hosting.Lake;
 using Rpg.Hosting.Migrations;
 using Rpg.Hosting.Telemetry;
 
@@ -14,12 +13,6 @@ using Rpg.Hosting.Telemetry;
 // the fact topics from Kafka, tokens from the same Keycloak realm. It never connects to the Runs database, and nothing in Runs
 // calls it (F6). Nothing here connects during startup: the service starts while its dependencies are down.
 var builder = WebApplication.CreateBuilder(args);
-
-// Spec data-lake DL13: a one-shot check of the fact archive (tools/lake.sh check), then exit; no part of the service starts.
-if (args.Contains(LakeCheckCommand.Option))
-{
-    return await LakeCheckCommand.RunAsync(builder.Configuration, Console.Out, CancellationToken.None);
-}
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.ConfigureHttpJsonOptions(o => RpgJson.Apply(o.SerializerOptions));
@@ -87,11 +80,6 @@ builder.Services.AddFactConsumer(sp => TableConsumer<EconomyFactProjector>(sp, "
 builder.Services.AddFactConsumer(sp => TableConsumer<ChallengeFactProjector>(sp, "analytics-challenges",
     AnalyticsConsumers.ChallengesGroup, ChallengeFactTopics.ChallengeFacts, ChallengeFactProjector.ParkedTable,
     o => o.ChallengesConsumerEnabled));
-// Spec data-lake DL9: the restore of each group from the fact archive (--restore-from-lake), never part of the running service.
-builder.Services.AddSingleton<ILakeRestore, LakeRestore<FactProjector>>();
-builder.Services.AddSingleton<ILakeRestore, LakeRestore<EconomyFactProjector>>();
-builder.Services.AddSingleton<ILakeRestore, LakeRestore<ChallengeFactProjector>>();
-builder.Services.AddOptions<LakeOptions>().BindConfiguration(LakeOptions.Section);
 builder.Services.AddSingleton<ViewRefresher>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ViewRefresher>());
 builder.Services.AddSingleton<AnalyticsMonitor>();
@@ -115,15 +103,6 @@ builder.AddRpgTelemetry("rpg-analytics",
 
 var app = builder.Build();
 
-// Spec data-lake DL9: the restore uses the service's own registrations, then exits; the host never starts, so nothing consumes.
-if (args.Contains(LakeRestoreCommand.Option))
-{
-    await using (app)
-    {
-        return await AnalyticsRestore.RunAsync(app.Services, Console.Out, CancellationToken.None);
-    }
-}
-
 app.Services.GetRequiredService<AnalyticsMetrics>();
 var dashboard = DashboardSite.Resolve(app);   // spec live-dashboard L3: null without Analytics:DashboardPath
 
@@ -141,7 +120,6 @@ app.MapAnalyticsEndpoints();
 app.MapDashboardSite(dashboard);   // dashboard-config and the page fallback, after every API route (F14)
 
 app.Run();
-return 0;
 
 static FactConsumerSettings<T> TableConsumer<T>(IServiceProvider sp, string name, string group, string topic, string parkedTable,
     Func<AnalyticsOptions, bool> enabled) where T : TableFactProjector

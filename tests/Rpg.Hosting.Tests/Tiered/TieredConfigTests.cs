@@ -28,13 +28,24 @@ public sealed class TieredConfigTests
     public void TheStore_HasOneTag() =>
         Assert.Single(Regex.Matches(Infra("docker-compose.yml"), @"image: (chrislusf/seaweedfs:\S+)").Select(m => m.Groups[1].Value).Distinct());
 
+    /// <summary>The older facts are on this volume only: under another name the store would start empty, and they would be gone.</summary>
+    [Fact]
+    public void TheStoresVolume_KeepsItsName()
+    {
+        var compose = Infra("docker-compose.yml");
+        Assert.Contains("      - lakedata:/data\n", compose);
+        Assert.Contains("\n  lakedata:\n", compose);
+        Assert.StartsWith("rpg", Regex.Match(compose, @"(?m)^name: (\S+)").Groups[1].Value, StringComparison.Ordinal);
+    }
+
     /// <summary>The broker's credentials come from infra/.env; none is written down.</summary>
     [Fact]
     public void TheBrokersCredentials_ComeFromTheEnvironment()
     {
         var keys = Regex.Matches(Infra("docker-compose.yml"), @"KAFKA_RSM_CONFIG_STORAGE_AWS_(?:ACCESS_KEY_ID|SECRET_ACCESS_KEY): (\S+)").Select(m => m.Groups[1].Value).ToList();
         Assert.Equal(2, keys.Count);
-        Assert.All(keys, k => Assert.StartsWith("${", k, StringComparison.Ordinal));
+        Assert.All(keys, k => Assert.StartsWith("${STORE_", k, StringComparison.Ordinal));
+        Assert.All(["STORE_ACCESS_KEY", "STORE_SECRET_KEY"], k => Assert.Contains($"\n{k}=", Infra(".env.example")));
     }
 
     /// <summary>A name the JMX exporter does not let through would leave an empty panel or a silent alert.</summary>

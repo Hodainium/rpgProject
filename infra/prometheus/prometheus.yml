@@ -62,13 +62,3 @@ scrape_configs:
   - job_name: 'kafka'
     static_configs:
       - targets: ['kafka:9404']
-
-  # Spec data-lake 5: the lake (profile lake). Kafka Connect's JMX exporter (the sink's tasks, throughput, commits and lag; an
-  # allowlist, infra/kafka-connect/jmx-exporter.yml) and the object store's own metrics. Neither port is published.
-  - job_name: 'kafka-connect'
-    static_configs:
-      - targets: ['kafka-connect:9404']
-
-  - job_name: 'seaweedfs'
-    static_configs:
-      - targets: ['seaweedfs:9327']

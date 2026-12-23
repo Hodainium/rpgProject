@@ -1,5 +1,8 @@
 # Spec: data-lake: every fact archived in object storage, Analytics rebuilt from it, the fact topics given a retention
 
+> **Withdrawn 2026-12-21, replaced by `tiered-storage` (7d, user 2026-12-20):** Kafka itself now keeps every fact, the older ones in S3. The sink,
+> the check, the restore, the retention and `tools/lake.sh` are removed; nothing below exists any more. Kept as the record of what was built and measured.
+
 Slice 7c (roadmap "Next up" 1; added 2026-12-14, user, during the `data-retention` review, its DR10). Status: **Done** (PR 1 #196, PR 2 #198, PR 3 #199, 2026-12-19, section 9; reviewed 2026-12-16, every
 question of section 7 decided by the user). Builds on `data-retention` (DR10: the fact topics stay `retention.ms=-1` until a lake holds every
 fact and a rebuild of Analytics from it is proven), `apache-kafka` (7b2: Apache Kafka 4.4.0, `infra/kafka/Dockerfile`,
