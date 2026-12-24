@@ -688,7 +688,7 @@ tests:
         job: rpg-economy
       exp_annotations:
         summary: A consumer of rpg-economy found a fact topic recreated
-        description: "A consumer of rpg-economy found a fact topic recreated (a new topic id); it consumed the new topic from its start. The old topic is gone: facts published to it but not yet consumed were lost with it. Check the broker (data loss, a cluster move, a manual delete) and the log line (group, topic, old and new id, old watermark). Its facts in S3 are gone only if the topic itself was deleted; after a lost broker volume the objects are still in the bucket rpg-kafka, though no broker knows them, so clear neither the bucket nor the store's volume. Analytics keeps what it projected: do not rebuild it from the new topic (tools/analytics_rebuild.sh cannot tell that facts are missing)."
+        description: "A consumer of rpg-economy found a fact topic recreated (a new topic id); it consumed the new topic from its start. The old topic is gone: facts published to it but not yet consumed were lost with it. Check the broker (data loss, a cluster move, a manual delete) and the log line (group, topic, old and new id, old watermark). Its facts in S3 are gone only if the topic itself was deleted; after a lost broker volume the objects are still in the bucket rpg-kafka, though no broker knows them, so clear neither the bucket nor the store's volume. Analytics keeps what it projected: a rebuild from the new topic would lose it, so tools/analytics_rebuild.sh compares and puts the old database back."
   - eval_time: 20m
     alertname: FactTopicRecreated
     exp_alerts: []
@@ -700,7 +700,7 @@ tests:
         job: rpg-challenges
       exp_annotations:
         summary: A consumer of rpg-challenges found a fact topic recreated
-        description: "A consumer of rpg-challenges found a fact topic recreated (a new topic id); it consumed the new topic from its start. The old topic is gone: facts published to it but not yet consumed were lost with it. Check the broker (data loss, a cluster move, a manual delete) and the log line (group, topic, old and new id, old watermark). Its facts in S3 are gone only if the topic itself was deleted; after a lost broker volume the objects are still in the bucket rpg-kafka, though no broker knows them, so clear neither the bucket nor the store's volume. Analytics keeps what it projected: do not rebuild it from the new topic (tools/analytics_rebuild.sh cannot tell that facts are missing)."
+        description: "A consumer of rpg-challenges found a fact topic recreated (a new topic id); it consumed the new topic from its start. The old topic is gone: facts published to it but not yet consumed were lost with it. Check the broker (data loss, a cluster move, a manual delete) and the log line (group, topic, old and new id, old watermark). Its facts in S3 are gone only if the topic itself was deleted; after a lost broker volume the objects are still in the bucket rpg-kafka, though no broker knows them, so clear neither the bucket nor the store's volume. Analytics keeps what it projected: a rebuild from the new topic would lose it, so tools/analytics_rebuild.sh compares and puts the old database back."
 # FactTopicIdUnknown, sampled every 15 s as the services are scraped (5 s): one failed describe at 5m30s is a blip:
 # pending at 6m, never firing.
 - interval: 15s
@@ -833,6 +833,31 @@ tests:
         description: "The broker cannot upload closed segments of run.actions. No fact is lost: what is not uploaded stays on the broker's disk, which grows until it works again, and the broker tries again by itself. Reading facts that are in S3 only (a rebuild of Analytics) fails meanwhile if the store is down. Check the store (docker compose ps seaweedfs, its logs), its bucket rpg-kafka (docker compose run --rm store-init makes it) and the broker's log (RemoteLogManager)."
   - eval_time: 120m
     alertname: KafkaTierCopyFailing
+    exp_alerts: []
+# Spec tiered-storage 10 (RB1), StoreDown: a restart of two minutes at 5m is nothing; an outage from 20m to 30m fires after five.
+- interval: 1m
+  input_series:
+  - series: up{job="seaweedfs",instance="seaweedfs:9327"}
+    values: 1x4 0x1 1x12 0x9 1x10
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: StoreDown
+    exp_alerts: []
+  - eval_time: 24m
+    alertname: StoreDown
+    exp_alerts: []
+  - eval_time: 26m
+    alertname: StoreDown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: seaweedfs
+        instance: seaweedfs:9327
+      exp_annotations:
+        summary: "Kafka's S3 store is down"
+        description: "Prometheus cannot scrape SeaweedFS, which holds the fact topics' older segments. No fact is lost and new facts flow: what is not uploaded stays on the broker's disk, which grows until the store is back. Facts that are in S3 only cannot be read meanwhile, so a rebuild of Analytics refuses or waits. Check docker compose ps seaweedfs and its logs; the broker catches up by itself. Never remove the store's volume (lakedata): it holds facts that are nowhere else."
+  - eval_time: 31m
+    alertname: StoreDown
     exp_alerts: []
 # FactTopicExpires: one partition of economy.facts loses its first seven facts at 10m; run.facts keeps all of its own.
 - interval: 1m

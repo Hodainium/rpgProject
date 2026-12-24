@@ -62,3 +62,9 @@ scrape_configs:
   - job_name: 'kafka'
     static_configs:
       - targets: ['kafka:9404']
+
+  # Spec tiered-storage 10 (RB1): Kafka's S3 store. Only for `up`, the alert StoreDown: the broker's own metrics show a failing upload
+  # an hour later, and only once there is a segment to upload. Port 9327 is not published.
+  - job_name: 'seaweedfs'
+    static_configs:
+      - targets: ['seaweedfs:9327']

@@ -139,7 +139,7 @@ Live tiles:   SELECT … FROM agg_live_hourly WHERE hour >= now() - 24 h
 
 ### 2.5 Rebuild and redrive (operations)
 
-- **Rebuild** (`tools/analytics_rebuild.sh`): stop `Rpg.Analytics`, drop and recreate `rpg_analytics`, reset the group's
+- **Rebuild** (`tools/analytics_rebuild.sh`; since spec `tiered-storage` section 10 the old database is kept until the new one has all of it, and put back otherwise): stop `Rpg.Analytics`, drop and recreate `rpg_analytics`, reset the group's
   offsets to the earliest (`rpk group seek rpg-analytics --to start`), start it. The consumer replays all three topics from
   offset 0; the views come out identical (6.3). The script also deletes `analytics:lb:*`, so no board outlives the data it
   came from; the first refresh rebuilds them.

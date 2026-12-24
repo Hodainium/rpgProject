@@ -127,6 +127,7 @@ stop_one() {  # <name>
 ensure_db() {  # DEV_STACK_DB: create the database when it does not exist yet
 	[[ -n ${DEV_STACK_DB:-} ]] || return 0
 	[[ $DEV_STACK_DB =~ ^[a-z_][a-z0-9_]*$ ]] || die "DEV_STACK_DB is lower-case letters, digits and _ only"
+	[[ ! $DEV_STACK_DB =~ (^|_)previous$ ]] || die "DEV_STACK_DB cannot be or end in 'previous': tools/analytics_rebuild.sh would take its database for another stack's old one"
 	local found
 	found=$("${compose[@]}" exec -T postgres psql -U "$POSTGRES_USER" -d postgres -tAc \
 		"SELECT 1 FROM pg_database WHERE datname = '$DEV_STACK_DB'" < /dev/null 2> /dev/null | tr -d '\r ')
@@ -330,6 +331,11 @@ start_analytics() {
 	# prefix: a load test's runs never mix into the default dashboard.
 	local analytics_db=rpg_analytics${DEV_STACK_DB:+_$DEV_STACK_DB}
 	local site=off; (( dashboard )) && site=on
+	# Spec tiered-storage 10.2: only while tools/analytics_rebuild.sh is unfinished (it sets RPG_REBUILDING for its own start).
+	if [[ -z ${RPG_REBUILDING:-} && $("${compose[@]}" exec -T analytics-postgres psql -U analytics -d postgres -tAc \
+		"SELECT 1 FROM pg_database WHERE datname = '${analytics_db}_previous'" < /dev/null 2> /dev/null | tr -d '\r ') == 1 ]]; then
+		say "WARNING: a rebuild of $analytics_db was cut off, its numbers may be incomplete: tools/analytics_rebuild.sh puts the old database back"
+	fi
 	if alive "$state/analytics.pid" && healthy "$analytics_url/health/live"; then
 		if [[ $(cat "$state/analytics.db" 2> /dev/null) == "$db" && $(cat "$state/analytics.site" 2> /dev/null) == "$site" ]]; then
 			say "analytics is already running"; return 0
@@ -341,9 +347,9 @@ start_analytics() {
 	healthy "$analytics_url/health/live" && die "something else already answers on $analytics_url (the compose analytics container?): stop it first"
 	if [[ -n ${DEV_STACK_DB:-} ]]; then
 		local found
-		found=$("${compose[@]}" exec -T analytics-postgres psql -U analytics -d rpg_analytics -tAc \
+		found=$("${compose[@]}" exec -T analytics-postgres psql -U analytics -d postgres -tAc \
 			"SELECT 1 FROM pg_database WHERE datname = '$analytics_db'" < /dev/null 2> /dev/null | tr -d '\r ')
-		[[ $found == 1 ]] || "${compose[@]}" exec -T analytics-postgres psql -U analytics -d rpg_analytics \
+		[[ $found == 1 ]] || "${compose[@]}" exec -T analytics-postgres psql -U analytics -d postgres \
 			-c "CREATE DATABASE $analytics_db" < /dev/null > /dev/null || die "could not create the database $analytics_db"
 	fi
 	: > "$state/analytics.log"

@@ -55,7 +55,8 @@
 # 127.0.0.1:3200 if it is not up; compose profile observability); its .traces lines ("<service.name> <span name>", or
 # "... >= <n>", n a number or "steps", the run's verified steps, with an optional "+k") must each appear in the traces of the scenario's runs (tools/trace_check.py: a TraceQL search by rpg.run_id,
 # linked traces followed one hop; retried for 90 s), the report in traces.txt.
-# --check also runs tools/analytics_rebuild.sh against a stand-in for docker: what it must refuse (spec tiered-storage 2.3).
+# --check also runs tools/analytics_rebuild.sh against a stand-in for docker: what it must refuse, and when it
+#   drops the old database or puts it back (spec tiered-storage 2.3, 10.5).
 # Output in build/e2e/<stamp>/<scenario>/; one "ok|FAIL <scenario>" line each. Exit 0 all ok, 1 any failure (incl.
 # infra down), 124 a stalled Godot. Never touches the dev database, Redis index 0 or user://game_main.cfg.
 set -uo pipefail
@@ -144,59 +145,109 @@ fi
 for tool in "$godot" dotnet docker curl; do
 	command -v "$tool" > /dev/null 2>&1 || [[ -x $tool ]] || { echo "e2e.sh: $tool not found"; problems=$((problems + 1)); }
 done
-# Spec tiered-storage 2.3: analytics_rebuild.sh refuses, before it touches anything, once a fact topic of its
-# stack has lost its first facts; another stack's topics do not count. Its docker is a stand-in that only notes what it is asked, and
-# DEV_STACK_DB a stack that does not exist, so nothing real can be dropped.
-check_rebuild_refusal() {
-	local dir said
-	dir=$(mktemp -d)
-	cat > "$dir/docker" <<-'STUB'
+# Spec tiered-storage 2.3, 10.5: analytics_rebuild.sh refuses, before it touches anything, when a rebuild could not be complete; it
+# drops the old database only after the comparison, and puts it back otherwise. Each case runs a copy of the script in a folder of its
+# own, with stand-ins for docker, tasklist, taskkill and dev_stack.sh: nothing real can be stopped or dropped. The stand-in keeps the
+# names of the databases in dbs and notes every change in calls.
+rebuild_case() {  # <folder> <says> <databases after> <changes, a pattern> [NAME=value ...] [-- arguments]
+	local dir=$1 says=$2 left=$3 changes=$4 said code vars=() args=(--yes)
+	shift 4
+	while (( $# )); do [[ $1 == -- ]] && { shift; args+=("$@"); break; }; vars+=("$1"); shift; done
+	mkdir -p "$dir/bin" "$dir/tools" "$dir/build/dev-stack"
+	cp "$root/tools/analytics_rebuild.sh" "$root/tools/fact_topics.sh" "$dir/tools/"
+	cat > "$dir/bin/docker" <<-'STUB'
 		#!/usr/bin/env bash
-		case "$*" in
+		all="$*"
+		name() { local rest=${all##*"$1 "}; echo "${rest%%[ \']*}"; }
+		note() { echo "$*" >> "$STUB/calls"; }
+		case "$all" in
 			info) ;;
 			inspect*Health*seaweedfs*) echo "${STUB_STORE:-healthy}" ;;
 			inspect*Health*) echo healthy ;;
-			*kafka-console-consumer*) echo "Processed a total of ${STUB_READ:-1} messages" ;;
 			inspect*) echo false ;;
+			*kafka-console-consumer*) echo "Processed a total of ${STUB_READ:-1} messages" ;;
 			*kafka-topics*--describe*) echo "Topic: selfcheck.run.facts TopicId: x PartitionCount: 1 ReplicationFactor: 1 Configs: ${STUB_CONFIGS-local.retention.ms=1000,retention.ms=-1}" ;;
-			*earliest-local*) echo "${STUB_LOCAL:-$STUB_OFFSETS}" ;;
-			*kafka-get-offsets*) echo "$STUB_OFFSETS" ;;
-			*) echo "$*" >> "$STUB_CALLS"; exit 1 ;;
+			*earliest-local*) echo "${STUB_LOCAL:-selfcheck.run.facts:0:9}" ;;
+			*kafka-get-offsets*latest*) echo selfcheck.run.facts:0:20 ;;
+			*kafka-get-offsets*) echo "${STUB_OFFSETS:-selfcheck.run.facts:0:0}" ;;
+			*kafka-consumer-groups*--reset-offsets*) note "reset" ;;
+			*kafka-consumer-groups*"--group selfcheck.rpg-analytics") echo "selfcheck.rpg-analytics selfcheck.run.facts 0 ${STUB_AT:-20} 20 0" ;;
+			*kafka-consumer-groups*) echo "GroupIdNotFoundException" ;;
+			*redis-cli*) note boards; echo 0 ;;
+			*"FROM pg_database WHERE datname IN "*) paste -sd ' ' "$STUB/dbs" ;;
+			*"FROM pg_database WHERE datname = "*) all=${all//\'/}; grep -cx "$(name 'datname =')" "$STUB/dbs" || true ;;
+			*"ALTER DATABASE"*) from=$(name "ALTER DATABASE") to=$(name "RENAME TO")
+				grep -qx "$from" "$STUB/dbs" || exit 1
+				note "rename $from"; sed -i "s/^$from\$/$to/" "$STUB/dbs"; [[ -z ${STUB_DEAF:-} ]] ;;
+			*"CREATE DATABASE"*) note create; name "CREATE DATABASE" >> "$STUB/dbs" ;;
+			*"DROP DATABASE"*) gone=$(name "IF EXISTS"); note "drop $gone"; sed -i "/^$gone\$/d" "$STUB/dbs" ;;
+			*pg_attribute*) printf 'runs\tkey\tfilled\n' ;;
+			*"COPY was FROM STDIN"*"FROM processed_events"*) printf '%b\n' "${STUB_PARKED:-0\t0\t\t}" ;;
+			*"COPY was FROM STDIN"*) note compare; printf '%b\n' "${STUB_FOUND:-0\t0\t\t}" ;;
+			*kafka-broker-api-versions*) [[ -z ${STUB_KAFKA_GONE:-} ]] ;;
+			*) note "unexpected: $all"; exit 1 ;;
 		esac
 	STUB
-	chmod +x "$dir/docker"
+	printf '#!/usr/bin/env bash\ncat "$STUB/build/dev-stack/analytics.pid" 2> /dev/null | sed "s/.*/ & /"\n' > "$dir/bin/tasklist"
+	printf '#!/usr/bin/env bash\necho stop >> "$STUB/calls"\n' > "$dir/bin/taskkill"
+	printf '#!/usr/bin/env bash\necho start >> "$STUB/calls"\n[[ -n ${STUB_DIES:-} ]] || echo 77 > "$STUB/build/dev-stack/analytics.pid"\n' > "$dir/tools/dev_stack.sh"
+	chmod +x "$dir"/bin/* "$dir"/tools/*
+	echo 77 > "$dir/build/dev-stack/analytics.pid"
+	echo selfcheck@rpg-test > "$dir/build/dev-stack/analytics.db"
 	: > "$dir/calls"
-	said=$(PATH="$dir:$PATH" STUB_CALLS="$dir/calls" STUB_OFFSETS=$'selfcheck.run.actions:0:0\nselfcheck.run.facts:1:7' \
-		DEV_STACK_DB=selfcheck "$root/tools/analytics_rebuild.sh" --yes 2>&1) && said="it did not fail: $said"
-	[[ $said == *"selfcheck.run.facts are no longer in Kafka"* && ! -s $dir/calls ]] \
-		|| { echo "e2e.sh: analytics_rebuild.sh does not refuse an expired topic: $said $(cat "$dir/calls")"; problems=$((problems + 1)); }
-	said=$(PATH="$dir:$PATH" STUB_CALLS="$dir/calls" STUB_OFFSETS=$'selfcheck.run.actions:0:0\nSkip getting offsets for topic-partition selfcheck.run.facts-1 due to error' \
-		DEV_STACK_DB=selfcheck "$root/tools/analytics_rebuild.sh" --yes 2>&1) && said="it did not fail: $said"
-	[[ $said == *"did not tell every topic"* && ! -s $dir/calls ]] \
-		|| { echo "e2e.sh: analytics_rebuild.sh goes on without knowing every offset: $said $(cat "$dir/calls")"; problems=$((problems + 1)); }
-	said=$(PATH="$dir:$PATH" STUB_CALLS="$dir/calls" STUB_OFFSETS=$'run.facts:0:7\nselfcheck.run.facts:0:0' \
-		DEV_STACK_DB=selfcheck "$root/tools/analytics_rebuild.sh" --yes 2>&1)
-	grep -q 'kafka-consumer-groups.* selfcheck[.]rpg-analytics' "$dir/calls" \
-		|| { echo "e2e.sh: analytics_rebuild.sh refuses a stack whose topics are whole: $said"; problems=$((problems + 1)); }
-	# Spec tiered-storage: a topic that expires, and older facts the S3 store does not give.
-	local bad finite="retention.ms"; finite+="=5"; local sized=${finite/ms/bytes}   # in two parts: FactRetentionTests lets no script give a fact topic an end
-	for bad in "STUB_CONFIGS=local.retention.ms=-1,$finite|delete facts after a time" "STUB_CONFIGS=|delete facts after a time" "STUB_CONFIGS=retention.ms=-1,$sized|delete facts after a time" \
-		"STUB_LOCAL=Skip getting offsets|on the disk (Skip" \
-		"STUB_STORE=unhealthy|not running and healthy" "STUB_READ=0|cannot read the first fact"; do
-		: > "$dir/calls"
-		said=$(env PATH="$dir:$PATH" STUB_CALLS="$dir/calls" STUB_OFFSETS=selfcheck.run.facts:0:0 STUB_LOCAL=selfcheck.run.facts:0:9 \
-			DEV_STACK_DB=selfcheck "${bad%%|*}" "$root/tools/analytics_rebuild.sh" --yes 2>&1) && said="it did not fail: $said"
-		[[ $said == *"${bad##*|}"* && ! -s $dir/calls ]] \
-			|| { echo "e2e.sh: analytics_rebuild.sh does not refuse (${bad%%|*}): $said $(cat "$dir/calls")"; problems=$((problems + 1)); }
-	done
-	: > "$dir/calls"
-	said=$(PATH="$dir:$PATH" STUB_CALLS="$dir/calls" STUB_OFFSETS=selfcheck.run.facts:0:0 STUB_LOCAL=selfcheck.run.facts:0:9 \
-		DEV_STACK_DB=selfcheck "$root/tools/analytics_rebuild.sh" --yes 2>&1)
-	grep -q 'kafka-consumer-groups' "$dir/calls" || { echo "e2e.sh: analytics_rebuild.sh refuses facts the S3 store gives: $said"; problems=$((problems + 1)); }
+	echo rpg_analytics_selfcheck > "$dir/dbs"
+	[[ " ${vars[*]-} " != *" STUB_UNFINISHED=1 "* ]] || echo 999999 > "$dir/build/dev-stack/rpg_analytics_selfcheck.rebuild.lock"   # its run was killed
+	[[ " ${vars[*]-} " != *" STUB_UNFINISHED=1 "* ]] || echo rpg_analytics_selfcheck_previous >> "$dir/dbs"
+	[[ " ${vars[*]-} " != *" STUB_LOCK="* ]] || echo $$ > "$dir/build/dev-stack/rpg_analytics_selfcheck.rebuild.lock"
+	[[ " ${vars[*]-} " != *" STUB_STOPPED=1 "* ]] || rm "$dir/build/dev-stack/analytics.pid"
+	said=$(env PATH="$dir/bin:$PATH" STUB="$dir" DEV_STACK_DB=selfcheck REBUILD_STALL_SECONDS=1 ${vars[@]+"${vars[@]}"} \
+		bash "$dir/tools/analytics_rebuild.sh" "${args[@]}" 2>&1); code=$?
+	local did; did=$(paste -sd ' ' "$dir/calls")
+	[[ $said == *"$says"* && $(paste -sd ' ' "$dir/dbs") == "$left" && $did =~ ^($changes)$ && $did != *unexpected* ]] \
+		&& [[ $code == 0 || $says != done:* ]] && [[ $code != 0 || $says == done:* ]] && return 0
+	echo "e2e.sh: analytics_rebuild.sh (${vars[*]-} ${args[*]}): expected '$says', the databases '$left' and '$changes'; exit $code, databases '$(paste -sd ' ' "$dir/dbs")', did '$did', said: $said"
+}
+check_rebuild() {
+	local dir n=0 found
+	dir=$(mktemp -d)
+	local db=rpg_analytics_selfcheck old=rpg_analytics_selfcheck_previous
+	local begin="stop reset rename $db create boards start" back="stop reset drop $db rename $old boards start"
+	local finite="retention.ms"; finite+="=5"; local sized=${finite/ms/bytes}   # in two parts: FactRetentionTests lets no script give a fact topic an end
+	try() { n=$((n + 1)); rebuild_case "$dir/$n" "$@" > "$dir/$n.out" 2>&1 & }
+	# Refused, and nothing touched.
+	try "selfcheck.run.facts are no longer in Kafka" "$db" "" STUB_OFFSETS=$'selfcheck.run.actions:0:0\nselfcheck.run.facts:1:7'
+	try "did not tell every topic" "$db" "" STUB_OFFSETS=$'selfcheck.run.actions:0:0\nSkip getting offsets for topic-partition selfcheck.run.facts-1 due to error'
+	try "delete facts after a time" "$db" "" "STUB_CONFIGS=local.retention.ms=-1,$finite"
+	try "delete facts after a time" "$db" "" STUB_CONFIGS=
+	try "delete facts after a time" "$db" "" "STUB_CONFIGS=retention.ms=-1,$sized"
+	try "on the disk (Skip" "$db" "" "STUB_LOCAL=Skip getting offsets"
+	try "not running and healthy" "$db" "" STUB_STORE=unhealthy
+	try "cannot read the first fact" "$db" "" STUB_READ=0
+	try "analytics is not running" "$db" "" STUB_STOPPED=1
+	try "that names the old database" "$db" "" DEV_STACK_DB=selfcheck_previous
+	wait   # in two halves, so that a stand-still is not mistaken for a busy machine
+	# Rebuilt: another stack's topics do not count; the old database goes only after the comparison.
+	try "done: $db is rebuilt" "$db" "$begin compare drop $old" STUB_OFFSETS=$'run.facts:0:7\nselfcheck.run.facts:0:0'
+	try "done: $db is rebuilt" "$db" "$begin compare drop $old" 'STUB_FOUND=3\t0\ta, b, c\t' -- --accept-differences
+	try "done: $db is rebuilt" "$db" "$begin compare drop $old" STUB_DEAF=1   # the rename worked, its answer was lost
+	# Put back.
+	try "runs: 3 rows are missing (a, b, c)" "$db" "$begin compare $back" 'STUB_FOUND=3\t0\ta, b, c\t'
+	try "runs: 1 rows lost a column (a started_at)" "$db" "$begin compare $back" 'STUB_FOUND=0\t1\t\ta started_at'
+	try "parked_events: 2 parked facts are missing (d, e)" "$db" "$begin compare $back" 'STUB_PARKED=2\t0\td, e\t'
+	try "could not be compared" "$db" "$begin compare $back" STUB_FOUND=nonsense -- --accept-differences
+	try "stood still" "$db" "$begin $back" STUB_AT=19
+	try "stopped during the replay" "$db" "$begin ${back#stop }" STUB_DIES=1 STUB_AT=19 REBUILD_STALL_SECONDS=60
+	try "Kafka does not answer" "$old $db" "$begin" STUB_KAFKA_GONE=1 STUB_AT=19   # and analytics goes on
+	try "another rebuild of $db is running" "$db" "" STUB_LOCK=$$
+	try "done: the old database is back" "$db" "$back" STUB_UNFINISHED=1
+	try "done: the old database is back" "$db" "$(sed 's/^stop //; s/ start$//' <<< "$back")" STUB_UNFINISHED=1 STUB_STOPPED=1 STUB_OFFSETS=selfcheck.run.facts:0:7
+	wait
+	found=$(cat "$dir"/*.out)
+	[[ -z $found ]] || { echo "$found"; problems=$((problems + $(grep -c '^e2e.sh: ' <<< "$found"))); }
 	rm -rf "$dir"
 }
 if (( check )); then
-	check_rebuild_refusal
+	check_rebuild
 	echo "e2e.sh: scenarios: ${picked[*]}"
 	(( problems == 0 )) && echo "e2e.sh: check ok" || echo "e2e.sh: check found $problems problem(s)"
 	exit $(( problems == 0 ? 0 : 1 ))
@@ -251,7 +302,7 @@ epsql -d rpg_economy -c "SELECT 1" > /dev/null 2>&1 \
 apsql() { "${compose[@]}" exec -T analytics-postgres psql -U analytics -v ON_ERROR_STOP=1 -tA "$@" < /dev/null; }
 if grep -lqE '^#! analytics' $(for name in "${picked[@]}"; do echo "$scenarios_dir/$name.txt"; done) 2> /dev/null; then
 	[[ -n ${ANALYTICS_POSTGRES_PASSWORD:-} ]] || { echo "e2e.sh: ANALYTICS_POSTGRES_PASSWORD is not in infra/.env (see .env.example)"; exit 1; }
-	apsql -d rpg_analytics -c "SELECT 1" > /dev/null 2>&1 \
+	apsql -d postgres -c "SELECT 1" > /dev/null 2>&1 \
 		|| { echo "e2e.sh: analytics-postgres is not running: cd infra && docker compose --profile analytics up -d analytics-postgres"; exit 1; }
 	"$root/tools/watch.sh" --name e2e-build-analytics --timeout 600 --log "$out/build-analytics.log" -- \
 		dotnet build "$root/src/Rpg.Analytics/Rpg.Analytics.csproj" -v q \
@@ -721,7 +772,7 @@ run_scenario() {  # <name> <index 1-15>
 			echo "setup failed (the inbox database)" > "$result"
 		elif (( inbox )) && ! start_inbox; then   # after Economy: it reads economy.facts, which Economy creates
 			echo "inbox never ready: $(tail -40 "$dir/inbox.log" | tr '\n' ' ')" > "$result"
-		elif (( analytics )) && ! apsql -d rpg_analytics -c "CREATE DATABASE $db" > /dev/null; then
+		elif (( analytics )) && ! apsql -d postgres -c "CREATE DATABASE $db" > /dev/null; then
 			echo "setup failed (the analytics database)" > "$result"
 		elif (( analytics )) && ! start_analytics; then
 			echo "analytics never live: $(tail -40 "$dir/analytics.log" | tr '\n' ' ')" > "$result"
@@ -912,7 +963,7 @@ run_scenario() {  # <name> <index 1-15>
 			(( keep )) || cpsql -d rpg_challenges -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
 		fi
 		if (( analytics )); then
-			(( keep )) || apsql -d rpg_analytics -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
+			(( keep )) || apsql -d postgres -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1
 			delete_groups "${prefix}rpg-analytics" > /dev/null 2>&1
 		fi
 		if [[ -f $dir/kafka-stopped ]]; then  # never leave the shared broker down; up before its topics are deleted below
@@ -966,7 +1017,7 @@ cleanup() {
 				ipsql -d rpg_inbox -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1
 			fi
 			if grep -qE '^#! analytics' "$scenarios_dir/$name.txt" 2> /dev/null; then
-				apsql -d rpg_analytics -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" \
+				apsql -d postgres -c "DROP DATABASE IF EXISTS e2e_${stamp}_$name WITH (FORCE)" \
 					-c "DROP DATABASE IF EXISTS rpg_analytics_e2e_${stamp}_$name WITH (FORCE)" > /dev/null 2>&1
 			fi
 		done
