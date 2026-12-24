@@ -38,6 +38,17 @@ public sealed class TieredConfigTests
         Assert.StartsWith("rpg", Regex.Match(compose, @"(?m)^name: (\S+)").Groups[1].Value, StringComparison.Ordinal);
     }
 
+    /// <summary>RB1: StoreDown reads <c>up</c> of this target; a wrong port would fire for ever. Only Prometheus reaches it.</summary>
+    [Fact]
+    public void TheStoresMetricsPort_IsScraped_AndNotPublished()
+    {
+        var compose = Infra("docker-compose.yml");
+        var port = Assert.Single(Regex.Matches(compose, @"""-metricsPort=(\d+)""")).Groups[1].Value;
+        Assert.Contains($"- job_name: 'seaweedfs'\n    static_configs:\n      - targets: ['seaweedfs:{port}']\n", Infra("prometheus", "prometheus.yml"));
+        Assert.DoesNotContain($":{port}\"", compose);
+        Assert.Contains("up{job=\"seaweedfs\"} == 0", Dashboards.AlertQueries().Single(q => q.Where == "StoreDown").Expr);
+    }
+
     /// <summary>The broker's credentials come from infra/.env; none is written down.</summary>
     [Fact]
     public void TheBrokersCredentials_ComeFromTheEnvironment()

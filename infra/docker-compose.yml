@@ -43,10 +43,11 @@ services:
   # STORE_ACCESS_KEY / STORE_SECRET_KEY of infra/.env (letters and digits: the broker reads them from a properties file); with either
   # empty it would let everyone in, so compose refuses to start then. -ip is the service's name, so the store finds its own data again
   # when the container gets another address. Its volume holds facts that are nowhere else (the broker deletes its copy after 30 days):
-  # never rename or remove it. "lakedata" is only its old name, from slice 7c.
+  # never rename or remove it. "lakedata" is only its old name, from slice 7c. The metrics port 9327 is not published: only Prometheus
+  # reads it, for the alert StoreDown.
   seaweedfs:
     image: chrislusf/seaweedfs:4.58
-    command: ["server", "-s3", "-dir=/data", "-ip=seaweedfs", "-ip.bind=0.0.0.0", "-volume.max=0", "-master.volumeSizeLimitMB=1024"]
+    command: ["server", "-s3", "-dir=/data", "-ip=seaweedfs", "-ip.bind=0.0.0.0", "-volume.max=0", "-master.volumeSizeLimitMB=1024", "-metricsPort=9327"]
     environment:
       AWS_ACCESS_KEY_ID: ${STORE_ACCESS_KEY:?set STORE_ACCESS_KEY in infra/.env (see .env.example)}
       AWS_SECRET_ACCESS_KEY: ${STORE_SECRET_KEY:?set STORE_SECRET_KEY in infra/.env (see .env.example)}

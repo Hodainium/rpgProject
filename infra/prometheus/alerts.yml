@@ -438,7 +438,7 @@ groups:
           severity: warning
         annotations:
           summary: "A consumer of {{ $labels.job }} found a fact topic recreated"
-          description: "A consumer of {{ $labels.job }} found a fact topic recreated (a new topic id); it consumed the new topic from its start. The old topic is gone: facts published to it but not yet consumed were lost with it. Check the broker (data loss, a cluster move, a manual delete) and the log line (group, topic, old and new id, old watermark). Its facts in S3 are gone only if the topic itself was deleted; after a lost broker volume the objects are still in the bucket rpg-kafka, though no broker knows them, so clear neither the bucket nor the store's volume. Analytics keeps what it projected: do not rebuild it from the new topic (tools/analytics_rebuild.sh cannot tell that facts are missing)."
+          description: "A consumer of {{ $labels.job }} found a fact topic recreated (a new topic id); it consumed the new topic from its start. The old topic is gone: facts published to it but not yet consumed were lost with it. Check the broker (data loss, a cluster move, a manual delete) and the log line (group, topic, old and new id, old watermark). Its facts in S3 are gone only if the topic itself was deleted; after a lost broker volume the objects are still in the bucket rpg-kafka, though no broker knows them, so clear neither the bucket nor the store's volume. Analytics keeps what it projected: a rebuild from the new topic would lose it, so tools/analytics_rebuild.sh compares and puts the old database back."
       # Spec topic-ids TI7: the broker will not say a topic's id, so the consumer holds its partitions (nothing handled, skipped or
       # committed) and retries with backoff (at least every 30 s). The window is shorter than `for`, so one failed describe (true
       # for about a minute) never fires; a hold that goes on keeps it true and fires after two minutes. The consumer-lag alerts
@@ -455,6 +455,16 @@ groups:
   # Spec tiered-storage 5: the fact topics' older segments go to S3 (Kafka's tiered storage); the broker's metrics.
   - name: tiered-storage
     rules:
+      # The store itself, not an upload: KafkaTierCopyFailing needs a segment to upload and then an hour (about a day at worst). A store
+      # that runs but hangs keeps answering here; that alert sees it.
+      - alert: StoreDown
+        expr: up{job="seaweedfs"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka's S3 store is down"
+          description: "Prometheus cannot scrape SeaweedFS, which holds the fact topics' older segments. No fact is lost and new facts flow: what is not uploaded stays on the broker's disk, which grows until the store is back. Facts that are in S3 only cannot be read meanwhile, so a rebuild of Analytics refuses or waits. Check docker compose ps seaweedfs and its logs; the broker catches up by itself. Never remove the store's volume (lakedata): it holds facts that are nowhere else."
       # Errors that go on, or closed segments that wait and do not get fewer (a catch-up after an outage does). Not data loss: what is
       # not uploaded never leaves the broker's disk. A store that hangs shows as errors too (the broker's S3 timeouts in compose); the
       # lag alone would not show it: Kafka counts it only after an upload round.

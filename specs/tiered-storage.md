@@ -1,7 +1,7 @@
 # Spec: tiered-storage: Kafka keeps every fact, recent ones on its disk and older ones in S3; the data lake goes
 
 Slice 7d (roadmap "Next up" 1; added 2026-12-20, user, after `data-lake` was merged). Status: **spec approved by the user
-2026-12-20**; the spike passed, PR 1 is merged (#202) and proven on the dev stack, PR 2 is built (section 9); section 7's questions stand as recommended. Replaces 7c `data-lake` (its DL1 chose a lake over this). Builds on `apache-kafka` (7b2: Apache Kafka 4.4.0,
+2026-12-20**; the spike passed, PR 1 (#202) and PR 2 (#203) are merged and proven on the dev stack (section 9); PR 3, a follow-up, is approved 2026-12-23 (section 10); section 7's questions stand as recommended. Replaces 7c `data-lake` (its DL1 chose a lake over this). Builds on `apache-kafka` (7b2: Apache Kafka 4.4.0,
 `infra/kafka/Dockerfile`, the JMX exporter), `game-analytics` (4b: Analytics is rebuilt by replaying the fact topics) and `data-retention` (7b).
 
 **Kafka's own tiered storage (KIP-405) with the open-source S3 plugin, on the five fact topics. No fact ever expires. Then the lake and
@@ -62,8 +62,8 @@ brokers, so a replacement broker copies only the local window; replay of old dat
 
 ### 2.3 Rebuilding Analytics
 `tools/analytics_rebuild.sh` as before 7c: groups back to the first offset, an empty database, Analytics replays. `--from-lake` goes (PR 2). Its check that
-every topic still starts at its first fact **stays**: `kafka-get-offsets --time earliest` counts the facts in S3 (to confirm in the spike), so it now
-proves that nothing was lost.
+every topic still starts at its first fact **stays**: `kafka-get-offsets --time earliest` counts the facts in S3 (confirmed in the spike), so it
+shows that nothing expired. It cannot show a topic that was deleted and made again, which starts at 0 too: since PR 3 the script keeps the old database until the new one has all of it (section 10).
 
 ### 2.4 Going back
 - **Stop uploading:** per topic `remote.log.copy.disable=true` with `local.retention.ms=-2`; S3 stays readable.
@@ -233,6 +233,95 @@ A throwaway stack, since removed. Kafka 4.4.0, the plugin 1.2.1, SeaweedFS 4.58.
 - **`infra/.env` changes once by hand:** `LAKE_ACCESS_KEY` → `STORE_ACCESS_KEY`, `LAKE_SECRET_KEY` → `STORE_SECRET_KEY`, the values as they are. Until then every `docker compose` command and `dev_stack.sh start` stop with that name.
 - **The first `dev_stack.sh start`** on this version removes the container `rpg-kafka-connect-1` (`--remove-orphans`).
 - **Done on the dev stack (2026-12-21, with the user's OK):** the keys renamed, the bucket `rpg-lake`, the topics `connect-configs`, `connect-offsets`, `connect-status` and the group `connect-lake-sink` deleted. Before it, every partition of the five fact topics still started at offset 0; the counts were the same after it.
-- **Open, found by the review (neither is in this spec):** nothing alerts when the store itself is down until a segment has failed to upload for an hour (up to about a day later); and `tools/analytics_rebuild.sh` cannot tell
+- **Open, found by the review; section 10 (PR 3) closes both:** nothing alerts when the store itself is down until a segment has failed to upload for an hour (up to about a day later); and `tools/analytics_rebuild.sh` cannot tell
   that a topic was recreated once `FactTopicRecreated` has resolved (10 minutes).
 - **e2e:** `analytics` and `challenges` pass (2026-12-21); the other scenarios were not run.
+
+## 10. PR 3: the store-down alert and a rebuild that can be undone (`feat/tiered-storage-rebuild`)
+Status: **approved by the user and built 2026-12-23 (10.6).** Closes the two gaps left open in 9.4. The user approved the direction 2026-12-23. **RB3, RB5 and RB7 go beyond
+what was approved first, and were approved with the section.** No game change, no `Rpg.Contracts` change, no service code change, no migration.
+
+### 10.1 Decisions
+
+| # | Decision | Recommendation | Why |
+|---|---|---|---|
+| RB1 | How the store's outage is seen | SeaweedFS's metrics port is back (`-metricsPort=9327`, not published), with the Prometheus job `seaweedfs`; **`StoreDown`: `up{job="seaweedfs"} == 0` for 5 minutes, `warning`**. No dashboard | `KafkaTierCopyFailing` needs a segment to upload and then an hour, so up to about a day. A warning, because no fact is lost and new facts flow (F1) |
+| RB2 | The old database | **Renamed to `<database>_previous`, not dropped**, until the new one has passed the comparison; then dropped. So `_previous` exists only while a rebuild is unfinished | The database is the only other record of what the topics held. One marker, and it is the data itself: no state file that could disagree with it |
+| RB3 | What is compared | **The rows' primary keys, not only the counts: every key in the old database must be in the new one** (extra rows are fine), **and a column that was filled in the old row must be filled in the new one** | **Changes the approved "compare counts".** Facts that arrive during the rebuild raise the new counts: 5 rows lost and 10 new ones look like a gain. Keys cannot hide it. The columns, because one row can come from two topics: `RunVerified` (`run.verified`) makes a `runs` row too, so if `run.facts` is recreated a verified run keeps its row but loses `started_at` and `ended_at`; its missing `floors` give that away only if it had a verified floor |
+| RB4 | Which tables | Every table in `public` **except** `processed_events` (trimmed after 7 days), the three `*parked_events` (**as built:** each fact still parked in the old one must be handled or parked in the new one), `consumer_offsets`, `schema_migrations`, `view_refreshes`. Views are not compared (derived) | A list of exceptions, so that a new projection table is compared without anyone remembering it |
+| RB5 | When it is caught up | The topics' end offsets are read once, **after Analytics stopped**; caught up when every group has committed up to them. **No progress for 10 minutes, or the service gone: the old database is put back** | Whatever the old database holds lies before those ends. Waiting for lag 0 might never end under traffic. The limit is on standing still, not on the total: a long replay from S3 is normal |
+| RB6 | Something is missing | The tables, the number of missing keys and of emptied columns, and the first five of each are printed, **the old database is put back**, exit 1. `--accept-differences` keeps the new one instead, and prints the same report | A code change may drop rows on purpose. Only the person who made it knows |
+| RB7 | Analytics is not running | **Refused before anything is touched** ("start it first"). Today the script goes on and leaves the replay for later | Without the service nothing replays, so nothing can be compared |
+| RB8 | One broker | Stays (user, 2026-12-23). Three brokers may be a later slice | |
+
+Not used: comparing topic ids. The consumer overwrites the stored id when it meets the recreated topic (`topic-ids` TI4), so afterwards nothing remembers the old one.
+
+### 10.2 `tools/analytics_rebuild.sh [--yes] [--accept-differences]`
+1. **An unfinished rebuild first.** If `<database>_previous` exists, the last run was cut off: the script says so, asks (unless `--yes`), puts the old database back (below), and **stops there**. A
+   rebuild is then a new run. This needs neither a running Analytics nor the checks of step 2.
+2. **The checks of today, unchanged** (first offsets 0, nothing expires, S3 readable), plus RB7. Then the question. Both databases exist side by side until step 6; the disk space for that is not checked.
+3. Stop Analytics, read the end offsets (RB5), reset the three groups to the earliest offset.
+4. Rename the database to `_previous` (its remaining connections are ended first; a rename needs none), create the empty one, delete the leaderboard keys, start Analytics the way it ran.
+5. Wait until caught up (RB5), printing the progress.
+6. Compare (RB3, RB4). **Nothing missing, or `--accept-differences`:** drop `_previous`, exit 0. **Otherwise** put the old one back, exit 1.
+
+**Putting the old database back:** stop Analytics, **reset the three groups to the earliest offset**, drop the new database if it exists, rename `_previous` back, delete the leaderboard keys, start Analytics if it ran.
+- **Why the earliest offset:** the groups have moved past facts that only the new database saw. The old database's watermark skips what it has applied (`data-retention` DR6), so rereading everything
+  changes nothing and adds only what it missed. If the topic was recreated, the watermark belongs to the new life already, or is reset by TI4.
+- **One run at a time** per database (a lock file in `build/dev-stack/`; a killed run's lock is recognised by its process): a second run would take the first one's old database for a cut-off run's.
+- **Every step can be repeated.** `_previous` goes away only with the rename, so a second cut at any point leaves step 1 to do again. The old database is dropped in one place only: step 6, after the comparison.
+
+`DEV_STACK_DB=previous`, or a name ending in `_previous`, is refused, by `dev_stack.sh` too: its database would be another stack's marker.
+**`tools/dev_stack.sh start`** warns when `<database>_previous` exists: the dashboard may show a half-built database, run `tools/analytics_rebuild.sh`.
+
+### 10.3 Failure modes
+
+| # | Failure | Behaviour | Test (10.5) |
+|---|---|---|---|
+| F9 | The store is down and nothing is being uploaded | `StoreDown` after 5 minutes | promtool |
+| F10 | The store runs but hangs or refuses | `up` stays 1; as today, only `KafkaTierCopyFailing` sees it (S3 timeouts, 9.1) | existing |
+| F11 | A fact topic was recreated, `FactTopicRecreated` has long resolved, someone rebuilds | First offset 0, so the checks pass. The old rows are missing in the new database: put back, exit 1 | recreated |
+| F12 | As F11, with more new facts than were lost | The same: keys, not counts (RB3) | recreated |
+| F13 | The script is killed, at any point | The old database is whole, under one of its two names; the next run puts it back | interrupted |
+| F14 | The store or Kafka goes away during the replay | The consumer waits and goes on (F2). The store away for longer than 10 minutes: put back. Kafka itself away for that long: the groups cannot be reset, so nothing is stopped or put back, `_previous` stays and the message says to run the script again once Kafka is there | stub |
+| F15 | Facts arrive during the rebuild | The new database has them; after a put-back the old one reads them from the topic | Docker test |
+
+**Limits, accepted:** after a put-back the old database reads the topics from their start, the facts in S3 first. If the store is away just then, new facts wait until it is back (the script says so); nothing is lost. Two filled values that differ are not reported. They differ rightly when new facts arrived during the rebuild (a run moved on, a wallet changed). Dashboards show partial numbers during a
+rebuild, as today.
+
+### 10.4 Observability
+`StoreDown` joins the group `tiered-storage` in `infra/prometheus/alerts.yml`. Its text: no fact is lost, the disk grows, old facts cannot be read (a rebuild refuses or waits), check `docker compose ps seaweedfs` and its logs, never
+remove the volume `lakedata`. `FactTopicRecreated` stops saying that the script cannot tell that facts are missing: it now puts the old database back. No new metric, no dashboard.
+Prometheus runs under the profile `observability`, so without it there is no alert, as for all the others.
+
+### 10.5 Test plan
+- **promtool** (`alerts.test.yml`): `StoreDown` silent after 4 minutes, firing after 6, resolved when the store is back; a 2-minute restart never fires. The two `FactTopicRecreated` texts updated.
+- **Pins** (`TieredConfigTests`): the store's metrics port equals the Prometheus target and is not published.
+- **`tools/e2e.sh --check`** (stand-in for docker, no infrastructure): today's refusals stay; new ones: Analytics not running, a stack named `previous`. Then the order of the calls: `_previous` is never dropped before the comparison;
+  a missing key puts it back, and so does an emptied column; with `--accept-differences` it is dropped; an existing `_previous` is put back and nothing else happens; no progress puts it back.
+- **Docker test** (`Rpg.Analytics.Tests`): `OldDatabase_ReadFromTheStart_ChangesNothing_AndTakesWhatItMissed`: after a full projection the receipts are deleted (as retention does), new facts are published, the groups go back to the
+  earliest offset; the old rows are unchanged and the new facts are in. This is the claim the put-back rests on.
+- **Live, on a throwaway stack** (`DEV_STACK_DB=rebuild`, with a bot run's facts), results in 10.6:
+  1. *Normal:* exit 0, no `_previous` left, tables equal.
+  2. *Recreated:* one fact topic deleted and made again, more new facts published than it had; exit 1, the missing keys named, the old numbers back and the new facts in. Once with `run.facts` and a verified run
+     lost on floor 1 as the only run: only its emptied columns show the loss.
+  3. *Interrupted:* killed after the rename, and again during the replay; the next run puts the old database back both times.
+- The real dev database is not rebuilt. Clean-up of the throwaway stack only after the user's OK. Then the .NET suite and the e2e `analytics`; 2.3 and the script's header are brought up to date.
+
+### 10.6 As built
+- **Alert:** as RB1. `StoreDown` in `alerts.yml`, the job `seaweedfs`, the metrics port in compose; promtool cases and the pin `TheStoresMetricsPort_IsScraped_AndNotPublished`.
+- **Script:** `tools/analytics_rebuild.sh` as 10.2. The comparison streams each old table's keys and filled columns into a temporary table of the new database; a table without a primary key is compared by whole rows. A
+  table that is gone or has another primary key is reported with all its rows. `REBUILD_STALL_SECONDS` (600) is the limit of RB5. A `DEV_STACK_DB` over 40 letters is refused: Postgres cuts names at 63, and the marker with them.
+- **Found by the review and fixed:** two runs at once could have dropped both databases (now a lock whose takeover from a killed run is atomic, and `_previous` is looked for again right before the drop); `dev_stack.sh` still started a stack named `previous`; with Kafka away
+  the put-back stopped Analytics and got no further (F14 now says what happens); the warning of `dev_stack.sh start` did not show while Analytics ran; a group whose offsets could not be read for a moment counted as progress; one
+  failed question to Docker ended a replay (now five in a row); a rename whose answer was lost counted as failed; an unrelated topic without a leader, or missing topics, blocked the put-back; a failed restart was not reported; facts parked in the old database
+  could go with it unseen (RB4); other stacks and e2e looked for their databases through `rpg_analytics`, which a cut-off rebuild has renamed (now through `postgres`).
+- **Tests:** `PutBackTests` (Docker) and 23 cases in `tools/e2e.sh --check`, each on a copy of the script with stand-ins.
+- **Live (`DEV_STACK_DB=rebuild`, 2026-12-23):**
+  1. *Normal:* exit 0, every table identical (81 facts of real runs, with the final script; about 50 s).
+  2. *Recreated `run.facts`,* which held 3 facts of a verified run abandoned on floor 1, then 11 new ones: no row was missing, `runs: 1 rows lost a column` named it, exit 1, the old data identical. With `--accept-differences`
+     (the same report) the new one was kept.
+  3. *Recreated `run.actions`,* with a run played during the rebuild: 46 actions, 15 battles, 47 moves and 6 offers named as missing, exit 1; the old rows unchanged and the new run's action in the old database.
+  4. *Killed* after the rename, and again while Analytics replayed: `dev_stack.sh start` warned, the next run put the old database back, identical both times. Two runs at once: the second was refused.
+  5. *A fact parked in the old database only* was named as missing. `StoreDown` fired with the store stopped and cleared once it was back.
+- **Suites:** .NET 1807 of 1807 (before the last script changes; the tests that read the scripts again after them), the e2e `analytics`, promtool.
