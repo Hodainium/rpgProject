@@ -25,7 +25,7 @@ verdict, battle session, floor, wallet and current-run caches go. One migration 
 | RS10 | Rate limit on run reads | New bucket `reads` for `GET /api/v1/runs/{runId}` (it also matches `/runs/current`): capacity 30, refill 2 per s | A forged `minVersion` always reaches Postgres (F7). The game polls at 0.5 per s, so the bucket is four times what it needs |
 | RS11 | Durability and memory | No persistence (`--save "" --appendonly no`). `allkeys-lru` with 128 MB for Runs, Economy and Inbox; `volatile-ttl` with 64 MB for the gateway | A cold start is always correct. The presence sets have no TTL, so under pressure the gateway drops rate buckets (a refill), never presence |
 | RS12 | Exporter | **One** `redis-exporter` scraping the four instances (`/scrape?target=`), series labelled `service` | Roadmap says one each. This is the exporter's own multi-target mode: the same series, three containers fewer |
-| RS13 | Delivery | Four PRs (user, 2026-12-26), section 7 | Each can be reverted alone |
+| RS13 | Delivery | Five PRs (user, 2026-12-26), section 7 | Each can be reverted alone |
 | RS14 | Waiting at the stairs | **New (user, 2026-12-26): a versioned "not verified yet" entry**, `run:stairs:{runId}`, 10 s. A matching retry is answered 1107 from Redis; everything else goes to Postgres, which alone issues a seed (2.6). **The retry goes from 5 s to 2 s** (`GateRetryAfter`; user, 2026-12-26) | While its floor is unverified the game retries `POST /runs/{id}/floors/{n}`, and each retry takes the run's row lock (`FOR UPDATE`), which uploads and verdicts need too. Worst under load: slow verification means more waiting players |
 | RS15 ⚠ | Analytics' leaderboards | **A materialized view, `agg_leaderboards`**, refreshed every 60 s with the other views; Analytics' Redis code goes (user, 2026-12-26) | Only the staff dashboard reads these boards, every 60 s per open tab. Analytics' other reports already work this way. The full ranking already runs on every refresh to rebuild the Redis boards, so the view adds no work. The player-facing leaderboard is a later slice, in Challenges (roadmap 8b `leaderboards`) |
 | RS16 | `GET /wallet`'s history | **`Recent` (the last 20 ledger rows) leaves `WalletResponse`** (user, 2026-12-26). The history moves to `GET /api/v1/wallet/ledger`, the caller's own newest 20 rows, for the dev console | The Challenges and Inbox screens read only `gems`; the rows are read by the console's `server` and `wait` commands and by tests. The player's read becomes one lookup by primary key: `wallets` keeps the running balance, written in the ledger row's transaction |
@@ -204,7 +204,7 @@ One transaction may raise it more than once; only the order matters. The run id,
 
 **Economy, the pack openings index (PR 2):** creates `pack_openings_player_pack`, drops `pack_openings_player` (RS22).
 
-**Economy, `catalog_revision` (PR 3):** one row, `(id int PRIMARY KEY CHECK (id = 1), revision bigint NOT NULL)`, raised in the transaction of every
+**Economy, `catalog_revision` (PR 4):** one row, `(id int PRIMARY KEY CHECK (id = 1), revision bigint NOT NULL)`, raised in the transaction of every
 catalog, rate and pack type write. Its row lock puts publishes in order.
 
 **Analytics `0009_leaderboards.sql`:** `agg_leaderboards (board, scope, rank, player_id, run_id, value, achieved_at)`, the top 100 of every board and scope,
@@ -260,7 +260,7 @@ for a run in play, which readers never fill, so the roadmap's versioned delete m
 ### 3.7 Infrastructure and scripts
 | File | Change |
 |---|---|
-| `infra/docker-compose.yml` | New services with health checks: `gateway-redis` (core), `economy-redis` (profile `economy`), `inbox-redis` (profile `inbox`, PR 4); RS11's commands on all four; the `economy` and `inbox` containers point at their own; `analytics` loses its Redis |
+| `infra/docker-compose.yml` | New services with health checks: `gateway-redis` (core), `economy-redis` (profile `economy`), `inbox-redis` (profile `inbox`, PR 5); RS11's commands on all four; the `economy` and `inbox` containers point at their own; `analytics` loses its Redis |
 | `appsettings.Development.json` | Gateway :6380, Inbox :6381, Economy :6382; Analytics' Redis settings go |
 | `tools/dev_stack.sh` | Starts and waits for all four; `stop`, `status`; Analytics' key prefix goes |
 | `tools/e2e.sh` | Each service gets its own instance, the scenario's index 1-15 on all four, flushed at setup and at the end. Analytics' leak into the dev stack's index 0 (it gets no connection string today) ends with its Redis. `e2e redis-flush` flushes all four, `e2e redis-flush <service>` one |
@@ -330,7 +330,7 @@ combat, run-hash or replay golden may change; if one does, something is wrong.
 - **Godot, the poll:** `test_inbox`: 15 s, then 60 s after 2 min, 15 s again on return; the console reads the total from the mail list.
 - **Godot:** `test_run_completion` and `test_run_authority`: the highest version is sent, reset on a new run, and absent with an older server.
 - **Config pins:** no two services share a Redis address in compose, `appsettings` or `e2e.sh`; all four are scrape targets.
-- **e2e:** `redis_flush` (it plays to the run's end, where the cache hits are now; its `.metrics` file on the new names), `verify_redis_flush`, `completion_*`, `card_pack`, `economy_split`, `analytics`, `dashboard`; PR 4: the inbox scenarios.
+- **e2e:** `redis_flush` (it plays to the run's end, where the cache hits are now; its `.metrics` file on the new names), `verify_redis_flush`, `completion_*`, `card_pack`, `economy_split`, `analytics`, `dashboard`; PR 5: the inbox scenarios.
   This changes every scenario's wiring, so PR 1 runs the full batch once. After a run, index 0 of every instance holds no `e2e_` key.
 - **By hand, by Claude:** a smart-bot run of The Descent on the dev stack to its payout, with the hit ratios read in Grafana; then `economy-redis`
   stopped during a second run, which must finish.
@@ -341,11 +341,12 @@ combat, run-hash or replay golden may change; if one does, something is wrong.
 |---|---|---|
 | 1 | `feat/redis-per-service` | Analytics off Redis (RS15); the Runs, gateway and Economy instances, the shared `RedisConnection`, scripts, exporter, `RedisDown`, the Overview's per-service panels. Caches as today, moved. Full e2e batch |
 | 2 | `feat/cheaper-reads` | No Redis needed: the wallet's cache and history out (RS3, RS16), the pack count (RS20), the whole-table counts out (RS21), the two indexes (RS22, RS23) |
-| 3 | `feat/run-summary-cache` | `VersionedCache`, breaker, metrics; Runs migration 0029; the run summary; the stairs entry and its 2 s retry (RS14); the caches of RS7 and RS8 removed; the catalogs versioned, without a TTL (2.4); contract, client, `reads` bucket; the cache panels |
-| 4 | `feat/inbox-summary-cache` | `inbox-redis` with its wiring, scrape target and alert text; Inbox migration 0005; the summary's cache (RS17), the slower poll (RS18), `MailTotal` out (RS19); the Inbox cache panel; the Inbox rows of the docs |
+| 3 | `feat/run-summary-cache` | `VersionedCache`, breaker, metrics; Runs migration 0029; the run summary; the stairs entry and its 2 s retry (RS14); the caches of RS7 and RS8 removed; contract, client, `reads` bucket; the Runs cache panels |
+| 4 | `feat/catalog-cache` | On PR 3's `VersionedCache`: Economy's `catalog_revision`; the catalogs versioned, overwritten by a publish, without a TTL, one shared read when cold (2.4); `CatalogCache` out; the Economy cache panels |
+| 5 | `feat/inbox-summary-cache` | On PR 3's `VersionedCache`: `inbox-redis` with its wiring, scrape target and alert text; Inbox migration 0005; the summary's cache (RS17), the slower poll (RS18), `MailTotal` out (RS19); the Inbox cache panel; the Inbox rows of the docs |
 
 Each PR updates the docs it makes stale (system map, README, the `CLAUDE.md` rows and its Redis bullet). In PR 2, Economy is deployed before the client (RS20). In PR 3, either
-order of Runs and the client works (3.6). Reverting it leaves the column and trigger behind, which are harmless.
+order of Runs and the client works (3.6). PRs 4 and 5 need PR 3, not each other. Reverting it leaves the column and trigger behind, which are harmless.
 
 **Out of scope:** a player-facing leaderboard (roadmap 8b); Redis Cluster, Sentinel or replicas; TLS and passwords (127.0.0.1 only, as today); caching the collection (it also depends on run locks
 and pack retirements, which `account_version` does not cover); lock-free Postgres writes in Economy (offered, not chosen, user 2026-12-23).
