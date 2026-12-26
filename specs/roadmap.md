@@ -5,14 +5,15 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 
 ## Next up
 The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12). The table below is sorted by slice number, not by this order.
-1. **7d `tiered-storage`**
-2. **8a `redis-per-service`**
+1. **8a `redis-per-service`**
+2. **8b `leaderboards`**
 3. **8 `load-and-chaos`**
 4. **9 `ruleset-versioning`**
 5. **10 `cleanup`**
 
 Done since the last reorder: 4l `daily-challenges` (#161), 7 `live-dashboard` (#163, #164, follow-ups #165-#169), 7b
-`data-retention` (#175, #176, #178, #179), 7b2 `apache-kafka` (#183), 7b3 `topic-ids` (#186), 7b4 `api-gateway` (#189, #190) and 7c `data-lake` (#196, #198, #199).
+`data-retention` (#175, #176, #178, #179), 7b2 `apache-kafka` (#183), 7b3 `topic-ids` (#186), 7b4 `api-gateway` (#189, #190), 7c `data-lake` (#196, #198, #199) and
+7d `tiered-storage` (#202, #203, #204).
 Withdrawn: 7a `email-login` (2026-12-14, `specs/email-login.md` section W).
 
 (User, 2026-12-12, after 5k.) Design for 1: `specs/observability.md`, reviewed 2026-12-12, ready for `/implement`. Built and **awaiting the user's playtest**, any time alongside:
@@ -92,8 +93,9 @@ change log together.
 | 7b3. `topic-ids` | ✅ Done: merged #186 2026-12-16, synced: a `topic_id` per watermark row (four migrations), looked up on assignment, when offsets go backwards and on a partition's first message; a recreate is `topic_recreated` (alert `FactTopicRecreated`), an unknown id holds (`FactTopicIdUnknown`). Limits L4 (a refill outrunning a running consumer) and L5 (prefetched old-life messages after a running recreate) kept, prevented by L1 (`specs/topic-ids.md` 4, 9) | 2026-12-16 |
 | 7b4. `api-gateway` | ✅ Done, synced 2026-12-16: PR 1 merged #189 (the gateway on :5000, Runs trimmed and on :5600, the scripts, e2e `runs_slow_start` and `runs_down`; the full e2e batch and a bot run of The Descent through the gateway pass; spec section 8); PR 2 merged #190 (Grafana `gateway.json`, the Overview's gateway tiles, alerts `GatewayDown` and `GatewayUpstreamUnreachable` with promtool tests, the unavailable series created at 0 (D6), the docs; spec section 9) | |
 | 7c. `data-lake` | ↩ Built, then replaced and removed by 7d (2026-12-21): spec #195; PR 1 (the sink: SeaweedFS, Kafka Connect, `tools/lake.sh check`) merged #196 2026-12-18; PR 2 (the restore: `analytics_rebuild.sh --from-lake`) merged #198 2026-12-18; PR 3 (the 30-day retention: `tools/lake.sh expire` / `hold`; 30 days for every other topic too) merged #199 2026-12-19, and `expire` run on the dev stack | |
-| 7d. `tiered-storage` | 🚧 PR 1 merged #202 2026-12-21 (`specs/tiered-storage.md` section 9; the spike passed; the dev stack proof 6.4 passed 2026-12-21, the five real fact topics tiered), PR 2 merged #203 (the lake is gone; 9.4), PR 3 built 2026-12-23 on `feat/tiered-storage-rebuild` (section 10: the store-down alert, a rebuild that can be undone): Kafka's own tiered storage keeps every fact, the last 30 days on the broker's disk and the rest in S3 | |
-| 8a. `redis-per-service` | ⬜ Not started (2026-12-16, user: the first part of 8, before its load runs) | |
+| 7d. `tiered-storage` | ✅ Done: PR 1 merged #202 2026-12-21 (`specs/tiered-storage.md` section 9; the spike passed; the dev stack proof 6.4 passed 2026-12-21, the five real fact topics tiered), PR 2 merged #203 (the lake is gone; 9.4), PR 3 merged #204 2026-12-23 (section 10: the store-down alert, a rebuild that can be undone): Kafka's own tiered storage keeps every fact, the last 30 days on the broker's disk and the rest in S3 | 2026-12-23 |
+| 8a. `redis-per-service` | 📝 Spec written 2026-12-23, in review (`specs/redis-per-service.md`; it differs from the section below on Challenges, Analytics, the Inbox and `/runs/current`). The first part of 8, before its load runs (user, 2026-12-16) | |
+| 8b. `leaderboards` | ⬜ Not started (2026-12-26, user: after 8a, before 8's load runs) | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots; Redis per service added 2026-12-16, moved to 8a the same day). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22). **Owed from `tiered-storage`:** the time `tools/analytics_rebuild.sh` takes at volume, from S3 | |
 | 9. `ruleset-versioning` | ⬜ Not started | |
 | 10. `cleanup` | ⬜ Not started (collecting notes) | |
@@ -435,6 +437,7 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   the wallet and owned cards not cached. Replaces the Redis bullet added to 8 earlier the same day.
 - 2026-12-19: 7c `data-lake` merged (#196, #198, #199); every Kafka topic keeps 30 days (user; the plan said 7, for the fact topics only).
   Removed from "Next up", where 8a `redis-per-service` is next.
+- 2026-12-26: slice 8b `leaderboards` added after 8a and before 8 (user): player-facing, inside Challenges. Analytics' boards leave Redis in 8a.
 - 2026-12-20: slice 7d `tiered-storage` added before 8a (user): the history need not live outside Kafka, so Kafka's own tiered storage replaces
   the lake of 7c: no fact expires, and the sink, the check, the restore and the hold are no longer needed. The fact topics of the dev stack
   keep everything again until then.
@@ -1209,6 +1212,21 @@ service's memory pressure or a flush reaches the others.
 - **Grafana:** a hit ratio per cache, on the Overview and each team's dashboard, ready for 8's runs.
 Open for its spec: the TTLs, the Inbox summary, the read bucket's size, one instance per service or a shared one with
 ACL users per service if a reason appears.
+
+### 8b. `leaderboards`
+Added 2026-12-26 (user): a player-facing leaderboard, opened from the main menu.
+- **In the Challenges service** (user): it already faces players through the gateway and reads `run.verified`, which carries the status, moves, floor and
+  characters. Not a service of its own (too heavy for a few lists), and not Analytics, which stays internal (staff only, may lag or be rebuilt).
+- **Light version:** one table of each player's value per board, filled from the topic's history; one read (the top entries plus
+  the caller's own rank); a Leaderboard button and screen. No Redis at first: 8 measures it.
+- **Boards (user, 2026-12-26):** fewest moves, most clears, most damage done, most healing done, most enemy kills, most boss kills. No deepest floor.
+  - Moves and clears: from `RunVerified`. Kills and boss kills: the run stats `Stat.Enemies.Defeated` and `Stat.Bosses.Defeated` on `ActionVerified`
+    (since 4l; older facts carry none).
+  - **Damage and healing are in no fact today:** two new run stats, reported by the verifier's replay as the others are (4l), counted from the release on.
+- Analytics keeps its own boards for the staff dashboard, as a materialized view (8a, RS15).
+Open for its spec: whether damage, healing and kills are lifetime totals or the best single run; whether overkill and overhealing count; whether boards
+are also per character (the run stats are per party); which name players see (the username is also the sign-in name, `specs/email-login.md` section W), where Challenges gets it, the
+filling of history beside the existing consumer group (which counts only from its cutover), ruleset changes, the gateway's rate limit.
 
 ### 8. `load-and-chaos`
 Locust profiles (`/stress`); scripted chaos runs for scenarios 2, 3, 4; **scenario 7** (spike → backpressure →
