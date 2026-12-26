@@ -337,6 +337,10 @@ combat, run-hash or replay golden may change; if one does, something is wrong.
 
 ## 7. Delivery
 
+**Approval before each PR (user, 2026-12-26).** Before any code of a PR is written, Claude explains the change to the user and waits for a clear yes:
+what happens today, what will change (queries, keys, contracts, screens), what the player notices, the risks, and anything found that differs from this spec.
+Approving this spec, or an earlier PR, does not approve the next one. A PR the user turns down or changes is updated here first.
+
 | PR | Branch | Content |
 |---|---|---|
 | 1 | `feat/redis-per-service` | Analytics off Redis (RS15); the Runs, gateway and Economy instances, the shared `RedisConnection`, scripts, exporter, `RedisDown`, the Overview's per-service panels. Caches as today, moved. Full e2e batch |
@@ -346,7 +350,7 @@ combat, run-hash or replay golden may change; if one does, something is wrong.
 | 5 | `feat/inbox-summary-cache` | On PR 3's `VersionedCache`: `inbox-redis` with its wiring, scrape target and alert text; Inbox migration 0005; the summary's cache (RS17), the slower poll (RS18), `MailTotal` out (RS19); the Inbox cache panel; the Inbox rows of the docs |
 
 Each PR updates the docs it makes stale (system map, README, the `CLAUDE.md` rows and its Redis bullet). In PR 2, Economy is deployed before the client (RS20). In PR 3, either
-order of Runs and the client works (3.6). PRs 4 and 5 need PR 3, not each other. Reverting it leaves the column and trigger behind, which are harmless.
+order of Runs and the client works (3.6). PRs 4 and 5 need PR 3, not each other. Reverting PR 3 leaves the column and trigger behind, which are harmless.
 
 **Out of scope:** a player-facing leaderboard (roadmap 8b); Redis Cluster, Sentinel or replicas; TLS and passwords (127.0.0.1 only, as today); caching the collection (it also depends on run locks
 and pack retirements, which `account_version` does not cover); lock-free Postgres writes in Economy (offered, not chosen, user 2026-12-23).
