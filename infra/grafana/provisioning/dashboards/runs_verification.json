@@ -634,44 +634,14 @@
       }
     },
     {
-      "id": 55,
-      "type": "timeseries",
-      "title": "Read model: reads by source and Redis errors (per second)",
-      "description": "Run and battle reads answered from Redis, from Postgres (a miss) or missing; Redis operations of the API that failed and fell back (acceptance scenario 4: a flush shows as postgres reads, never as errors to players).",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 97
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (entity, source) (rate(rpg_cache_reads_total[1m]))",
-          "legendFormat": "{{entity}} from {{source}}"
-        },
-        {
-          "refId": "B",
-          "expr": "sum by (operation) (rate(rpg_cache_errors_total{job=\"rpg-game-server-api\"}[1m]))",
-          "legendFormat": "Redis error: {{operation}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      }
-    },
-    {
       "id": 56,
       "type": "timeseries",
       "title": "Dependency health",
       "description": "The API's health checks (1 healthy, 0.5 degraded, 0 unhealthy). The requests forwarded to each service are the gateway's since spec api-gateway: see the Gateway dashboard.",
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
+        "w": 24,
+        "x": 0,
         "y": 97
       },
       "targets": [

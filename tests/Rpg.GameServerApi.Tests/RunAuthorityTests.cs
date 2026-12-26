@@ -7,7 +7,6 @@ using Rpg.Contracts.Serialization;
 using Rpg.GameServerApi.Battle;
 using Rpg.GameServerApi.Tests.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
-using StackExchange.Redis;
 using static Rpg.GameServerApi.Tests.RunTests;
 
 namespace Rpg.GameServerApi.Tests;
@@ -371,7 +370,6 @@ public class RunAuthorityTests(StackFixture stack)
     public async Task Actions_Battle_CreatesSession()
     {
         await using var factory = await ApiFactory.RunsAsync(stack);
-        await ReadyProbe.WaitUntilAsync(factory.CreateClient(), r => r.StatusOf("redis") == "Healthy");
         var alice = await ClientAsync(factory, "alice");
         var bob = await ClientAsync(factory, "bob");
         var run = await alice.StartFencedRunAsync(Start, Ct);
@@ -380,7 +378,7 @@ public class RunAuthorityTests(StackFixture stack)
         await alice.SendActionsAsync(run.RunId, RunLog.Batch(battle), Ct);  // re-upload maps to the same row
 
         var session = await alice.GetBattleAsync(run.RunId, 2, Ct);
-        var cached = await alice.GetBattleAsync(run.RunId, 2, Ct);
+        var again = await alice.GetBattleAsync(run.RunId, 2, Ct);
         var reused = await Assert.ThrowsAsync<GameServerApiException>(() => alice.SendActionsAsync(run.RunId,
             RunLog.Batch(RunLog.Battle(run.RunId, 3, cell: 5)), Ct));  // the same battle id at another seq
         var notABattle = await Assert.ThrowsAsync<GameServerApiException>(() => alice.GetBattleAsync(run.RunId, 1, Ct));
@@ -392,17 +390,12 @@ public class RunAuthorityTests(StackFixture stack)
         Assert.Equal(Rpg.Contracts.Battle.BattleSessionStatus.Submitted, session.Status);
         Assert.Equal(JsonSerializer.Serialize(battle.Action.Battle.Conditions, RpgJson.Options),
             JsonSerializer.Serialize(session.Conditions, RpgJson.Options));
-        Assert.Equal(JsonSerializer.Serialize(session, RpgJson.Options), JsonSerializer.Serialize(cached, RpgJson.Options));
+        Assert.Equal(JsonSerializer.Serialize(session, RpgJson.Options), JsonSerializer.Serialize(again, RpgJson.Options));
         Assert.Equal(ApiErrors.SequenceConflict, reused.ErrorCode);
         Assert.Equal(HttpStatusCode.NotFound, notABattle.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, otherPlayer.StatusCode);
         Assert.Equal(1L, await ScalarAsync(factory,
             $"SELECT count(*) FROM battle_sessions WHERE run_id = '{run.RunId}' AND seed = 1234567890123"));
-        var redis = await ConnectionMultiplexer.ConnectAsync(stack.RedisConnectionString);
-        Assert.True(await redis.GetDatabase().KeyExistsAsync(BattleSessionCache.Key(Guid.Parse(run.RunId), 2)));
-        var metrics = await PollMetricsAsync(factory, text => text.Contains("rpg_battles_submitted_total"));
-        // Alice's second read, and Bob's 404 straight from the cached owner.
-        Assert.Equal("2", Labeled(metrics, "rpg_cache_reads_total", "entity=\"battle\"", "source=\"redis\""));
     }
 
     [Fact]

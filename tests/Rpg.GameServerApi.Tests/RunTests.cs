@@ -9,13 +9,12 @@ using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Runs;
 using Rpg.GameServerApi.Runs;
 using Rpg.GameServerApi.Tests.Infrastructure;
-using StackExchange.Redis;
 
 namespace Rpg.GameServerApi.Tests;
 
 /// <summary>
 /// Spec server-authority Part A, section 4 (failure modes) and 6 (server and client tests): runs, floor seeds, the
-/// run read model and its Redis cache (scenario 4), through the real Rpg.Client against the real server with dev
+/// run read model, through the real Rpg.Client against the real server with dev
 /// tokens. Every test gets a database of its own. No actions are uploaded here, so the stairs go after seq 0.
 /// </summary>
 [Collection(StackCollection.Name)]
@@ -54,7 +53,7 @@ public class RunTests(StackFixture stack)
         var client = await ClientAsync(factory, "alice");
 
         var first = await client.StartFencedRunAsync(Start, Ct);
-        var firstBefore = await client.GetRunAsync(first.RunId, Ct);  // cached, so the start must delete it
+        var firstBefore = await client.GetRunAsync(first.RunId, Ct);
         var second = await client.StartFencedRunAsync(Start, Ct);
 
         var firstAfter = await client.GetRunAsync(first.RunId, Ct);
@@ -67,8 +66,7 @@ public class RunTests(StackFixture stack)
     }
 
     /// <summary>
-    /// Test isolation: factories share one Redis, so "alice" must be a different player in each, or one test's cached current run
-    /// shows up in the next (it did, in an order that follows the test assembly's path).
+    /// Test isolation: "alice" is a different player in each factory.
     /// </summary>
     [Fact]
     public async Task ThePlayerOfOneFactory_IsNotThePlayerOfAnother()
@@ -76,8 +74,7 @@ public class RunTests(StackFixture stack)
         await using var first = await ApiFactory.RunsAsync(stack);
         var alice = await ClientAsync(first, "alice");
         var run = await alice.StartFencedRunAsync(Start, Ct);
-        Assert.Equal(run.RunId, (await alice.GetCurrentRunAsync(Ct))?.RunId);   // the pointer, cached in the shared Redis
-        await alice.GetRunAsync(run.RunId, Ct);                                    // and the summary
+        Assert.Equal(run.RunId, (await alice.GetCurrentRunAsync(Ct))?.RunId);
 
         await using var second = await ApiFactory.RunsAsync(stack);
 
@@ -117,7 +114,7 @@ public class RunTests(StackFixture stack)
     }
 
     [Fact]
-    public async Task FloorSeed_NextFloor_IssuedAndBecomesCurrent()
+    public async Task FloorSeed_NextFloor_IssuedOnceVerified()
     {
         await using var factory = await ApiFactory.RunsAsync(stack);
         var client = await ClientAsync(factory, "alice");
@@ -188,7 +185,7 @@ public class RunTests(StackFixture stack)
         var alice = await ClientAsync(factory, "alice");
         var bob = await ClientAsync(factory, "bob");
         var run = await alice.StartFencedRunAsync(Start, Ct);
-        await alice.GetRunAsync(run.RunId, Ct);  // cached: the cached copy must not leak either
+        await alice.GetRunAsync(run.RunId, Ct);
 
         var read = await Assert.ThrowsAsync<GameServerApiException>(() => bob.GetRunAsync(run.RunId, Ct));
         var stairs = await Assert.ThrowsAsync<GameServerApiException>(() => bob.GetFloorSeedAsync(run.RunId, 1, Stairs, Ct));
@@ -237,70 +234,9 @@ public class RunTests(StackFixture stack)
     }
 
     [Fact]
-    public async Task Cache_WriteDeletesKey_NextReadIsFresh()
-    {
-        await using var factory = await ApiFactory.RunsAsync(stack);
-        var client = await ClientAsync(factory, "alice");
-        var run = await client.StartFencedRunAsync(Start, Ct);
-        var redis = await RedisAsync();
-        var key = RunSummaryCache.SummaryKey(Guid.Parse(run.RunId));
-
-        await client.GetRunAsync(run.RunId, Ct);
-        var filled = await redis.GetDatabase().KeyExistsAsync(key);
-        await GateOpenAsync(factory, run.RunId);
-        await client.GetFloorSeedAsync(run.RunId, 1, Stairs, Ct);
-        var afterWrite = await redis.GetDatabase().KeyExistsAsync(key);
-        var fresh = await client.GetRunAsync(run.RunId, Ct);
-
-        Assert.True(filled, "a read fills the cache");
-        Assert.False(afterWrite, "a write deletes the key, never sets it");
-        Assert.Equal(1, fresh.CurrentFloor);
-        Assert.True(await redis.GetDatabase().KeyExistsAsync(key), "the next read re-fills it");
-        Assert.InRange((await redis.GetDatabase().KeyTimeToLiveAsync(key))!.Value, TimeSpan.FromMinutes(29),
-            RunSummaryCache.Ttl);
-    }
-
-    [Fact]
-    public async Task RedisFlushed_ReadFallsBackToPostgres()
-    {
-        await using var factory = await ApiFactory.RunsAsync(stack);
-        var client = await ClientAsync(factory, "alice");
-        var run = await client.StartFencedRunAsync(Start, Ct);
-        await GateOpenAsync(factory, run.RunId);
-        await client.GetFloorSeedAsync(run.RunId, 1, Stairs, Ct);
-        var before = await client.GetRunAsync(run.RunId, Ct);
-        var current = await client.GetCurrentRunAsync(Ct);
-        var redis = await RedisAsync();
-
-        await redis.GetServers().Single().FlushDatabaseAsync();
-
-        Assert.Equal(before, await client.GetRunAsync(run.RunId, Ct));
-        Assert.Equal(current, await client.GetCurrentRunAsync(Ct));
-        Assert.True(await redis.GetDatabase().KeyExistsAsync(RunSummaryCache.SummaryKey(Guid.Parse(run.RunId))));
-    }
-
-    [Fact]
-    public async Task RedisDown_WritesStillSucceed()
-    {
-        await using var factory = await ApiFactory.RunsAsync(stack, redis: StackFixture.Unreachable.Redis);
-        var client = await ClientAsync(factory, "alice");
-
-        var first = await client.StartFencedRunAsync(Start, Ct);
-        var second = await client.StartFencedRunAsync(Start, Ct);
-        await GateOpenAsync(factory, second.RunId);
-        var floor = await client.GetFloorSeedAsync(second.RunId, 1, Stairs, Ct);
-
-        Assert.Equal(RunStatus.Abandoned, (await client.GetRunAsync(first.RunId, Ct)).Status);
-        Assert.Equal(1, (await client.GetCurrentRunAsync(Ct))?.CurrentFloor);
-        Assert.Equal(1, floor.Floor);
-        var metrics = await factory.CreateClient().GetStringAsync("/metrics", Ct);
-        Assert.Contains("rpg_cache_errors_total{", metrics);
-    }
-
-    [Fact]
     public async Task StartRun_PostgresDown_Returns503()
     {
-        await using var factory = new ApiFactory(StackFixture.Unreachable.Postgres, stack.RedisConnectionString,
+        await using var factory = new ApiFactory(StackFixture.Unreachable.Postgres,
             stack.KafkaBootstrap, "Development");
         var http = factory.CreateClient();
         http.DefaultRequestHeaders.Authorization = new("Bearer", Token(factory, "alice"));
@@ -349,7 +285,7 @@ public class RunTests(StackFixture stack)
         var live = await client.StartFencedRunAsync(Start, Ct);
         await GateOpenAsync(factory, live.RunId);
         await client.GetFloorSeedAsync(live.RunId, 1, Stairs, Ct);
-        await client.GetFloorSeedAsync(live.RunId, 1, Stairs, Ct);
+        await client.GetFloorSeedAsync(live.RunId, 1, new FloorSeedRequest(), Ct);   // without AfterSeq: not the stairs
         await client.GetFloorSeedAsync(live.RunId, 3, Stairs, Ct).ContinueWith(_ => { }, Ct);
 
         var metrics = await PollMetricsAsync(factory, text => text.Contains("rpg_runs_in_progress"));
@@ -370,12 +306,12 @@ public class RunTests(StackFixture stack)
             .FirstOrDefault();
 
     [Fact]
-    public async Task Traces_IncludeRedisAndNpgsqlSpans()
+    public async Task Traces_IncludeNpgsqlSpans()
     {
         var sources = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
         using var listener = new ActivityListener
         {
-            ShouldListenTo = source => source.Name.Contains("StackExchangeRedis") || source.Name == "Npgsql",
+            ShouldListenTo = source => source.Name == "Npgsql",
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
             ActivityStopped = activity => sources[activity.Source.Name] = true,
         };
@@ -384,15 +320,8 @@ public class RunTests(StackFixture stack)
         var client = await ClientAsync(factory, "alice");
         var run = await client.StartFencedRunAsync(Start, Ct);
 
-        // Redis commands are drained from the profiling session on an interval: keep reading until a span shows.
-        var deadline = Stopwatch.StartNew();
-        while (!sources.Keys.Any(name => name.Contains("StackExchangeRedis")) && deadline.Elapsed < TimeSpan.FromSeconds(20))
-        {
-            await client.GetRunAsync(run.RunId, Ct);
-            await Task.Delay(500, Ct);
-        }
+        await client.GetRunAsync(run.RunId, Ct);
 
-        Assert.Contains(sources.Keys, name => name.Contains("StackExchangeRedis"));
         Assert.Contains("Npgsql", sources.Keys);
     }
 
@@ -407,14 +336,20 @@ public class RunTests(StackFixture stack)
         new(factory.Services.GetRequiredService<IOptions<SeedOptions>>());
 
     /// <summary>
-    /// Marks every issued floor of the run verified. The seed and stairs tests here are about seeds and ordering, not about
-    /// verification; the gate itself (1107) is tested in RunVerifyTests.
+    /// What the upload of <c>next_floor</c> and the verdict that verifies the floor leave behind (spec read-optimization 2.6): the
+    /// current floor verified, the next one stored with its seed and current. The seed and stairs tests here are about seeds and
+    /// ordering; the gate itself (1107) is tested in RunVerifyTests, the verdict in Rpg.VerifierWorker.Tests.
     /// </summary>
     internal static async Task GateOpenAsync(ApiFactory factory, string runId)
     {
-        await using var command = factory.Services.GetRequiredService<Npgsql.NpgsqlDataSource>()
-            .CreateCommand($"UPDATE run_floors SET verified_at = now() WHERE run_id = '{runId}'");
-        await command.ExecuteNonQueryAsync(Ct);
+        var next = (int)await ScalarAsync(factory, $"SELECT current_floor::bigint + 1 FROM runs WHERE run_id = '{runId}'");
+        await ExecuteAsync(factory,
+            $"""
+             INSERT INTO run_floors (run_id, floor, floor_seed, issued_at)
+             VALUES ('{runId}', {next}, {Seeds(factory).Derive(Guid.Parse(runId), next)}, now()) ON CONFLICT DO NOTHING;
+             UPDATE run_floors SET verified_at = now() WHERE run_id = '{runId}' AND floor < {next};
+             UPDATE runs SET current_floor = {next} WHERE run_id = '{runId}';
+             """);
     }
 
     internal static async Task ExecuteAsync(ApiFactory factory, string sql)
@@ -432,9 +367,6 @@ public class RunTests(StackFixture stack)
         await using var command = factory.Services.GetRequiredService<NpgsqlDataSource>().CreateCommand(sql);
         return (long)(await command.ExecuteScalarAsync(Ct))!;
     }
-
-    private async Task<ConnectionMultiplexer> RedisAsync() =>
-        await ConnectionMultiplexer.ConnectAsync(stack.RedisConnectionString + ",allowAdmin=true");
 
     /// <summary>Gauges appear after their first observation, counters after the first scrape; poll briefly.</summary>
     internal static async Task<string> PollMetricsAsync(ApiFactory factory, Func<string, bool> ready)

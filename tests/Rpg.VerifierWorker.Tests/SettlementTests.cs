@@ -302,21 +302,6 @@ public class SettlementTests(Stack stack)
     }
 
     [Fact]
-    public async Task APostCommitFailure_NeverChangesTheDecision_OrTheMoney()
-    {
-        await using var worker = await CreateAsync(stack);
-        var battle = await worker.SeedAsync();
-        worker.Runner.Handler = (_, _) => Task.FromResult(FakeReplayRunner.Verified(battle.BattleId, BossFacts("warrior")));
-        // The cached session cannot be built from these conditions: the post-commit work throws.
-        await worker.ExecuteAsync("UPDATE battle_sessions SET conditions = '{\"battleId\": 5}'::jsonb WHERE battle_id = $1", battle.BattleId);
-
-        var decision = await worker.Processor.ProcessAsync(JobOf(battle), Ct);
-
-        Assert.Equal("verified", decision.Result);  // F16
-        Assert.Equal(10, await worker.Economy.ScalarAsync<int>("SELECT gems::int FROM wallets WHERE player_id = $1", battle.PlayerId));
-    }
-
-    [Fact]
     public async Task RandomInterleavings_KeepTheLedgerEqualToTheWallet_AndEveryFactOnce()
     {
         await using var worker = await CreateAsync(stack);

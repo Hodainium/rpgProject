@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Spec battle-verify 3.7: what the API (publisher, sweeper) and the verifier worker share: the Kafka job topics and
-       message handling for verify jobs (spec kafka-jobs), and the cached battle shape. No game logic; Rpg.Contracts holds the wire records. -->
+       message handling for verify jobs (spec kafka-jobs), and the stored battle shape. No game logic; Rpg.Contracts holds the wire records. -->
   <ItemGroup>
     <ProjectReference Include="..\Rpg.Contracts\Rpg.Contracts.csproj" />
     <!-- Spec economy-split E14: the Kafka settings, the outbox writer and the fact ids' namespace are shared hosting. -->

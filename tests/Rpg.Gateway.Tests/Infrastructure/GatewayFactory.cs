@@ -124,7 +124,7 @@ public sealed class GatewayFactory : WebApplicationFactory<Program>
                 values[$"ReverseProxy:Clusters:{cluster}:Destinations:main:Address"] = address;
             }
 
-            foreach (var bucket in new[] { "actions", "runs", "floors" })
+            foreach (var bucket in new[] { "actions", "runs", "floors", "reads" })
             {
                 values[$"RateLimit:Buckets:{bucket}:Capacity"] = "100000";
                 values[$"RateLimit:Buckets:{bucket}:RefillPerSecond"] = "100000";

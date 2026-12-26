@@ -1,0 +1,18 @@
+# Spec read-optimization 2.6: a run with a rest stop between floors (The Descent), on the real content with the real verifier. The
+# client loses its save right after the rest stop: the server rebuilds the run from its log onto floor 1, at the same state hash
+# (`server resume` fails otherwise). The run plays on, and no step is rejected.
+#! worker
+#! content real
+#! env Monitors__Interval=00:00:01
+new demo.character.warrior,demo.character.cleric,demo.character.arcanist,demo.character.bard run=demo.run.descent
+wait run
+autorun policy=smart bot=smart
+wait floor 1 240
+server forget
+server resume
+expect server.resumes 1
+expect floor 1
+server check
+autorun policy=smart bot=smart
+wait verdict all 300
+server steps

@@ -34,8 +34,6 @@ builder.Services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = false
 builder.Services.AddSingleton(sp => NpgsqlDataSource.Create(
     sp.GetRequiredService<IConfiguration>().GetConnectionString("Postgres")
     ?? throw new InvalidOperationException("ConnectionStrings:Postgres is not configured.")));
-builder.Services.AddSingleton<RedisConnection>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<RedisConnection>());
 // Spec kafka-jobs: the verification jobs' broker (Apache Kafka; spec apache-kafka).
 builder.Services.AddOptions<KafkaOptions>().BindConfiguration(KafkaOptions.Section);
 builder.Services.AddSingleton<KafkaConnection>();
@@ -52,7 +50,6 @@ builder.Services.AddHostedService<Rpg.Hosting.Migrations.StartupMigration<Migrat
 builder.Services.AddSingleton<FloorSeeds>();
 builder.Services.AddSingleton<RulesetPolicy>();
 builder.Services.AddSingleton<RunStore>();
-builder.Services.AddSingleton<RunSummaryCache>();
 builder.Services.AddOptions<MonitorOptions>().BindConfiguration(MonitorOptions.Section);
 builder.Services.AddHostedService<RunsInProgressMonitor>();
 
@@ -62,7 +59,6 @@ builder.Services.AddSingleton<IAuthMetrics>(sp => sp.GetRequiredService<RpgMetri
 builder.Services.AddPlayerAuth();
 builder.Services.AddOptions<RunOptions>().BindConfiguration(RunOptions.Section);
 builder.Services.AddOptions<RunVerifyOptions>().BindConfiguration(RunVerifyOptions.Section);
-builder.Services.AddSingleton<BattleSessionCache>();
 // Slice 3 (spec battle-verify): the queue and backlog gauges. Slice 4 (spec settlement-outbox): the outbox relay carries
 // verify jobs to Kafka (spec kafka-jobs; its only job since spec drop-kafka); the wallet read model.
 builder.Services.AddSingleton<BattleVerifyMonitor>();
@@ -97,11 +93,10 @@ builder.Services.AddRunRetention();
 // Spec upload-compression: request decompression and per-endpoint body limits.
 builder.Services.AddUploads();
 
-// Readiness policy (spec project-skeleton, section 4): Postgres and Kafka are required, Redis only degrades.
+// Readiness policy (spec project-skeleton, section 4): Postgres and Kafka are required (no Redis since spec read-optimization RS8).
 string[] ready = [HealthEndpoints.ReadyTag];
 builder.Services.AddHealthChecks()
     .AddCheck<PostgresHealthCheck>("postgres", HealthStatus.Unhealthy, ready, TimeSpan.FromSeconds(2))
-    .AddCheck<RedisHealthCheck>("redis", HealthStatus.Degraded, ready, TimeSpan.FromSeconds(1))
     .AddCheck<KafkaHealthCheck>("kafka", HealthStatus.Unhealthy, ready, TimeSpan.FromSeconds(1));
 builder.Services.Configure<HealthCheckPublisherOptions>(o =>
 {
@@ -121,11 +116,7 @@ builder.AddRpgTelemetry(BuildInfo.ServiceName,
         .AddHttpClientInstrumentation()
         .AddSource(OutboxRelay.Source.Name)
         .AddSource(VerdictConsumerOptions.Source.Name)
-        .AddSource("Npgsql")  // Npgsql's built-in ActivitySource
-        // Spec server-authority 5: Redis spans. The multiplexer connects in the background, so attach it then.
-        .AddRedisInstrumentation()
-        .ConfigureRedisInstrumentation((sp, instrumentation) =>
-            sp.GetRequiredService<RedisConnection>().WhenConnected(m => instrumentation.AddConnection(m))),
+        .AddSource("Npgsql"),  // Npgsql's built-in ActivitySource
     serviceVersion: buildInfo.Version);
 
 var app = builder.Build();

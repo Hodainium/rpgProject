@@ -19,7 +19,7 @@ public static class HealthEndpoints
             {
                 Predicate = check => check.Tags.Contains(ReadyTag),
                 ResponseWriter = WriteReportAsync,
-                // Defaults made explicit: Degraded still serves traffic (Redis down must not take the API out).
+                // Defaults made explicit: Degraded still serves traffic (no check reports it today).
                 ResultStatusCodes =
                 {
                     [HealthStatus.Healthy] = StatusCodes.Status200OK,

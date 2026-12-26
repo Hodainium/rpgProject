@@ -22,28 +22,6 @@ public sealed class PostgresHealthCheck(NpgsqlDataSource dataSource) : IHealthCh
     }
 }
 
-/// <summary>Redis is never the source of correctness: registered with failureStatus Degraded.</summary>
-public sealed class RedisHealthCheck(RedisConnection redis) : IHealthCheck
-{
-    public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
-    {
-        if (redis.Multiplexer is not { IsConnected: true } multiplexer)
-        {
-            return new HealthCheckResult(context.Registration.FailureStatus, "Redis not connected.");
-        }
-
-        try
-        {
-            await multiplexer.GetDatabase().PingAsync().WaitAsync(ct);
-            return HealthCheckResult.Healthy();
-        }
-        catch (Exception ex)
-        {
-            return new HealthCheckResult(context.Registration.FailureStatus, "Redis PING failed.", ex);
-        }
-    }
-}
-
 /// <summary>
 /// Spec kafka-jobs 6: verification can't proceed without the broker. Kafka is pull based and has no connection to watch,
 /// so the check reads the connection's last metadata answer (refreshed every 2 s) and whether the job topics were created at

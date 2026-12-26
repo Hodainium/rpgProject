@@ -12,11 +12,10 @@ namespace Rpg.GameServerApi.Runs.Steps;
 /// by the host, and the results already committed are found decided (<c>duplicate</c>). An unreadable result is poison and
 /// parks at once (a <see cref="System.Text.Json.JsonException"/>).
 /// </summary>
-public sealed class VerdictConsumer(VerdictApplier applier, VerdictCache cache) : IFactHandler
+public sealed class VerdictConsumer(VerdictApplier applier) : IFactHandler
 {
     public async Task<IReadOnlyList<string>> HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct)
     {
-        cache.BeginBatch();   // the per-batch Redis breaker closes again (VerdictCache)
         var results = new List<string>(batch.Count);
         foreach (var message in batch)
         {
@@ -31,7 +30,6 @@ public sealed class VerdictConsumer(VerdictApplier applier, VerdictCache cache) 
     public async Task<FactHandled> HandleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, FactMessage message,
         CancellationToken ct)
     {
-        cache.BeginBatch();   // one message is its own batch here (the host's retry after a failed batch, and the redrive)
         var result = VerifyKafka.ParseResult(message.Value);
         var applied = await applier.ApplyInAsync(connection, transaction, result, ct);
         return new FactHandled(applied.Result == "duplicate" ? FactResults.Duplicate : FactResults.Processed,

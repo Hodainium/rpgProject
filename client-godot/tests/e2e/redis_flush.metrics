@@ -1,2 +1,1 @@
-rpg_cache_reads_total\{[^}]*source="redis"
-rpg_cache_reads_total\{[^}]*source="postgres"
+! rpg_cache_(reads|errors)_total

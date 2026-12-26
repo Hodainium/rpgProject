@@ -1,10 +1,7 @@
 using System.Diagnostics;
-using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Npgsql;
-using Rpg.Contracts.Battle;
 using Rpg.Contracts.Runs;
-using Rpg.Contracts.Serialization;
 using Rpg.GameServerApi.Migrations;
 using Rpg.GameServerApi.Observability;
 using Rpg.Verification;
@@ -14,16 +11,16 @@ namespace Rpg.GameServerApi.Runs.Steps;
 
 /// <param name="Result">The <c>rpg_verdict_apply_seconds</c> label: the aggregator's result (advanced | waiting | rolled_back |
 /// rejected | won | noop), or duplicate | dead_lettered | stale | unknown_step.</param>
-/// <param name="AfterCommit">The best-effort work once the transaction committed (metrics, Redis); null when nothing changed.</param>
+/// <param name="AfterCommit">The best-effort work once the transaction committed (metrics); null when nothing changed.</param>
 public sealed record VerdictApplied(string Result, Func<CancellationToken, Task>? AfterCommit = null);
 
 /// <summary>
 /// Applies one worker result (spec economy-split E5, 2.1): a verdict is the guarded step update, the battles' verdicts, the
 /// genesis or verified snapshot and the aggregator (and with it the run facts), in one transaction; a dead-letter result
 /// marks the step. Idempotent by step: a second copy finds it decided and is a <c>duplicate</c>. After the commit, the
-/// metrics and the Redis invalidations (fail open), as the worker did them before.
+/// metrics; nothing is cached (spec read-optimization 2.1).
 /// </summary>
-public sealed class VerdictApplier(NpgsqlDataSource dataSource, MigrationRunner migrations, VerdictCache cache, RpgMetrics metrics,
+public sealed class VerdictApplier(NpgsqlDataSource dataSource, MigrationRunner migrations, RpgMetrics metrics,
     IOptions<RunVerifyOptions> verify, TimeProvider clock, ILogger<VerdictApplier> logger)
 {
     /// <summary>Tests: runs between the commit and the return, where the consumer could die before its offset commit.</summary>
@@ -107,7 +104,7 @@ public sealed class VerdictApplier(NpgsqlDataSource dataSource, MigrationRunner 
             return new VerdictApplied("duplicate");
         }
 
-        return new VerdictApplied(commit.Aggregate?.Result ?? "noop", innerCt => AfterVerdictAsync(step, verdict, commit, now, innerCt));
+        return new VerdictApplied(commit.Aggregate?.Result ?? "noop", _ => AfterVerdict(step, commit, now));
     }
 
     /// <summary>The best-effort work after the caller's commit: nothing here may change the outcome.</summary>
@@ -129,7 +126,7 @@ public sealed class VerdictApplier(NpgsqlDataSource dataSource, MigrationRunner 
         }
     }
 
-    private async Task AfterVerdictAsync(StepRow step, StepVerdict verdict, StepCommit commit, DateTimeOffset now, CancellationToken ct)
+    private Task AfterVerdict(StepRow step, StepCommit commit, DateTimeOffset now)
     {
         metrics.StepQueueWait(now - step.CreatedAt);
         metrics.VerifyEndToEnd(step.Kind, now - step.CreatedAt);
@@ -151,40 +148,8 @@ public sealed class VerdictApplier(NpgsqlDataSource dataSource, MigrationRunner 
                     metrics.RunVerdict("rejected");
                 }
             }
-
-            if (aggregate.Changed || commit.Battles.Count > 0 || step.Kind == "genesis")
-            {
-                if (!await cache.InvalidateRunAsync(step.RunId, step.PlayerId, floors: aggregate.Result is "rolled_back" or "rejected"
-                        || aggregate.FloorsVerified > 0))
-                {
-                    metrics.CacheError("delete");
-                }
-            }
         }
 
-        // A rollback in this commit voided every battle past its checkpoint (spec run-verify 2.4), including battles of this very
-        // step: never cache a verdict for one, and drop what is cached for the voided seqs.
-        var rolledBackTo = commit.Aggregate is { Result: "rolled_back" or "rejected" } rolled ? rolled.VerifiedSeq : int.MaxValue;
-        if (commit.Aggregate?.VoidedBattleSeqs is { Count: > 0 } voided && !await cache.InvalidateBattlesAsync(step.RunId, voided))
-        {
-            metrics.CacheError("delete");
-        }
-
-        foreach (var row in commit.Battles.Where(b => b.RunSeq <= rolledBackTo))
-        {
-            var session = verdict.Battles.First(b => b.BattleId == row.BattleId);
-            var rejected = session.Verdict == ReplayVerdict.Rejected;
-            var response = new BattleSessionResponse(row.BattleId, row.RunId.ToString("D"), row.RunSeq,
-                JsonSerializer.Deserialize<BattleSnapshot>(row.ConditionsJson, RpgJson.Options)!,
-                JsonSerializer.Deserialize<ActionLog>(row.ActionLogJson, RpgJson.Options)!,
-                row.Ruleset, rejected ? BattleSessionStatus.Rejected : BattleSessionStatus.Verified, row.SubmittedAt,
-                new BattleVerdict(session.Verdict, session.ErrorCode, session.Error, session.Mismatch, session.Outcome,
-                    session.Turns, session.FinalStateHash, verdict.VerifierRulesetVersion, session.EngineVersion, now, session.Facts));
-            if (!await cache.PublishVerdictAsync(new StoredBattle(row.PlayerId, response)))
-            {
-                metrics.CacheError("set");
-            }
-        }
-
+        return Task.CompletedTask;
     }
 }

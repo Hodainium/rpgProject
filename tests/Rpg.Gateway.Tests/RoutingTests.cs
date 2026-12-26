@@ -107,7 +107,7 @@ public class RoutingTests(RedisFixture redis)
 
         var config = factory.Services.GetRequiredService<IProxyConfigProvider>().GetConfig();
 
-        Assert.Equal(37, config.Routes.Count);   // spec 3.1
+        Assert.Equal(38, config.Routes.Count);   // spec 3.1, and runs-read (spec read-optimization RS10)
         Assert.All(config.Routes, r =>
         {
             Assert.StartsWith("/api/v1/", r.Match.Path!, StringComparison.Ordinal);
@@ -174,7 +174,7 @@ public class RoutingTests(RedisFixture redis)
         Assert.Empty(upstreams.AllRequests);
     }
 
-    /// <summary>T6: the routes with a bucket are exactly the endpoints mapped with <c>.RateLimited</c> before this slice.</summary>
+    /// <summary>T6: the routes with a bucket are exactly the endpoints mapped with <c>.RateLimited</c> before this slice, and the run reads added since.</summary>
     [Fact]
     public async Task RateLimitedRoutes_AreExactlyTodays()
     {
@@ -203,6 +203,7 @@ public class RoutingTests(RedisFixture redis)
             "POST /api/v1/inbox/prompts/ack actions",
             "POST /api/v1/inbox/mail/read actions",
             "POST /api/v1/inbox/mail/delete actions",
+            "GET /api/v1/runs/{runId} reads",   // spec read-optimization RS10, 2026-12-26
         ];
         Assert.Equal(before.Order(StringComparer.Ordinal), limited);
     }

@@ -131,7 +131,7 @@ public class TokenValidationTests(StackFixture stack)
     [Fact]
     public async Task RealmUnreachable_ApiStarts_AndRefusesTokensAsKeysUnavailable()
     {
-        await using var factory = new ApiFactory(stack.PostgresConnectionString, stack.RedisConnectionString, stack.KafkaBootstrap,
+        await using var factory = new ApiFactory(stack.PostgresConnectionString, stack.KafkaBootstrap,
             "Development", new Dictionary<string, string?>
             {
                 ["Auth:Authority"] = "http://127.0.0.1:1/realms/rpg-test",
@@ -158,7 +158,7 @@ public class TokenValidationTests(StackFixture stack)
     [InlineData("not a url", "true")]
     public async Task Production_RefusesUnsafeAuthority(string authority, string requireHttps)
     {
-        await using var factory = new ApiFactory(stack.PostgresConnectionString, stack.RedisConnectionString, stack.KafkaBootstrap,
+        await using var factory = new ApiFactory(stack.PostgresConnectionString, stack.KafkaBootstrap,
             "Production", new Dictionary<string, string?>
             {
                 ["Auth:Authority"] = authority,

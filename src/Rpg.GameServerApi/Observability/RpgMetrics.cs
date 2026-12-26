@@ -16,8 +16,6 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
     private readonly ConcurrentDictionary<string, HealthStatus> _dependencyHealth = new();
     private readonly Counter<long> _runStarts;
     private readonly Counter<long> _floorSeeds;
-    private readonly Counter<long> _cacheReads;
-    private readonly Counter<long> _cacheErrors;
     private readonly Counter<long> _runActions;
     private readonly Histogram<int> _batchSize;
     private readonly Histogram<double> _uploadLag;
@@ -79,10 +77,6 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
 
         _runStarts = meter.CreateCounter<long>("rpg.run_starts", description: "Run starts by result.");
         _floorSeeds = meter.CreateCounter<long>("rpg.floor_seeds", description: "Floor seed requests by result.");
-        _cacheReads = meter.CreateCounter<long>("rpg.cache_reads",
-            description: "Read-model reads by entity and where the answer came from.");
-        _cacheErrors = meter.CreateCounter<long>("rpg.cache_errors",
-            description: "Redis operations that failed and fell back (reads) or were skipped (deletes).");
         meter.CreateObservableGauge("rpg.runs_in_progress",
             () => Interlocked.Read(ref _runsInProgress) is var count and >= 0
                 ? [new Measurement<long>(count)]
@@ -224,16 +218,8 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
     /// <summary>result: created | abandoned_previous | rejected.</summary>
     public void RunStart(string result) => _runStarts.Add(1, new KeyValuePair<string, object?>("result", result));
 
-    /// <summary>result: issued | repeated | not_reachable | upload_incomplete.</summary>
+    /// <summary>result: issued (the stairs: the request names its AfterSeq) | repeated (without one) | not_reachable | upload_incomplete.</summary>
     public void FloorSeed(string result) => _floorSeeds.Add(1, new KeyValuePair<string, object?>("result", result));
-
-    /// <summary>entity: run | battle; source: redis | postgres | missing.</summary>
-    public void CacheRead(string entity, string source) => _cacheReads.Add(1,
-        new KeyValuePair<string, object?>("entity", entity), new KeyValuePair<string, object?>("source", source));
-
-    /// <summary>operation: get | set | delete (ratelimit and zadd are the gateway's since spec api-gateway).</summary>
-    public void CacheError(string operation) =>
-        _cacheErrors.Add(1, new KeyValuePair<string, object?>("operation", operation));
 
     /// <summary>type: a <c>RunActionTypes</c> value; result: accepted | duplicate | gap | conflict | inactive.</summary>
     public void RunAction(string type, string result) => _runActions.Add(1,

@@ -250,19 +250,15 @@ public sealed class WorkerHarness : IAsyncDisposable
         services.AddVerifierWorker();
         services.AddSingleton<IGodotProcess>(runner);
         services.AddSingleton<IStepRunner>(new FakeStepRunner());
-        // Runs (spec economy-split E4, E5): what the API registers for verification, over the harness's database and Redis.
+        // Runs (spec economy-split E4, E5): what the API registers for verification, over the harness's database.
         services.AddSingleton(sp => NpgsqlDataSource.Create(
             sp.GetRequiredService<IConfiguration>().GetConnectionString("Postgres")!));
         services.AddSingleton<MigrationRunner>();
-        services.AddSingleton<RedisConnection>();
         services.AddSingleton<BuildInfo>();
         services.AddSingleton<RpgMetrics>();
         services.AddStepVerification();
-        services.AddSingleton<RunSummaryCache>();
         services.AddSingleton<IStepInputSource, LocalStepInputSource>();
         var provider = services.BuildServiceProvider();
-        await provider.GetRequiredService<RedisConnection>().StartAsync(CancellationToken.None);
-        await provider.GetRequiredService<VerdictRedisConnection>().StartAsync(CancellationToken.None);   // hosted in the API
         var economyProvider = await EconomyServicesAsync(configuration, environment);
         var harness = new WorkerHarness(stack, provider, economyProvider, database)
         {
@@ -418,7 +414,10 @@ public sealed class WorkerHarness : IAsyncDisposable
         await ExecuteAsync("UPDATE runs SET last_seq = $2 WHERE run_id = $1", run.RunId, seq);
         if (type == RunActionTypes.NextFloor)
         {
-            await ExecuteAsync("UPDATE run_floors SET end_seq = $3 WHERE run_id = $1 AND floor = $2", run.RunId, floor, seq);
+            await ExecuteAsync("UPDATE run_floors SET end_seq = $3 WHERE run_id = $1 AND floor = $2 AND end_seq IS NULL", run.RunId, floor, seq);
+            await ExecuteAsync(
+                "INSERT INTO run_floors (run_id, floor, floor_seed, issued_at) VALUES ($1, $2, $3, now()) ON CONFLICT DO NOTHING",
+                run.RunId, floor + 1, 11L + floor + 1);   // spec read-optimization 2.6: the next floor's seed, stored now
         }
 
         if (battle)

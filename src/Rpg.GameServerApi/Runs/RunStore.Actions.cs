@@ -38,7 +38,7 @@ public sealed record ResumeResult(ResumeOutcome Outcome, RunResumeResponse? Resp
 /// <summary>
 /// Part B: the run's action log (spec server-authority 2.2–2.4, 3.4). Every write locks the run row first, so two
 /// devices uploading at once are serialized and the first wins each seq; idempotency is the (run_id, seq) primary key
-/// plus a body comparison. Redis is never consulted here.
+/// plus a body comparison.
 /// </summary>
 public sealed partial class RunStore
 {
@@ -132,8 +132,15 @@ public sealed partial class RunStore
             {
                 await Execute(connection, transaction,
                     // The floor the run stands on, as the server knows it, not the action's own label (an unverified claim
-                    // that would steer the stairs gate).
-                    "UPDATE run_floors SET end_seq = $3 WHERE run_id = $1 AND floor = $2", ct, runId, run.CurrentFloor, action.Seq);
+                    // that would steer the stairs gate). Only its first next_floor ends it: a second one (a tampered client)
+                    // would take a verified floor's verification with it in the rollback that follows.
+                    "UPDATE run_floors SET end_seq = $3 WHERE run_id = $1 AND floor = $2 AND end_seq IS NULL",
+                    ct, runId, run.CurrentFloor, action.Seq);
+                // Spec read-optimization 2.6: the next floor's seed is stored now and leaves the server only once this floor is
+                // verified (ReadFloorSeedAsync, ResumeAsync). After a rollback the row may be there already: the same seed.
+                await Execute(connection, transaction,
+                    "INSERT INTO run_floors (run_id, floor, floor_seed, issued_at) VALUES ($1, $2, $3, $4) ON CONFLICT (run_id, floor) DO NOTHING",
+                    ct, runId, run.CurrentFloor + 1, seeds.Derive(runId, run.CurrentFloor + 1), now);
             }
 
             // A step is at most MaxStepActions actions, its closing checkpoint included (review fix 2026-11-09: the limit
@@ -351,7 +358,8 @@ public sealed partial class RunStore
     }
 
     /// <summary>
-    /// Resume without a save (2.4): every issued floor seed, the latest checkpoint snapshot and the actions after it,
+    /// Resume without a save (2.4): the floor seeds up to the current floor (the next one's is stored before the player may have
+    /// it, spec read-optimization 2.6), the latest checkpoint snapshot and the actions after it,
     /// read in one repeatable-read snapshot of the database. Only an Active run can be resumed.
     /// </summary>
     public async Task<ResumeResult> ResumeAsync(Guid playerId, Guid runId, CancellationToken ct)
@@ -361,11 +369,11 @@ public sealed partial class RunStore
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
 
         RunStatus status;
-        int epoch, verifiedSeq;
+        int epoch, verifiedSeq, currentFloor;
         JsonElement? genesis = null;
         IReadOnlyList<string>? cardPool = null, unlockedCharacters = null;
         await using (var select = Command(connection, transaction,
-                         "SELECT status, epoch, verified_seq, genesis_snapshot::text, card_pool::text, unlocked_characters::text FROM runs WHERE run_id = $1 AND player_id = $2",
+                         "SELECT status, epoch, verified_seq, genesis_snapshot::text, card_pool::text, unlocked_characters::text, current_floor FROM runs WHERE run_id = $1 AND player_id = $2",
                          runId, playerId))
         await using (var reader = await select.ExecuteReaderAsync(ct))
         {
@@ -380,6 +388,7 @@ public sealed partial class RunStore
             genesis = reader.IsDBNull(3) ? null : Parse(reader.GetString(3));
             cardPool = reader.IsDBNull(4) ? null : JsonSerializer.Deserialize<List<string>>(reader.GetString(4), RpgJson.Options);
             unlockedCharacters = reader.IsDBNull(5) ? null : JsonSerializer.Deserialize<List<string>>(reader.GetString(5), RpgJson.Options);
+            currentFloor = reader.GetInt32(6);
         }
 
         if (status != RunStatus.Active)
@@ -389,7 +398,7 @@ public sealed partial class RunStore
 
         var floors = new List<FloorSeedResponse>();
         await using (var select = Command(connection, transaction,
-                         "SELECT floor, floor_seed FROM run_floors WHERE run_id = $1 ORDER BY floor", runId))
+                         "SELECT floor, floor_seed FROM run_floors WHERE run_id = $1 AND floor <= $2 ORDER BY floor", runId, currentFloor))
         await using (var reader = await select.ExecuteReaderAsync(ct))
         {
             while (await reader.ReadAsync(ct))

@@ -11,6 +11,7 @@ namespace Rpg.GameServerApi.Tests.Infrastructure;
 
 /// <summary>
 /// Real Postgres, Redis and Kafka in Docker, using the same images as infra/docker-compose.yml (the broker: <see cref="TestKafka"/>).
+/// Redis is for the suites that link this file (Economy, Analytics); Runs uses none (spec read-optimization RS8).
 /// Docker is required: these tests fail (not skip) without it (spec project-skeleton, Decisions 2).
 /// </summary>
 public sealed class StackFixture : IAsyncLifetime

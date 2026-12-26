@@ -22,7 +22,7 @@ public sealed record RunsAwaitingFinalFactResponse(IReadOnlyList<RunAwaitingFina
 /// prefix archived (actions and battles), epoch + 1, a <c>run_rollbacks</c> row and <c>rollback_reason</c> <c>Operator</c>
 /// (so the client is told 1108), its steps voided (a late verdict is a counted duplicate), and its facts: <c>RunRolledBack</c>,
 /// <c>RunEnded</c> (Rejected) and the final fact <c>RunRejected</c> (Operator) through the guarded <c>runs.final_fact</c>. Then
-/// the run's and the archived battles' caches. 204; 409 1109 when the run has its final fact already or is verified to its end
+/// 204; 409 1109 when the run has its final fact already or is verified to its end
 /// (a verified run is never rejected, I3); 404 for an unknown run.
 /// </summary>
 public static class RunRejectEndpoints
@@ -66,7 +66,7 @@ public static class RunRejectEndpoints
         }).RequireAuthorization();
 
         app.MapPost("/api/v1/admin/runs/{runId:guid}/reject", async (HttpContext context, Guid runId, RunRejectRequest? request,
-            NpgsqlDataSource data, MigrationRunner migrations, RunSummaryCache cache, RpgMetrics metrics, TimeProvider clock,
+            NpgsqlDataSource data, MigrationRunner migrations, RpgMetrics metrics, TimeProvider clock,
             ILoggerFactory logs, CancellationToken ct) =>
         {
             if (!context.User.IsOpsAdmin())
@@ -76,17 +76,15 @@ public static class RunRejectEndpoints
 
             await migrations.EnsureMigratedAsync(ct);
             var now = clock.GetUtcNow();
-            Guid playerId;
             string? finalFact;
             string status;
             int verifiedSeq, lastSeq;
-            AggregateResult aggregate;
             using var factTally = FactTally.Begin();
             await using (var connection = await data.OpenConnectionAsync(ct))
             await using (var transaction = await connection.BeginTransactionAsync(ct))
             {
                 await using (var select = new NpgsqlCommand(
-                    "SELECT player_id, final_fact, status, verified_seq, last_seq FROM runs WHERE run_id = $1 FOR UPDATE",
+                    "SELECT final_fact, status, verified_seq, last_seq FROM runs WHERE run_id = $1 FOR UPDATE",
                     connection, transaction))
                 {
                     select.Parameters.Add(new NpgsqlParameter { Value = runId });
@@ -96,11 +94,10 @@ public static class RunRejectEndpoints
                         return Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "Run not found");
                     }
 
-                    playerId = reader.GetGuid(0);
-                    finalFact = reader.IsDBNull(1) ? null : reader.GetString(1);
-                    status = reader.GetString(2);
-                    verifiedSeq = reader.GetInt32(3);
-                    lastSeq = reader.GetInt32(4);
+                    finalFact = reader.IsDBNull(0) ? null : reader.GetString(0);
+                    status = reader.GetString(1);
+                    verifiedSeq = reader.GetInt32(2);
+                    lastSeq = reader.GetInt32(3);
                 }
 
                 // A run with its final fact, or one that is verified to its end and only waits for RunVerified (a run from before
@@ -120,7 +117,7 @@ public static class RunRejectEndpoints
                 }
 
                 // The terminal rollback the verifier would do, with its facts (RunRolledBack, RunEnded, RunRejected Operator).
-                aggregate = await RunAggregator.RejectByOperatorAsync(connection, transaction, runId, now, ct);
+                await RunAggregator.RejectByOperatorAsync(connection, transaction, runId, now, ct);
                 // A genesis step still Pending (the anchor is never part of the dropped tail) cannot be decided either.
                 await Execute(connection, transaction,
                     "UPDATE run_steps SET status = 'Voided' WHERE run_id = $1 AND status = 'Pending'", ct, runId);
@@ -131,9 +128,6 @@ public static class RunRejectEndpoints
             logs.CreateLogger("RunReject").LogWarning("Run {Run} rejected by operator {Operator}: {Reason}", runId,
                 context.User.FindFirst("sub")?.Value, request?.Reason ?? "(no reason given)");
             metrics.RunVerdict("rejected_operator");
-            await cache.InvalidateAsync([RunSummaryCache.SummaryKey(runId), RunSummaryCache.CurrentKey(playerId),
-                .. Enumerable.Range(0, 40).Select(floor => RunSummaryCache.FloorKey(runId, floor))]);
-            await cache.VoidBattlesAsync(runId, aggregate.VoidedBattleSeqs ?? []);
             return Results.NoContent();
         }).RequireAuthorization();
     }

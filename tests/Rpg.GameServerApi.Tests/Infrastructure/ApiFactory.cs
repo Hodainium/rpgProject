@@ -20,7 +20,7 @@ namespace Rpg.GameServerApi.Tests.Infrastructure;
 /// its own). Tokens (spec player-auth A13): the API trusts <see cref="TestTokens"/>'s in-process key in place of a realm's
 /// JWKS, unless <see cref="RealIdentityProvider"/> is set (the Keycloak tests).
 /// </summary>
-public sealed class ApiFactory(string postgres, string redis, string kafka, string environment = "Testing",
+public sealed class ApiFactory(string postgres, string kafka, string environment = "Testing",
     IReadOnlyDictionary<string, string?>? settings = null) : WebApplicationFactory<Program>
 {
     /// <summary>
@@ -71,9 +71,8 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
             : [], playerId: PlayerIdFor(name));
 
     /// <summary>
-    /// A random salt per factory: "alice" is a different player in every factory. Factories share one Redis, whose per-player
-    /// keys (the current run, its summary) would otherwise leak from one test into the next, and the test order decides which
-    /// (it follows the test assembly's path). Random, not a counter, so no id depends on the order again.
+    /// A random salt per factory: "alice" is a different player in every factory. Random, not a counter, so
+    /// no id depends on the order the tests run in.
     /// </summary>
     public Guid PlayerSalt { get; } = Guid.NewGuid();
 
@@ -109,12 +108,12 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
     public const string TestRuleset = "4.7.2.stable.mono+0123456789abcdef";
 
     public static ApiFactory AllUp(StackFixture stack) =>
-        new(stack.PostgresConnectionString, stack.RedisConnectionString, stack.KafkaBootstrap);
+        new(stack.PostgresConnectionString, stack.KafkaBootstrap);
 
     /// <summary>The whole stack, a database of its own, Development, accepting only <see cref="TestRuleset"/>.</summary>
-    public static async Task<ApiFactory> RunsAsync(StackFixture stack, string? redis = null,
+    public static async Task<ApiFactory> RunsAsync(StackFixture stack,
         string environment = "Development", IReadOnlyDictionary<string, string?>? settings = null) =>
-        new(await stack.NewDatabaseAsync(), redis ?? stack.RedisConnectionString, stack.KafkaBootstrap, environment,
+        new(await stack.NewDatabaseAsync(), stack.KafkaBootstrap, environment,
             settings);
 
     /// <summary>Services a test adds or replaces (set before the first request or <c>Services</c> read).</summary>
@@ -150,7 +149,6 @@ public sealed class ApiFactory(string postgres, string redis, string kafka, stri
             var values = new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Postgres"] = postgres,
-                ["ConnectionStrings:Redis"] = redis,
                 ["Kafka:BootstrapServers"] = kafka,
                 ["Kafka:TopicPrefix"] = TopicPrefix,
                 ["Kafka:Partitions"] = "4",
