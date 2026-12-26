@@ -86,6 +86,12 @@ class FakeBridge:
 	func GetPacks() -> int:
 		return _answer("GetPacks", [])
 
+	func GetUnopenedPacks() -> int:
+		return _answer("GetUnopenedPacks", [])
+
+	func GetWalletLedger() -> int:
+		return _answer("GetWalletLedger", [])
+
 	func GetCollection() -> int:
 		return _answer("GetCollection", [])
 

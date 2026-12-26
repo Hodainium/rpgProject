@@ -660,6 +660,17 @@ public class MigrationTests(StackFixture stack)
             await ListAsync(dataSource, "SELECT indexdef FROM pg_indexes WHERE indexname = 'battle_sessions_pending'"));
     }
 
+    /// <summary>0028 (spec read-optimization RS23): only undecided, dead-lettered steps are in the index; normally none.</summary>
+    [Fact]
+    public async Task Migration0028_IndexesTheDeadLetteredSteps()
+    {
+        await using var dataSource = NpgsqlDataSource.Create(await stack.NewDatabaseAsync());
+        await new MigrationRunner(dataSource, NullLogger<MigrationRunner>.Instance).EnsureMigratedAsync(Ct);
+
+        Assert.Equal(["CREATE INDEX run_steps_dead ON public.run_steps USING btree (run_id) WHERE ((status = 'Pending'::text) AND (dead_lettered_at IS NOT NULL))"],
+            await ListAsync(dataSource, "SELECT indexdef FROM pg_indexes WHERE indexname = 'run_steps_dead'"));
+    }
+
     /// <summary>
     /// 0025 (spec data-retention DR4, DR2): the rows the relay published before delete on confirm go once; a row still waiting and
     /// a dead-lettered one (an open alert, the redrive's input) stay. A published run fact stays while a one-time backfill is not

@@ -319,16 +319,21 @@ func test_server_verdict_command() -> void:
 func test_server_wallet_and_wait_gems() -> void:
 	var bridge := _bridge()
 	var session := _session(bridge)
-	bridge.answers["GetWallet"] = [[true, {"gems": 20, "accountVersion": 2, "recent": [
+	bridge.answers["GetWallet"] = [[true, {"gems": 20, "accountVersion": 2}]]
+	bridge.answers["GetWalletLedger"] = [[true, {"recent": [
 		{"currency": "gems", "delta": 10, "reason": "boss_mark", "refBattleId": "b1", "at": "2026-11-02T10:00:00+00:00"}]}]]
 	var shown := await _run(session, "server wallet")
 	check(shown["ok"] and shown["text"].contains("gems 20 (account version 2)") and shown["text"].contains("+10 gems boss_mark (battle b1)"),
 		"the wallet is shown: " + shown["text"])
 	var paid := await _run(session, "wait gems 20 2")
 	check(paid["ok"], "enough gems: " + paid["text"])
+	check(paid["text"].contains("+10 gems boss_mark (battle b1)"), "with the ledger: " + paid["text"])
 	var short := await _run(session, "wait gems 30 0.6")
 	check(not short["ok"] and short["text"].contains("waited") and short["text"].contains("20 gems"), "too few gems fail with the balance: " + short["text"])
 	check(not (await _run(session, "wait gems x"))["ok"], "gems takes a number")
+	bridge.answers["GetWalletLedger"] = [ServerTests._error(503, null, "down")]
+	var unread := await _run(session, "server wallet")
+	check(not unread["ok"] and unread["text"].contains("wallet/ledger"), "an unreadable ledger is an error, not an empty one: " + unread["text"])
 	await host.get_tree().process_frame
 
 

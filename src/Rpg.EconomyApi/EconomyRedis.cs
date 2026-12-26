@@ -1,15 +1,14 @@
 using System.Text.Json;
 using Npgsql;
-using Rpg.Contracts.Economy;
 using Rpg.Contracts.Serialization;
 using StackExchange.Redis;
 
 namespace Rpg.EconomyApi;
 
 /// <summary>
-/// Spec economy-split E17: Economy's caches, in the shared Redis container under the prefix <c>economy:</c>. Connecting starts in
+/// Spec economy-split E17: Economy's catalog cache, in the shared Redis container under the prefix <c>economy:</c>. Connecting starts in
 /// the background and never blocks startup; every key can be rebuilt from Postgres, so a caller that finds Redis unavailable
-/// counts a cache error and goes on (F22). Short timeouts (1 s): a hung Redis costs a request or a payout batch at most that.
+/// counts a cache error and goes on (F22). Short timeouts (1 s): a hung Redis costs a request at most that.
 /// </summary>
 public sealed class EconomyRedis(IConfiguration configuration) : IHostedService, IAsyncDisposable
 {
@@ -85,82 +84,6 @@ public sealed class EconomyRedis(IConfiguration configuration) : IHostedService,
         if (_connecting is { IsCompletedSuccessfully: true } task)
         {
             await task.Result.DisposeAsync();
-        }
-    }
-}
-
-/// <summary>Economy's Redis keys (spec economy-split 3.8). Never ownership or currency as the source of an answer that charges.</summary>
-public static class EconomyKeys
-{
-    /// <summary>The wallet read model, 60 s; deleted after a payout or a card action.</summary>
-    public static string Wallet(Guid playerId) => $"economy:wallet:{playerId:D}";
-}
-
-/// <summary>Cache-aside for <c>economy:wallet:{playerId}</c>, 60 s (spec settlement-outbox 3.5). Any Redis error is a counted miss.</summary>
-public sealed class WalletCache(EconomyRedis redis, EconomyMetrics metrics, ILogger<WalletCache> logger)
-{
-    public static readonly TimeSpan Ttl = TimeSpan.FromSeconds(60);
-
-    public async Task<WalletResponse?> GetAsync(Guid playerId)
-    {
-        if (redis.Database is not { } db)
-        {
-            return null;
-        }
-
-        try
-        {
-            var value = await db.StringGetAsync(EconomyKeys.Wallet(playerId));
-            return value.IsNullOrEmpty ? null : JsonSerializer.Deserialize<WalletResponse>(value.ToString(), RpgJson.Options);
-        }
-        catch (Exception ex) when (EconomyRedis.IsError(ex) || ex is JsonException)
-        {
-            metrics.CacheError("get");
-            logger.LogDebug("Redis get of a wallet failed: {Message}", ex.Message);
-            return null;
-        }
-    }
-
-    public async Task SetAsync(Guid playerId, WalletResponse wallet)
-    {
-        if (redis.Database is not { } db)
-        {
-            return;
-        }
-
-        try
-        {
-            await db.StringSetAsync(EconomyKeys.Wallet(playerId), JsonSerializer.Serialize(wallet, RpgJson.Options), Ttl);
-        }
-        catch (Exception ex) when (EconomyRedis.IsError(ex))
-        {
-            metrics.CacheError("set");
-            logger.LogDebug("Redis set of a wallet failed: {Message}", ex.Message);
-        }
-    }
-
-    /// <summary>Deletes wallets' cached copies after a commit (fail open: a copy left behind expires with its TTL).</summary>
-    public async Task InvalidateAsync(params Guid[] playerIds)
-    {
-        if (playerIds.Length == 0)
-        {
-            return;
-        }
-
-        if (await redis.DatabaseForWriteAsync() is not { } db)
-        {
-            metrics.CacheError("delete");
-            return;
-        }
-
-        try
-        {
-            await db.KeyDeleteAsync([.. playerIds.Distinct().Select(p => (RedisKey)EconomyKeys.Wallet(p))]);
-        }
-        catch (Exception ex) when (EconomyRedis.IsError(ex))
-        {
-            metrics.CacheError("delete");
-            logger.LogDebug("Redis delete of wallets failed (60 s TTL): {Message}", ex.Message);
         }
     }
 }

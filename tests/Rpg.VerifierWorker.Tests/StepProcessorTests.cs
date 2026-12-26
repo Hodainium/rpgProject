@@ -9,7 +9,7 @@ namespace Rpg.VerifierWorker.Tests;
 
 /// <summary>
 /// Spec run-verify 2.0 to 2.5 and 4 (F1, F2, F4 to F10, F13 to F16, F20, F23, F24): one step job from start to decision, with the
-/// fake step runner standing in for Godot, a real Postgres and a real Redis. The aggregator runs inside the commit, so
+/// fake step runner standing in for Godot, and a real Postgres. The aggregator runs inside the commit, so
 /// the same tests cover the verified prefix, the links, the gems and the rollback.
 /// </summary>
 [Collection(StackCollection.Name)]
@@ -18,8 +18,8 @@ public class StepProcessorTests(Stack stack)
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private static Task<WorkerHarness> CreateAsync(Stack stack, Dictionary<string, string?>? settings = null,
-        string? postgres = null, string? redis = null) =>
-        WorkerHarness.CreateAsync(stack, settings, postgres, redis);
+        string? postgres = null) =>
+        WorkerHarness.CreateAsync(stack, settings, postgres);
 
     private static BattleFacts BossFacts => new("enc.boss", ["boss.lich"], ["warrior"]);
 
@@ -772,21 +772,6 @@ public class StepProcessorTests(Stack stack)
         Assert.Equal(JobAction.Retry, decision.Action);   // F16
         Assert.Equal(TimeSpan.FromSeconds(30), decision.Tier!.Delay);
         Assert.Equal(3, decision.Attempt);   // kept: the retry header does not start over
-    }
-
-    [Fact]
-    public async Task EconomysRedisDown_StillVerifiesAndPaysTheStep()
-    {
-        await using var worker = await CreateAsync(stack, redis: "127.0.0.1:1,abortConnect=false,connectTimeout=500,syncTimeout=500");
-        worker.StepRunner.Facts = BossFacts;
-        var run = await VerifiedStartAsync(worker);
-        await worker.UploadAsync(run, 2, RunActionTypes.Battle, snapshot: true);
-
-        var decision = await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);   // F17
-
-        Assert.Equal("verified", decision.Result);
-        Assert.Equal(10, await WalletAsync(worker, run));
-        Assert.True(worker.Metrics.Count("rpg.cache_errors") > 0);
     }
 
     // ---- ending the run (2.3, F13, F20) ---------------------------------------------------------------------------

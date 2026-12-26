@@ -35,7 +35,7 @@ public sealed record PayoutResult(string ConsumerResult, string? Payout = null, 
 /// Other types are <c>unused</c>; a type this consumer does not know is <c>ignored</c>.
 /// </summary>
 public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migrations, EconomyMetrics metrics,
-    WalletCache wallets, IOptions<SettlementOptions> settlement, TimeProvider clock) : IFactHandler
+    IOptions<SettlementOptions> settlement, TimeProvider clock) : IFactHandler
 {
     /// <summary>Spec data-retention DR6: the table of every Economy consumer group's watermark.</summary>
     public const string OffsetsTable = "economy_consumer_offsets";
@@ -78,7 +78,7 @@ public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migr
             await hook();
         }
 
-        await AfterCommitAsync(handled);
+        AfterCommit(handled);
         return [.. handled.Select(p => p.ConsumerResult)];
     }
 
@@ -87,7 +87,11 @@ public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migr
     {
         var handled = await HandleInAsync(connection, transaction, message, ct);
         // The redrive: the fact's age is how long it was parked, not a payout delay (it would fire EconomyPayoutsLagging).
-        return new FactHandled(handled.ConsumerResult, (_, _) => AfterCommitAsync([handled with { OccurredAt = null }]));
+        return new FactHandled(handled.ConsumerResult, (_, _) =>
+        {
+            AfterCommit([handled with { OccurredAt = null }]);
+            return Task.CompletedTask;
+        });
     }
 
     /// <summary>
@@ -246,8 +250,8 @@ public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migr
         return new PayoutResult(FactResults.Processed, result, playerId, summary, occurredAt);
     }
 
-    /// <summary>After the commit, best effort: the metrics and the paid wallets' cached copies (fail open, 60 s TTL).</summary>
-    public async Task AfterCommitAsync(IReadOnlyList<PayoutResult> handled)
+    /// <summary>After the commit, best effort: the metrics.</summary>
+    public void AfterCommit(IReadOnlyList<PayoutResult> handled)
     {
         var now = clock.GetUtcNow();
         foreach (var (type, result) in handled.Where(p => p.LockFact is not null).Select(p => p.LockFact!.Value))
@@ -270,8 +274,6 @@ public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migr
                 metrics.CompletionMarks("existing", summary.MarksExisting);
             }
         }
-
-        await wallets.InvalidateAsync([.. handled.Where(p => p.Gems > 0).Select(p => p.PlayerId)]);
     }
 
     /// <summary>The payout consumer's settings (spec economy-split E14): <c>run.verified</c>, paused with settlement.</summary>
@@ -316,5 +318,5 @@ public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migr
 
 /// <summary>The same handling, hosted in the run-lock group (<see cref="RunFactsHandler.LockGroup"/>) on <c>run.facts</c>.</summary>
 public sealed class RunLockFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migrations, EconomyMetrics metrics,
-    WalletCache wallets, IOptions<SettlementOptions> settlement, TimeProvider clock)
-    : RunFactsHandler(dataSource, migrations, metrics, wallets, settlement, clock);
+    IOptions<SettlementOptions> settlement, TimeProvider clock)
+    : RunFactsHandler(dataSource, migrations, metrics, settlement, clock);

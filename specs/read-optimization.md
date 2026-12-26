@@ -1,9 +1,9 @@
 # Spec: read-optimization: cheaper player reads, and one Redis per service
 
 Slice 7e (roadmap "Next up"), a slice of its own; until 2026-12-26 it was 8a `redis-per-service`, the first part of 8 `load-and-chaos`. Status: **📝 approved (user, 2026-12-26), rewritten that
-day (Runs without Redis, the stairs only read: PR 1) and approved again. PR 1 is built and tested (2026-12-26); the rest is not. Each PR is approved on its own before its code (section 7).**
+day (Runs without Redis, the stairs only read: PR 1) and approved again. PR 1 is merged (#207, 2026-12-26); PR 2 is built (2026-12-26); the rest is not. Each PR is approved on its own before its code (section 7).**
 Replaces `economy-split` E17 (Economy's caches in the shared Redis), `run-completion` 3.2 (the summary's change counter), `server-authority` 3.6 and `run-verify` 3.5 (Runs' caches) and when
-`server-authority` 2.1 stores a floor's seed; changes `player-inbox` I7 (one pop-up per battle and challenge), I9 (the poll's interval).
+`server-authority` 2.1 stores a floor's seed, `settlement-outbox` 2.4 and 3.5 (the wallet's cache and `Recent`) and the gauges of `card-collection`, `pack-shop` and `player-auth` 5 that count every player's rows; changes `player-inbox` I7 (one pop-up per battle and challenge), I9 (the poll's interval).
 
 **Runs reads Postgres only: its caches and its Redis go, and the stairs request becomes a read without a lock. Analytics leaves Redis too, so Redis stays with the gateway and Economy, one
 each. The main menu's inbox poll reads a stored count. Migrations in Runs (one index), Economy, Analytics and Inbox, small contract changes, no game rule touched.**
@@ -44,6 +44,8 @@ each. The main menu's inbox poll reads a stored count. Migrations in Runs (one i
   Economy's catalogs stay in Redis (2.4). The PR that separates the Redis instances is looked at again after PR 1.
 - 2026-12-26, before PR 1's code: the stairs flow of 2.6 (RS14). It replaces "the first action of a floor records the move", which would have rejected an honest player whose step ended in the
   rest stop, let `Continue` name the wrong floor, and needed a check on every upload.
+- 2026-12-26, before PR 2's code: `rpg_wallet_reads_total` goes in PR 2, with the cache it measured; the e2e checks that read a removed metric go without a replacement (`economy_split`, `settle_boss`,
+  `full_run`); the Identity dashboard's "Keycloak up" takes the width of the removed "Players", and Economy's "Reads by source" becomes "Card catalog reads by source".
 - 2026-12-23: what only dev tools or tests read is not cached (RS8).
 - 2026-12-26: the stairs (RS14), Analytics off Redis (RS15), the wallet's history out and no wallet cache (RS16, RS3), no Redis for Challenges (RS2), no
   cache for `/runs/current` (RS7), the `reads` bucket (RS10), the inbox's stored counts, slower poll and `MailTotal` (RS17-RS19), the pack count (RS20), the whole-table counts (RS21), two indexes (RS22, RS23), one pop-up per character (RS24),
@@ -205,7 +207,7 @@ debug-only bridge call. The gateway routes `/api/v1/wallet` exactly today, so th
 **Runs:** no contract changes.
 
 **RS20:** `UnopenedPacksResponse(int Count)`: the sum of the caller's unopened packs, those whose refund is held left out, exactly as `ShopModel.unopened` counts
-them from the collection. The rule for a held refund is shared with the collection's read, so the two cannot disagree. The gateway's `/packs/{**rest}` route covers it.
+them from the collection. The rule for a held refund is shared with the collection's read (`PackType.RefundHeld`), so the two cannot disagree; `pack_types` is read only for a row with a hold on it. The gateway's `/packs/{**rest}` route covers it.
 A failed read shows "Open packs" without a number, as today, so Economy is deployed before the client.
 
 **RS25:** `CollectionResponse` gains `string? Stamp` (left out when null), also inside the session's answer. `GET /cards/collection` accepts `If-None-Match` and may
@@ -215,7 +217,7 @@ order of Economy and the client works.
 ### 3.2 Migrations
 **Runs `0028_run_steps_dead.sql` (PR 2):** the index of RS23.
 
-**Economy, the pack openings index (PR 2):** creates `pack_openings_player_pack`, drops `pack_openings_player` (RS22).
+**Economy `0008_pack_openings_player_pack.sql` (PR 2):** creates `pack_openings_player_pack`, drops `pack_openings_player` (RS22).
 
 **Economy, `catalog_revision` (PR 4):** one row, `(id int PRIMARY KEY CHECK (id = 1), revision bigint NOT NULL)`, raised in the transaction of every
 catalog, rate and pack type write. Its row lock puts publishes in order.

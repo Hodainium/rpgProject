@@ -84,37 +84,40 @@ public class EndpointTests(StackFixture stack)
         Assert.StartsWith("economy:", cache.Scoped(CatalogCache.CardsKey));
     }
 
-    /// <summary>F22: the caches flushed (Economy's keys deleted): the catalog and the wallet are read from Postgres and refilled.</summary>
+    /// <summary>F22: the caches flushed (Economy's keys deleted): the catalog is read from Postgres and refilled.</summary>
     [Fact]
     public async Task Economy_RedisFlushed()
     {
         await using var factory = await SeededAsync(stack);
-        var (client, player) = factory.Player(Name());
-        await GrantAsync(factory, player, gems: 70);
+        var (client, _) = factory.Player(Name());
         var cards = (await client.GetCardCatalogAsync(Ct)).Cards.Count;
-        Assert.Equal(70, (await client.GetWalletAsync(Ct)).Gems);
         var redis = factory.Services.GetRequiredService<EconomyRedis>().Database!;
         var cache = factory.Services.GetRequiredService<CatalogCache>();
-        await redis.KeyDeleteAsync([EconomyKeys.Wallet(player), cache.Scoped(CatalogCache.CardsKey), cache.Scoped(CatalogCache.PacksKey)]);
-
-        await factory.ExecuteAsync("UPDATE wallets SET gems = 71 WHERE player_id = $1", player);
+        await redis.KeyDeleteAsync([cache.Scoped(CatalogCache.CardsKey), cache.Scoped(CatalogCache.PacksKey)]);
 
         Assert.Equal(cards, (await client.GetCardCatalogAsync(Ct)).Cards.Count);
         Assert.True(await redis.KeyExistsAsync(cache.Scoped(CatalogCache.CardsKey)));
-        Assert.Equal(71, (await client.GetWalletAsync(Ct)).Gems);
-        Assert.True(await redis.KeyExistsAsync(EconomyKeys.Wallet(player)));
     }
 
-    /// <summary>F22's other half: Redis unreachable degrades readiness and nothing else.</summary>
+    /// <summary>F22's other half: Redis unreachable degrades readiness and nothing else. A purchase and a payout never use it
+    /// (spec read-optimization F10).</summary>
     [Fact]
     public async Task RedisDown_EveryPathIsServedFromPostgres()
     {
         await using var factory = await SeededAsync(stack, redis: StackFixture.Unreachable.Redis);
         var (client, player) = factory.Player(Name());
-        await GrantAsync(factory, player, gems: 5);
+        await GrantAsync(factory, player, gems: 105);
+        await BossRulesAsync(factory);
+        var session = (await client.StartAccountSessionAsync(Ct)).Session;
 
         Assert.Equal(Catalog().Cards.Count, (await client.GetCardCatalogAsync(Ct)).Cards.Count);
-        Assert.Equal(5, (await client.GetWalletAsync(Ct)).Gems);
+        Assert.Equal(105, (await client.GetWalletAsync(Ct)).Gems);
+        var version = (await client.GetCollectionAsync(Ct)).AccountVersion;
+        await client.BuyPackAsync(StarterPack, new PackBuyRequest(Guid.NewGuid(), 1, session, version), Ct);
+        Assert.Equal((5L, 1), ((await client.GetWalletAsync(Ct)).Gems, (await client.GetUnopenedPacksAsync(Ct)).Count));
+        await factory.Handler.HandleBatchAsync(
+            [KafkaFacts.Verified(player, Guid.NewGuid(), 2, new Rpg.Contracts.Battle.BattleFacts("enc.boss", ["boss.lich"], ["warrior"]))], Ct);
+        Assert.Equal(15, (await client.GetWalletAsync(Ct)).Gems);
         using var ready = await factory.CreateClient().GetAsync("/health/ready", Ct);
         Assert.Equal(HttpStatusCode.OK, ready.StatusCode);   // Degraded still serves
         Assert.Contains("\"redis\"", await ready.Content.ReadAsStringAsync(Ct));

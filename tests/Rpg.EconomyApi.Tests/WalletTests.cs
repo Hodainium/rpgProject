@@ -1,14 +1,14 @@
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Rpg.Client;
 using Rpg.EconomyApi.Tests.Infrastructure;
 using Rpg.GameServerApi.Tests.Infrastructure;
-using StackExchange.Redis;
 
 namespace Rpg.EconomyApi.Tests;
 
 /// <summary>
-/// Spec settlement-outbox 2.4, 3.2, 3.5: the wallet read model, its cache (<c>economy:wallet:{id}</c>), and the schema's money
-/// constraints. Ported from the API suite (spec economy-split 4b) onto Economy's own tables.
+/// Spec settlement-outbox 2.4, 3.2, and spec read-optimization RS3, RS16: the wallet read model, never cached, its ledger rows on their
+/// own endpoint, and the schema's money constraints. Ported from the API suite (spec economy-split 4b) onto Economy's own tables.
 /// </summary>
 [Collection(StackCollection.Name)]
 public class WalletTests(StackFixture stack)
@@ -17,7 +17,7 @@ public class WalletTests(StackFixture stack)
 
     private readonly string _run = Guid.NewGuid().ToString("N")[..10];
 
-    /// <summary>A player name of this test's own, new on every run: the wallet cache in the shared Redis is keyed by player.</summary>
+    /// <summary>A player name of this test's own, new on every run.</summary>
     private string Alice([System.Runtime.CompilerServices.CallerMemberName] string test = "") =>
         "w" + Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(test)))[..16] + _run;
 
@@ -30,7 +30,7 @@ public class WalletTests(StackFixture stack)
         var wallet = await client.GetWalletAsync(Ct);
 
         Assert.Equal(0, wallet.Gems);
-        Assert.Empty(wallet.Recent);
+        Assert.Empty((await client.GetWalletLedgerAsync(Ct)).Recent);
     }
 
     [Fact]
@@ -43,44 +43,46 @@ public class WalletTests(StackFixture stack)
         Assert.Equal(System.Net.HttpStatusCode.Unauthorized, error.StatusCode);
     }
 
+    /// <summary>RS3: a change is in the next answer at once, whatever wrote it, and no wallet key exists in Redis.</summary>
     [Fact]
-    public async Task GetWallet_ShowsGemsAndRecentLedgerRows_AndIsCachedForSixtySeconds()
+    public async Task GetWallet_AlwaysShowsTheLastCommit_AndIsNeverCached()
     {
         await using var factory = await EconomyFactory.CreateAsync(stack);
         await factory.RedisConnectedAsync();
         var (client, player) = factory.Player(Alice());
         await GrantAsync(factory, player, "b1", "warrior", 10);
-        await GrantAsync(factory, player, "b1", "cleric", 10);
 
-        var wallet = await client.GetWalletAsync(Ct);
-        await factory.ExecuteAsync($"UPDATE wallets SET gems = 999 WHERE player_id = '{player}'");  // behind the cache's back
-        var cached = await client.GetWalletAsync(Ct);
-
-        Assert.Equal(20, wallet.Gems);
-        Assert.Equal(2, wallet.Recent.Count);
-        Assert.Equal("completion_mark", wallet.Recent[0].Reason);
-        Assert.Equal(20, cached.Gems);  // served from Redis
-        var redis = await ConnectionMultiplexer.ConnectAsync(stack.RedisConnectionString);
-        var ttl = await redis.GetDatabase().KeyTimeToLiveAsync(EconomyKeys.Wallet(player));
-        Assert.InRange(ttl!.Value, TimeSpan.FromSeconds(50), TimeSpan.FromSeconds(60));
-    }
-
-    [Fact]
-    public async Task GetWallet_RedisFlushed_IsServedFromPostgres()
-    {
-        await using var factory = await EconomyFactory.CreateAsync(stack);
-        await factory.RedisConnectedAsync();
-        var (client, player) = factory.Player(Alice());
-        await GrantAsync(factory, player, "b1", "warrior", 10);
         var first = await client.GetWalletAsync(Ct);
-
-        var redis = await ConnectionMultiplexer.ConnectAsync(stack.RedisConnectionString);
-        await redis.GetDatabase().KeyDeleteAsync(EconomyKeys.Wallet(player));  // scenario 4
         await factory.ExecuteAsync($"UPDATE wallets SET gems = 15, account_version = account_version + 1 WHERE player_id = '{player}'");
         var second = await client.GetWalletAsync(Ct);
 
-        Assert.Equal(10, first.Gems);
-        Assert.Equal(15, second.Gems);  // F15: Postgres is the truth
+        Assert.Equal((10L, 1L), (first.Gems, first.AccountVersion));
+        Assert.Equal((15L, 2L), (second.Gems, second.AccountVersion));
+        var redis = factory.Services.GetRequiredService<EconomyRedis>().Database!;
+        Assert.False(await redis.KeyExistsAsync($"economy:wallet:{player:D}"));
+    }
+
+    /// <summary>RS16: the caller's own newest rows, newest first, at most twenty.</summary>
+    [Fact]
+    public async Task GetWalletLedger_ReturnsOnlyTheCallersNewestRows_NewestFirst()
+    {
+        await using var factory = await EconomyFactory.CreateAsync(stack);
+        var (client, player) = factory.Player(Alice());
+        var (_, other) = factory.Player(Alice() + "-other");
+        for (var n = 1; n <= WalletStore.RecentEntries + 2; n++)
+        {
+            await GrantAsync(factory, player, $"b{n}", "warrior", n);
+        }
+
+        await GrantAsync(factory, other, "other", "warrior", 500);
+
+        var recent = (await client.GetWalletLedgerAsync(Ct)).Recent;
+
+        Assert.Equal(Enumerable.Range(3, WalletStore.RecentEntries).Reverse(), recent.Select(r => r.Delta));   // 22 down to 3
+        Assert.All(recent, r => Assert.Equal("completion_mark", r.Reason));
+        var error = await Assert.ThrowsAsync<GameServerApiException>(
+            () => new GameServerClient(factory.CreateClient()).GetWalletLedgerAsync(Ct));
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, error.StatusCode);
     }
 
     [Fact]

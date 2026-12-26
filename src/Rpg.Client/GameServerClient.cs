@@ -84,9 +84,13 @@ public sealed class GameServerClient(HttpClient http, string? accessToken = null
         RequiredAsync<FloorDigestResponse>(HttpMethod.Get,
             $"api/v1/runs/{Uri.EscapeDataString(runId)}/floors/{floor}", null, ct);
 
-    /// <summary>GET /api/v1/wallet (spec settlement-outbox 2.4): the player's gems and recent ledger rows.</summary>
+    /// <summary>GET /api/v1/wallet (spec settlement-outbox 2.4): the player's gems.</summary>
     public Task<WalletResponse> GetWalletAsync(CancellationToken ct = default) =>
         RequiredAsync<WalletResponse>(HttpMethod.Get, "api/v1/wallet", null, ct);
+
+    /// <summary>GET /api/v1/wallet/ledger (spec read-optimization RS16): the player's newest ledger rows, for the dev console.</summary>
+    public Task<WalletLedgerResponse> GetWalletLedgerAsync(CancellationToken ct = default) =>
+        RequiredAsync<WalletLedgerResponse>(HttpMethod.Get, "api/v1/wallet/ledger", null, ct);
 
     /// <summary>PUT /api/v1/admin/reward-rules (economy-admin, spec economy-rewards 3.6): a new version of one rule.</summary>
     public Task<RewardRuleResponse> PutRewardRuleAsync(RewardRuleRequest request, CancellationToken ct = default) =>
@@ -116,6 +120,10 @@ public sealed class GameServerClient(HttpClient http, string? accessToken = null
     /// <summary>GET /api/v1/packs: the packs on sale with their odds, pity rules and card lists.</summary>
     public Task<PackListResponse> GetPacksAsync(CancellationToken ct = default) =>
         RequiredAsync<PackListResponse>(HttpMethod.Get, "api/v1/packs", null, ct);
+
+    /// <summary>GET /api/v1/packs/unopened (spec read-optimization RS20): how many packs the player can open, for the main menu.</summary>
+    public Task<UnopenedPacksResponse> GetUnopenedPacksAsync(CancellationToken ct = default) =>
+        RequiredAsync<UnopenedPacksResponse>(HttpMethod.Get, "api/v1/packs/unopened", null, ct);
 
     /// <summary>GET /api/v1/cards/collection: the account's cards (core cards implied), gems, dust and pity counters.</summary>
     public Task<CollectionResponse> GetCollectionAsync(CancellationToken ct = default) =>

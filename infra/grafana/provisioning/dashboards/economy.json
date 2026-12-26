@@ -574,7 +574,7 @@
       "id": 19,
       "type": "timeseries",
       "title": "Packs bought and opened (per minute, by pack type)",
-      "description": "Pack purchases and openings; the unopened packs across all players on the right.",
+      "description": "Pack purchases and openings.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -591,35 +591,13 @@
           "refId": "B",
           "expr": "sum by (pack) (rate(rpg_packs_opened_total[5m])) * 60",
           "legendFormat": "opened {{pack}}"
-        },
-        {
-          "refId": "C",
-          "expr": "max(rpg_packs_owned)",
-          "legendFormat": "unopened packs (all players)"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "short"
         },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".*unopened.*"
-            },
-            "properties": [
-              {
-                "id": "custom.axisPlacement",
-                "value": "right"
-              },
-              {
-                "id": "unit",
-                "value": "short"
-              }
-            ]
-          }
-        ]
+        "overrides": []
       }
     },
     {
@@ -829,8 +807,8 @@
     {
       "id": 25,
       "type": "timeseries",
-      "title": "Reads by source: wallets and the card catalog (per second)",
-      "description": "Where the wallet and catalog answers came from (Redis or Postgres), and the card holdings across all players.",
+      "title": "Card catalog reads by source (per second)",
+      "description": "Where the catalog answers came from (Redis or Postgres).",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -839,43 +817,16 @@
       },
       "targets": [
         {
-          "refId": "A",
-          "expr": "sum by (source) (rate(rpg_wallet_reads_total[1m]))",
-          "legendFormat": "wallet from {{source}}"
-        },
-        {
           "refId": "B",
           "expr": "sum by (source) (rate(rpg_card_catalog_reads_total[1m]))",
           "legendFormat": "catalog from {{source}}"
-        },
-        {
-          "refId": "C",
-          "expr": "max(rpg_cards_owned)",
-          "legendFormat": "card holdings (all players)"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "short"
         },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".*holdings.*"
-            },
-            "properties": [
-              {
-                "id": "custom.axisPlacement",
-                "value": "right"
-              },
-              {
-                "id": "unit",
-                "value": "short"
-              }
-            ]
-          }
-        ]
+        "overrides": []
       }
     },
     {

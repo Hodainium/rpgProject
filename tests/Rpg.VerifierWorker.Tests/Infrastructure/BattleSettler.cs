@@ -66,7 +66,7 @@ public sealed class BattleSettler(IServiceProvider services, IServiceProvider ec
             await transaction.CommitAsync(ct);
         }
 
-        await payouts.AfterCommitAsync([paid]);
+        payouts.AfterCommit([paid]);
         return paid;
     }
 

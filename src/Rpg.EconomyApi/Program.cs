@@ -64,10 +64,9 @@ builder.Services.AddSingleton<EconomyMetrics>();
 builder.Services.AddSingleton<IAuthMetrics>(sp => sp.GetRequiredService<EconomyMetrics>());
 builder.Services.AddPlayerAuth();
 
-// E17: the caches; Redis never decides.
+// E17: the catalog cache; Redis never decides.
 builder.Services.AddSingleton<EconomyRedis>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EconomyRedis>());
-builder.Services.AddSingleton<WalletCache>();
 builder.Services.AddSingleton<CatalogCache>();
 
 // E8, E11: Runs, for a run lock's orphan check, with Economy's own client-credentials token.

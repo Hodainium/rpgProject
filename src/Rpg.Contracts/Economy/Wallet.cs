@@ -1,10 +1,13 @@
 namespace Rpg.Contracts.Economy;
 
 /// <summary>
-/// GET /api/v1/wallet (spec settlement-outbox 2.4): the player's gems and their last ledger rows. AccountVersion: the account
-/// version (spec account-session 2.4; it was Version).
+/// GET /api/v1/wallet (spec settlement-outbox 2.4): the player's gems. AccountVersion: the account version (spec account-session
+/// 2.4; it was Version). The ledger rows are <see cref="WalletLedgerResponse"/> (spec read-optimization RS16).
 /// </summary>
-public sealed record WalletResponse(long Gems, long AccountVersion, IReadOnlyList<LedgerEntryDto> Recent);
+public sealed record WalletResponse(long Gems, long AccountVersion);
+
+/// <summary>GET /api/v1/wallet/ledger (spec read-optimization RS16): the player's newest ledger rows, newest first. For the dev console.</summary>
+public sealed record WalletLedgerResponse(IReadOnlyList<LedgerEntryDto> Recent);
 
 public sealed record LedgerEntryDto(string Currency, int Delta, string Reason, string? RefBattleId, DateTimeOffset At,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? RuleVersion = null,  // null on rows written before slice 4c (spec economy-rewards 3.1)

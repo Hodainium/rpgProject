@@ -223,6 +223,44 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema
     }
 
     /// <summary>
+    /// Spec read-optimization RS20: how many unopened packs the player can open, held refunds left out, exactly as the collection
+    /// shows them. A few rows by primary key; the pack type is read only for a row with a hold on it.
+    /// </summary>
+    public async Task<int> CountUnopenedAsync(Guid playerId, CancellationToken ct)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        var unopened = 0;
+        foreach (var (packId, count, heldVersion) in await InventoryAsync(connection, null, playerId, ct))
+        {
+            if (heldVersion is null
+                || !PackType.RefundHeld(heldVersion, await CardSql.LatestPackAsync(connection, null, packId, ct)))
+            {
+                unopened += count;
+            }
+        }
+
+        return unopened;
+    }
+
+    /// <summary>The player's unopened packs per type, sorted by id, zero counts left out.</summary>
+    private static async Task<List<(string PackId, int Count, int? HeldVersion)>> InventoryAsync(NpgsqlConnection connection,
+        NpgsqlTransaction? transaction, Guid playerId, CancellationToken ct)
+    {
+        var rows = new List<(string, int, int?)>();
+        await using var select = new NpgsqlCommand(
+            "SELECT pack_id, count, refund_held_version FROM pack_inventory WHERE player_id = $1 AND count > 0 ORDER BY pack_id COLLATE \"C\"",
+            connection, transaction);
+        select.Parameters.Add(new NpgsqlParameter { Value = playerId });
+        await using var reader = await select.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add((reader.GetString(0), reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetInt32(2)));
+        }
+
+        return rows;
+    }
+
+    /// <summary>
     /// Spec account-session 2.1: the account login. Under the account lock, raises the player's session number and reads the
     /// collection in the same transaction, so the snapshot is final: no account action can be between its lock and its commit
     /// while this holds the lock, and every later call from an older session is refused. READ COMMITTED on purpose: each read
@@ -298,17 +336,10 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema
         // RefundHeld only while the type's latest version is the retirement whose refund is held (spec pack-shop 2.5).
         var latestPacks = (await CardSql.LatestPacksAsync(connection, transaction, ct)).ToDictionary(p => p.PackId, StringComparer.Ordinal);
         var packsOwned = new List<OwnedPackDto>();
-        await using (var select = Cmd(connection, transaction,
-            "SELECT pack_id, count, refund_held_version FROM pack_inventory WHERE player_id = $1 AND count > 0 ORDER BY pack_id COLLATE \"C\"", playerId))
+        foreach (var (packId, count, heldVersion) in await InventoryAsync(connection, transaction, playerId, ct))
         {
-            await using var reader = await select.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
-            {
-                var packId = reader.GetString(0);
-                var held = !reader.IsDBNull(2) && latestPacks.TryGetValue(packId, out var latest) && latest.Refunding
-                    && latest.Version == reader.GetInt32(2);
-                packsOwned.Add(new OwnedPackDto(packId, reader.GetInt32(1), held ? true : null));
-            }
+            var held = PackType.RefundHeld(heldVersion, latestPacks.GetValueOrDefault(packId));
+            packsOwned.Add(new OwnedPackDto(packId, count, held ? true : null));
         }
 
         // Review fix: a retired type the player still owns packs of still opens and moves pity (spec pack-shop 2.2), so its

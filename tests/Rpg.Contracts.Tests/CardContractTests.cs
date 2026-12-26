@@ -73,6 +73,7 @@ public class CardContractTests
         { "card-pack-buy-response.json", new PackBuyResponse("descent-pack", 2, 3, 300, 20, 3, 18) },
         { "card-owned-pack.json", new OwnedPackDto("descent-pack", 3) },
         { "card-owned-pack-held.json", new OwnedPackDto("descent-pack", 2, RefundHeld: true) },
+        { "unopened-packs-response.json", new UnopenedPacksResponse(3) },
         { "card-pack-refunds-response.json", new PackRefundsResponse([new PackRefundDto("descent-pack", 3, 300)]) },
         { "card-pack-refunds-request.json", new PackRefundsRequest(4) },
         { "run-abandon-request.json", new RunAbandonRequest(4) },

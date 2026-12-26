@@ -34,7 +34,7 @@ public static class EconomyResults
     }
 }
 
-/// <summary>The wallet read model (spec settlement-outbox 2.4), from Economy's database, cached 60 s.</summary>
+/// <summary>The wallet read model (spec settlement-outbox 2.4), from Economy's database; no cache (spec read-optimization RS3).</summary>
 public sealed class WalletStore(NpgsqlDataSource dataSource, EconomyMigrations migrations)
 {
     public const int RecentEntries = 20;
@@ -55,6 +55,13 @@ public sealed class WalletStore(NpgsqlDataSource dataSource, EconomyMigrations m
             }
         }
 
+        return new WalletResponse(gems, version);
+    }
+
+    /// <summary>Spec read-optimization RS16: the player's newest <see cref="RecentEntries"/> ledger rows, newest first.</summary>
+    public async Task<WalletLedgerResponse> GetLedgerAsync(Guid playerId, CancellationToken ct)
+    {
+        await migrations.EnsureMigratedAsync(ct);
         var recent = new List<LedgerEntryDto>();
         await using (var ledger = dataSource.CreateCommand(
             "SELECT currency, delta, reason, ref_battle_id, created_at, rule_version, challenge_id, cycle_key, status FROM wallet_ledger WHERE player_id = $1 ORDER BY id DESC LIMIT $2"))
@@ -72,7 +79,7 @@ public sealed class WalletStore(NpgsqlDataSource dataSource, EconomyMigrations m
             }
         }
 
-        return new WalletResponse(gems, version, recent);
+        return new WalletLedgerResponse(recent);
     }
 }
 
@@ -84,21 +91,10 @@ public static class EconomyEndpoints
 {
     public static void MapEconomyEndpoints(this WebApplication app)
     {
-        app.MapGet("/api/v1/wallet", async (HttpContext context, WalletStore store, WalletCache cache, EconomyMetrics metrics,
-            CancellationToken ct) =>
-        {
-            var player = context.User.Player();
-            if (await cache.GetAsync(player.Id) is { } cached)
-            {
-                metrics.WalletRead("redis");
-                return Results.Ok(cached);
-            }
-
-            var wallet = await store.GetAsync(player.Id, ct);
-            metrics.WalletRead("postgres");
-            await cache.SetAsync(player.Id, wallet);
-            return Results.Ok(wallet);
-        }).RequireAuthorization();
+        app.MapGet("/api/v1/wallet", async (HttpContext context, WalletStore store, CancellationToken ct) =>
+            Results.Ok(await store.GetAsync(context.User.Player().Id, ct))).RequireAuthorization();
+        app.MapGet("/api/v1/wallet/ledger", async (HttpContext context, WalletStore store, CancellationToken ct) =>
+            Results.Ok(await store.GetLedgerAsync(context.User.Player().Id, ct))).RequireAuthorization();
 
         app.MapPut("/api/v1/admin/reward-rules", async (HttpContext context, RewardRuleRequest? request, NpgsqlDataSource data,
             EconomyMigrations migrations, IOptions<EconomyOptions> options, TimeProvider clock, EconomyMetrics metrics,

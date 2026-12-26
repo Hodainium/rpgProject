@@ -26,7 +26,7 @@ public static class GemGrants
         }
 
         app.MapPost("/api/v1/admin/gems/grant", async (HttpContext context, AdminGemGrantRequest? request, NpgsqlDataSource data,
-            EconomyMigrations migrations, WalletCache wallets, EconomyMetrics metrics, TimeProvider clock, CancellationToken ct) =>
+            EconomyMigrations migrations, EconomyMetrics metrics, TimeProvider clock, CancellationToken ct) =>
         {
             if (!context.User.IsEconomyAdmin())
             {
@@ -51,7 +51,6 @@ public static class GemGrants
                     extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.RequestKeyReused });
             }
 
-            await wallets.InvalidateAsync(playerId);
             return Results.Ok(result);
         }).RequireAuthorization();
     }

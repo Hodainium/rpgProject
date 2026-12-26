@@ -2,32 +2,27 @@ using Npgsql;
 using Rpg.GameServerApi.Tests.Infrastructure;
 using Testcontainers.Kafka;
 using Testcontainers.PostgreSql;
-using Testcontainers.Redis;
 
 namespace Rpg.VerifierWorker.Tests.Infrastructure;
 
 /// <summary>
-/// Real Postgres, Redis and Kafka in Docker (the broker: <see cref="TestKafka"/>), the same images as infra/docker-compose.yml. Docker is required: these
+/// Real Postgres and Kafka in Docker (the broker: <see cref="TestKafka"/>), the same images as infra/docker-compose.yml. Docker is required: these
 /// tests fail (not skip) without it, like the server's.
 /// </summary>
 public sealed class Stack : IAsyncLifetime
 {
     public PostgreSqlContainer Postgres { get; } = new PostgreSqlBuilder("postgres:16-alpine").Build();
-    public RedisContainer Redis { get; } = new RedisBuilder("redis:7-alpine").Build();
     public KafkaContainer Kafka { get; } = TestKafka.Builder().Build();
 
     /// <summary>host:port of the broker; every harness isolates on a topic prefix of its own.</summary>
     public string KafkaBootstrap => TestKafka.Bootstrap(Kafka);
 
-    public string RedisConnectionString => Redis.GetConnectionString() + ",abortConnect=false";
-
     public async ValueTask InitializeAsync() =>
-        await Task.WhenAll(Postgres.StartAsync(), Redis.StartAsync(), Kafka.StartAsync());
+        await Task.WhenAll(Postgres.StartAsync(), Kafka.StartAsync());
 
     public async ValueTask DisposeAsync()
     {
         await Postgres.DisposeAsync();
-        await Redis.DisposeAsync();
         await Kafka.DisposeAsync();
     }
 

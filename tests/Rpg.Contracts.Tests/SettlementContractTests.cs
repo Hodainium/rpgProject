@@ -41,9 +41,10 @@ public class SettlementContractTests
         { "reward-cycle-reset-request-everyone.json", new RewardCycleResetRequest("event.spring.trial-3") },
         { "reward-cycle-reset-response.json", new RewardCycleResetResponse("event.spring.trial-3", Target, 2, At, "designer") },
         { "reward-cycle-reset-response-everyone.json", new RewardCycleResetResponse("event.spring.trial-3", null, 1, At, "designer") },
+        { "wallet-response.json", new WalletResponse(30, 3) },
         {
-            "wallet-response.json",
-            new WalletResponse(30, 3,
+            "wallet-ledger-response.json",
+            new WalletLedgerResponse(
                 [new LedgerEntryDto("gems", 10, "completion_mark", $"{RunId}/f4/c12", At, 2, "boss/enemy.lich", RewardCycles.Once)])
         },
         {

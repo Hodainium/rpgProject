@@ -18,15 +18,12 @@ using Rpg.GameServerApi.Runs;
 using Rpg.GameServerApi.Runs.Steps;
 using Rpg.Hosting.Facts;
 using Rpg.Verification;
-using StackExchange.Redis;
 // Economy's side (spec economy-split PR 4b): the payout handler and what it needs, by name (both web projects are referenced).
 using EconomyMetrics = Rpg.EconomyApi.EconomyMetrics;
 using EconomyMigrations = Rpg.EconomyApi.EconomyMigrations;
-using EconomyRedis = Rpg.EconomyApi.EconomyRedis;
 using EconomyRunsOptions = Rpg.EconomyApi.EconomyRunsOptions;
 using RunFactsHandler = Rpg.EconomyApi.RunFactsHandler;
 using SettlementOptions = Rpg.EconomyApi.SettlementOptions;
-using WalletCache = Rpg.EconomyApi.WalletCache;
 
 namespace Rpg.VerifierWorker.Tests.Infrastructure;
 
@@ -111,7 +108,7 @@ public sealed record SeededBattle(string BattleId, Guid RunId, Guid PlayerId, in
 
 /// <summary>
 /// The worker's services and, in the same container, Runs' side of verification (spec economy-split E4, E5: the step inputs,
-/// the verdict applier and the verdict consumer, the API's own classes) over a database of its own, the shared Redis and the
+/// the verdict applier and the verdict consumer, the API's own classes) over a database of its own and the
 /// shared Kafka broker (on a topic prefix of its own, spec kafka-jobs 6), with a fake runner. The worker reaches Runs through
 /// <see cref="LocalStepInputSource"/> (the HTTP path has its own tests). Each connection can be pointed somewhere unreachable
 /// to test the fail-open paths. Two harnesses given the same <c>Kafka:TopicPrefix</c> (and <c>postgres</c>) are two workers of
@@ -119,7 +116,7 @@ public sealed record SeededBattle(string BattleId, Guid RunId, Guid PlayerId, in
 /// <para>Economy (spec economy-split PR 4b: the payouts left the API) lives in a second container, <see cref="EconomyServices"/>,
 /// over a database of its own (<see cref="Economy"/>, migrated by <see cref="EconomyMigrations"/>) on the same Postgres server:
 /// Economy's production payout handler (<see cref="RunFactsHandler"/>) with what it needs, and its consumer host on this
-/// harness's topics. The two containers share the configuration, Redis and the broker, never a database.</para>
+/// harness's topics. The two containers share the configuration and the broker, never a database.</para>
 /// </summary>
 public sealed class WorkerHarness : IAsyncDisposable
 {
@@ -197,7 +194,7 @@ public sealed class WorkerHarness : IAsyncDisposable
 
     /// <param name="economy">Economy's database (default: a new one, migrated, with the harness's rules).</param>
     public static async Task<WorkerHarness> CreateAsync(Stack stack, Dictionary<string, string?>? settings = null,
-        string? postgres = null, string? redis = null, FakeGodotProcess? runner = null, string environment = "Development",
+        string? postgres = null, FakeGodotProcess? runner = null, string environment = "Development",
         string? economy = null)
     {
         var database = await stack.NewDatabaseAsync();
@@ -225,7 +222,6 @@ public sealed class WorkerHarness : IAsyncDisposable
         {
             ["ConnectionStrings:Postgres"] = postgres ?? database,
             ["ConnectionStrings:Economy"] = economy ?? economyDatabase,   // Economy's container only
-            ["ConnectionStrings:Redis"] = redis ?? stack.RedisConnectionString,
             ["Kafka:BootstrapServers"] = stack.KafkaBootstrap,
             ["Kafka:TopicPrefix"] = $"w{Guid.NewGuid():N}.",
             ["Kafka:Partitions"] = "4",
@@ -259,7 +255,7 @@ public sealed class WorkerHarness : IAsyncDisposable
         services.AddStepVerification();
         services.AddSingleton<IStepInputSource, LocalStepInputSource>();
         var provider = services.BuildServiceProvider();
-        var economyProvider = await EconomyServicesAsync(configuration, environment);
+        var economyProvider = EconomyServicesOf(configuration, environment);
         var harness = new WorkerHarness(stack, provider, economyProvider, database)
         {
             OwnsTopics = settings?.ContainsKey("Kafka:TopicPrefix") != true,
@@ -269,12 +265,12 @@ public sealed class WorkerHarness : IAsyncDisposable
     }
 
     /// <summary>
-    /// Economy's side of the payouts, registered as <c>Rpg.EconomyApi</c>'s Program registers it (spec economy-split E3, E14, E17):
+    /// Economy's side of the payouts, registered as <c>Rpg.EconomyApi</c>'s Program registers it (spec economy-split E3, E14):
     /// its database, migrations and metrics, the settlement and run-facts options (with Program's Development-only clock offset),
-    /// Redis and the wallet cache, the payout handler and its consumer host (driven by <see cref="DrainPayoutsAsync"/>; started
+    /// the payout handler and its consumer host (driven by <see cref="DrainPayoutsAsync"/>; started
     /// on a broker only by the tests that need one).
     /// </summary>
-    private static async Task<ServiceProvider> EconomyServicesAsync(IConfiguration configuration, string environment)
+    private static ServiceProvider EconomyServicesOf(IConfiguration configuration, string environment)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -288,13 +284,9 @@ public sealed class WorkerHarness : IAsyncDisposable
         Rpg.EconomyApi.SettlementRegistration.AddSettlementOptions(services);   // production's registration, the clock-offset rule included
         services.AddOptions<EconomyRunsOptions>().BindConfiguration(EconomyRunsOptions.Section);
         services.AddSingleton<EconomyMetrics>();
-        services.AddSingleton<EconomyRedis>();
-        services.AddSingleton<WalletCache>();
         services.AddSingleton<RunFactsHandler>();
         services.AddFactConsumer(RunFactsHandler.Settings);
-        var provider = services.BuildServiceProvider();
-        await provider.GetRequiredService<EconomyRedis>().StartAsync(CancellationToken.None);   // hosted in Economy
-        return provider;
+        return services.BuildServiceProvider();
     }
 
     /// <summary>One run owned by a new player, with a Submitted battle at seq 2.</summary>
@@ -535,9 +527,6 @@ public sealed class WorkerHarness : IAsyncDisposable
     public Task ExecuteAsync(string sql, params object[] values) => Runs.ExecuteAsync(sql, values);
 
     private NpgsqlCommand Command(string sql, object[] values) => SqlDatabase.Command(Data, sql, values);
-
-    public async Task<IDatabase> RedisAsync() =>
-        (await ConnectionMultiplexer.ConnectAsync(_stack.RedisConnectionString)).GetDatabase();
 
     /// <summary>
     /// Starts the step consumer, the retry relay and (unless <paramref name="verdicts"/> is false) Runs' verdict consumer, and

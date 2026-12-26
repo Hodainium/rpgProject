@@ -27,7 +27,7 @@ public class AccountSessionTests(StackFixture stack)
 
     private readonly string _run = Guid.NewGuid().ToString("N")[..10];
 
-    /// <summary>The same within the test (two devices of one player), new on every run (the shared Redis's wallet keys).</summary>
+    /// <summary>The same within the test (two devices of one player), new on every run.</summary>
     private string Name([System.Runtime.CompilerServices.CallerMemberName] string test = "") =>
         "s" + Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(Encoding.UTF8.GetBytes(test)))[..16] + _run;
 

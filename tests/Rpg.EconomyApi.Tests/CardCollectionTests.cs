@@ -27,8 +27,7 @@ public class CardCollectionTests(StackFixture stack)
     private readonly string _run = Guid.NewGuid().ToString("N")[..10];
 
     /// <summary>
-    /// A player name of this test's own, the same within the test (a second client is the same player) and new on every run (the
-    /// wallet cache in the shared Redis is keyed by player).
+    /// A player name of this test's own, the same within the test (a second client is the same player) and new on every run.
     /// </summary>
     private string Name([System.Runtime.CompilerServices.CallerMemberName] string test = "") =>
         "c" + Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(test)))[..16] + _run;
@@ -549,14 +548,64 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Equal(90, (await client.GetCollectionAsync(Ct)).Gems);
     }
 
+    /// <summary>
+    /// Spec read-optimization RS20: the menu's count is the collection's, over no packs, several types, a zero row, a held refund
+    /// and a retired type; another player's packs never count.
+    /// </summary>
     [Fact]
-    public async Task Buys_MoveTheBoughtCounter_AndTheOwnedGauge()
+    public async Task UnopenedCount_EqualsTheCollections()
     {
-        await using var factory = await EconomyFactory.CreateAsync(stack, new Dictionary<string, string?>
+        await using var factory = await FactoryAsync();
+        var (admin, _) = await PlayerAsync(factory, "designer");
+        var (client, player) = await PlayerAsync(factory, Name());
+        var (_, other) = await PlayerAsync(factory, Name() + "-other");
+        var commons = new Dictionary<string, int> { [CardRarities.Common] = 10_000 };
+        foreach (var id in new[] { "retired", "held", "empty" })
         {
-            ["Monitors:Interval"] = "00:00:00.200",
-        });
-        await SeedAsync(factory);
+            await AddPackAsync(factory, Pack(id, 10, 5, commons));
+        }
+
+        async Task<int> CountedAsync()
+        {
+            var count = (await client.GetUnopenedPacksAsync(Ct)).Count;
+            Assert.Equal((await client.GetCollectionAsync(Ct)).OwnedPacks.Where(p => p.RefundHeld != true).Sum(p => p.Count), count);
+            return count;
+        }
+
+        Assert.Equal(0, await CountedAsync());   // an account Economy has never seen
+
+        await GrantAsync(factory, player);
+        await GrantAsync(factory, other);
+        await factory.ExecuteAsync(
+            "INSERT INTO pack_inventory (player_id, pack_id, count, updated_at, refund_held_version) VALUES " +
+            $"('{player}', '{StarterPack}', 4, now(), NULL), ('{player}', 'retired', 2, now(), NULL), ('{player}', 'empty', 0, now(), NULL), " +
+            $"('{player}', 'held', 7, now(), 2), ('{other}', '{StarterPack}', 50, now(), NULL)");
+
+        Assert.Equal(13, await CountedAsync());   // version 2 of "held" is not published yet: no hold in force
+        await admin.PutPackTypeAsync(Pack("retired", 10, 5, commons, retired: true), Ct);
+        await admin.PutPackTypeAsync(Pack("held", 10, 5, commons, retired: true) with { RefundUnopened = true }, Ct);   // v2
+        Assert.Equal(6, await CountedAsync());
+        await admin.PutPackTypeAsync(Pack("held", 10, 5, commons), Ct);   // v3: on sale again, the hold ends with no player row written
+        Assert.Equal(13, await CountedAsync());
+
+        var anonymous = await RefusedAsync(() => new GameServerClient(factory.CreateClient()).GetUnopenedPacksAsync(Ct));
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+    }
+
+    /// <summary>Spec read-optimization RS22: the pity question's index, in place of the one by date no query used.</summary>
+    [Fact]
+    public async Task PackOpenings_AreIndexedByPlayerAndPack()
+    {
+        await using var factory = await FactoryAsync();
+
+        Assert.Equal("CREATE INDEX pack_openings_player_pack ON public.pack_openings USING btree (player_id, pack_id)",
+            await factory.ScalarAsync<string>("SELECT string_agg(indexdef, ';') FROM pg_indexes WHERE tablename = 'pack_openings' AND indexname <> 'pack_openings_pkey'"));
+    }
+
+    [Fact]
+    public async Task Buys_MoveTheBoughtCounter_AndTheUnopenedCount()
+    {
+        await using var factory = await FactoryAsync();
         var (client, player) = await PlayerAsync(factory, Name());
         await GrantAsync(factory, player, gems: 500);
 
@@ -564,8 +613,10 @@ public class CardCollectionTests(StackFixture stack)
         await BuyAsync(client, count: 1);
         await OpenAsync(client);
 
-        var metrics = await factory.PollMetricsAsync(text => Series(text, "rpg_packs_owned") == "3");
-        Assert.Equal("3", Series(metrics, "rpg_packs_owned"));
+        Assert.Equal(3, (await client.GetUnopenedPacksAsync(Ct)).Count);
+        var metrics = await factory.CreateClient().GetStringAsync("/metrics", Ct);
+        Assert.DoesNotContain("rpg_packs_owned", metrics);   // spec read-optimization RS21: no count over every player
+        Assert.DoesNotContain("rpg_cards_owned", metrics);
         Assert.Equal("4", Series(metrics, "rpg_packs_bought_total", $"pack=\"{StarterPack}\""));
         Assert.Equal("2", Series(metrics, "rpg_account_action_duration_seconds_count", "action=\"buy_pack\""));
     }
@@ -704,6 +755,7 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Empty(second.Refunded);
         Assert.Equal(80, collection.Gems);                                         // 70 after the buy + the one priced pack
         Assert.Equal([new OwnedPackDto("old", 2, RefundHeld: true)], collection.OwnedPacks);
+        Assert.Equal(0, (await client.GetUnopenedPacksAsync(Ct)).Count);           // held packs cannot be opened: not counted
         Assert.Equal(ApiErrors.PackUnavailable, open.ErrorCode);
         Assert.Contains("support check", open.Problem?.Detail);
         Assert.Equal(1L, await RefundRowsAsync(factory));
@@ -750,11 +802,13 @@ public class CardCollectionTests(StackFixture stack)
         await factory.ExecuteAsync($"UPDATE pack_inventory SET refund_held_version = 2 WHERE player_id = '{player}'");   // an old hold, for v2
 
         var onSale = await client.GetCollectionAsync(Ct);
+        var countOnSale = (await client.GetUnopenedPacksAsync(Ct)).Count;
         await admin.PutPackTypeAsync(Pack("old", 200, 5, commons, retired: true) with { RefundUnopened = true }, Ct);   // v4
         var second = await OpenPacksPageAsync(client);
 
         Assert.Equal([new PackRefundDto("old", 3, 300)], first.Refunded);
         Assert.Equal([new OwnedPackDto("old", 1)], onSale.OwnedPacks);                                     // not shown as held
+        Assert.Equal(1, countOnSale);                                                                      // and counted
         Assert.Equal([new PackRefundDto("old", 1, 200)], second.Refunded);                                 // the 200 it cost
         Assert.Equal(800, (await client.GetCollectionAsync(Ct)).Gems);
         await AssertPackLedgerAsync(factory);

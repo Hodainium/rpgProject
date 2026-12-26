@@ -137,7 +137,7 @@ public sealed class RewardRuleSeeder(NpgsqlDataSource dataSource, EconomyMigrati
 /// Spec pack-shop 2.5: pays a player back for unopened packs of a type retired with a refund, when the player opens the Open packs
 /// page. Idempotent: the store pays under the account lock with unique ledger keys, so two calls at once pay once.
 /// </summary>
-public sealed class PackRefunds(CardStore store, EconomyMigrations migrations, WalletCache wallets, EconomyMetrics metrics,
+public sealed class PackRefunds(CardStore store, EconomyMigrations migrations, EconomyMetrics metrics,
     TimeProvider clock, ILogger<PackRefunds> logger)
 {
     public async Task<PackRefundPass> RefundAsync(Guid playerId, long session, CancellationToken ct)
@@ -165,17 +165,12 @@ public sealed class PackRefunds(CardStore store, EconomyMigrations migrations, W
                 refund.PlayerId, refund.Gems);
         }
 
-        if (pass.Paid.Count > 0 || pass.Held.Count > 0)   // a hold raises the account version too (spec account-session 2.4)
-        {
-            await wallets.InvalidateAsync(playerId);
-        }
-
         return pass;
     }
 }
 
 /// <summary>
-/// Recomputes rpg_cards_owned, rpg_packs_owned, rpg_economy_run_locks, the parked run facts and grants, the gems held in gifts and the outbox gauges
+/// Recomputes rpg_economy_run_locks, the parked run facts and grants, the gems held in gifts and the outbox gauges
 /// (<c>rpg_outbox_*</c>, spec economy-split F27) from Postgres every <c>Monitors:Interval</c>.
 /// </summary>
 public sealed class EconomyMonitor(NpgsqlDataSource dataSource, EconomyMigrations migrations, EconomyMetrics metrics,
@@ -191,21 +186,17 @@ public sealed class EconomyMonitor(NpgsqlDataSource dataSource, EconomyMigration
                 await migrations.EnsureMigratedAsync(stoppingToken);
                 await using var command = dataSource.CreateCommand(
                     """
-                    SELECT (SELECT count(*) FROM card_holdings),
-                           (SELECT COALESCE(sum(count), 0)::bigint FROM pack_inventory),
-                           (SELECT count(*) FROM run_locks WHERE ended_at IS NULL),
+                    SELECT (SELECT count(*) FROM run_locks WHERE ended_at IS NULL),
                            (SELECT count(*) FROM economy_parked_events),
                            (SELECT COALESCE(sum(gems), 0)::bigint FROM gifts WHERE claimed_at IS NULL AND expired_at IS NULL),
                            (SELECT count(*) FROM economy_grant_parked_events)
                     """);
                 await using var reader = await command.ExecuteReaderAsync(stoppingToken);
                 await reader.ReadAsync(stoppingToken);
-                metrics.SetCardsOwned(reader.GetInt64(0));
-                metrics.SetPacksOwned(reader.GetInt64(1));
-                metrics.SetRunLocks(reader.GetInt64(2));
-                metrics.RunFacts.SetParked(reader.GetInt64(3));
-                metrics.SetGiftsHeldGems(reader.GetInt64(4));   // spec player-inbox 5
-                metrics.Grants.SetParked(reader.GetInt64(5));   // spec challenges 5: rpg_economy_grants_parked
+                metrics.SetRunLocks(reader.GetInt64(0));
+                metrics.RunFacts.SetParked(reader.GetInt64(1));
+                metrics.SetGiftsHeldGems(reader.GetInt64(2));   // spec player-inbox 5
+                metrics.Grants.SetParked(reader.GetInt64(3));   // spec challenges 5: rpg_economy_grants_parked
                 await reader.CloseAsync();
                 // Spec economy-split F27: the economy facts waiting in the outbox (the relay or Kafka down: balances already right).
                 var stats = (await outbox.StatsAsync(clock.GetUtcNow(), stoppingToken))

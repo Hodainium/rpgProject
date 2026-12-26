@@ -21,7 +21,6 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
     private readonly Counter<long> _authForbidden;
     private readonly Counter<long> _ruleChanges;
     private readonly Counter<long> _cycleResets;
-    private readonly Counter<long> _walletReads;
     private readonly Counter<long> _redrives;
     private readonly Counter<long> _packsOpened;
     private readonly Counter<long> _packsBought;
@@ -56,8 +55,6 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
     private readonly Counter<long> _giftClaims;
     private long _giftsHeldGems = -1;
     private volatile OutboxCounts? _outbox;   // one reference: never read half written
-    private long _packsOwned = -1;
-    private long _cardsOwned = -1;
     private long _runLocks = -1;
 
     public EconomyMetrics(IMeterFactory meterFactory)
@@ -73,7 +70,6 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
         _authForbidden = meter.CreateCounter<long>("rpg.auth_forbidden", description: "Requests refused 403 by the role they lacked.");
         _ruleChanges = meter.CreateCounter<long>("rpg.reward_rule_changes", description: "Reward-rule admin writes, by result.");
         _cycleResets = meter.CreateCounter<long>("rpg.reward_cycle_resets", description: "Reward cycle resets, by result (spec economy-challenges 5).");
-        _walletReads = meter.CreateCounter<long>("rpg.wallet_reads", description: "Wallet reads by where the answer came from.");
         _redrives = meter.CreateCounter<long>("rpg.redrives", description: "Parked rows put back to work by an operator, by target.");
         _packsOpened = meter.CreateCounter<long>("rpg.packs_opened", description: "Packs opened, by pack type.");
         _packsBought = meter.CreateCounter<long>("rpg.packs_bought", description: "Packs bought, by pack type (spec pack-shop 5).");
@@ -82,9 +78,6 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
         _packRefundGems = meter.CreateCounter<long>("rpg.pack_refund_gems", description: "Gems paid back for refunded packs.");
         _packRefundFailures = meter.CreateCounter<long>("rpg.pack_refund_failures",
             description: "Refunds not paid, by pack type and reason: held (packs no buy row prices, waiting for a support check) or error.");
-        meter.CreateObservableGauge("rpg.packs_owned",
-            () => Interlocked.Read(ref _packsOwned) is var count and >= 0 ? [new Measurement<long>(count)] : Array.Empty<Measurement<long>>(),
-            description: "Unopened packs across all players (SUM of pack_inventory.count), recomputed every Monitors:Interval.");
         _packCards = meter.CreateCounter<long>("rpg.pack_cards", description: "Cards drawn from packs, by rarity and whether they were duplicates.");
         _packPity = meter.CreateCounter<long>("rpg.pack_pity_triggers", description: "Cards forced by a pity timer, by rarity.");
         _cardsDusted = meter.CreateCounter<long>("rpg.cards_dusted", description: "Cards dusted.");
@@ -99,9 +92,6 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
             description: "The whole transaction of one account action.");
         _cardCatalogReads = meter.CreateCounter<long>("rpg.card_catalog_reads", description: "Catalog reads by where the answer came from.");
         _cardRuleChanges = meter.CreateCounter<long>("rpg.card_rule_changes", description: "Pack-type and card-rate admin writes, by kind.");
-        meter.CreateObservableGauge("rpg.cards_owned",
-            () => Interlocked.Read(ref _cardsOwned) is var count and >= 0 ? [new Measurement<long>(count)] : Array.Empty<Measurement<long>>(),
-            description: "Card holdings across all players (rows of card_holdings), recomputed every Monitors:Interval.");
         _rewardRuleLookups = meter.CreateCounter<long>("rpg.reward_rule_lookups",
             description: "Reward-rule lookups of the payouts, by result (found | missing | retired | expired).");
         _completionMarks = meter.CreateCounter<long>("rpg.completion_marks", description: "Completion marks claimed by the payouts, by result (new | existing).");
@@ -289,9 +279,6 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
     /// <summary>result: ok | unknown | forbidden | invalid.</summary>
     public void RewardCycleReset(string result) => _cycleResets.Add(1, new KeyValuePair<string, object?>("result", result));
 
-    /// <summary>source: redis | postgres.</summary>
-    public void WalletRead(string source) => _walletReads.Add(1, new KeyValuePair<string, object?>("source", source));
-
     public void Redriven(string target, long rows) => _redrives.Add(rows, new KeyValuePair<string, object?>("target", target));
 
     public void PackOpened(string pack) => _packsOpened.Add(1, new KeyValuePair<string, object?>("pack", pack));
@@ -301,8 +288,6 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
         _packsBought.Add(count, new KeyValuePair<string, object?>("pack", pack));
         _gemsSpent.Add(gems, new KeyValuePair<string, object?>("reason", "pack"));
     }
-
-    public void SetPacksOwned(long count) => Interlocked.Exchange(ref _packsOwned, count);
 
     /// <summary>reason: held | error.</summary>
     public void PackRefundFailed(string pack, string reason) => _packRefundFailures.Add(1,
@@ -354,8 +339,6 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
     public void CardCatalogRead(string source) => _cardCatalogReads.Add(1, new KeyValuePair<string, object?>("source", source));
 
     public void CardRuleChange(string kind) => _cardRuleChanges.Add(1, new KeyValuePair<string, object?>("kind", kind));
-
-    public void SetCardsOwned(long count) => Interlocked.Exchange(ref _cardsOwned, count);
 
     /// <summary>result: found | missing | retired | expired.</summary>
     public void RewardRuleLookups(string result, int count)

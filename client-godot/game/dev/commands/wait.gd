@@ -101,7 +101,7 @@ func _challenge(ctx: DevContext, args: PackedStringArray) -> String:
 
 
 ## Spec settlement-outbox: polls GET /wallet until it holds at least `wanted` gems (the worker grants them after the
-## verdict, so this waits on the worker, the outbox and the cache).
+## verdict, so this waits on the worker and the outbox).
 func _gems(ctx: DevContext, wanted: int, deadline: int, seconds: float) -> String:
 	if ctx.game == null or ctx.game.server == null:
 		return ctx.fail("wait gems needs server mode")
@@ -116,7 +116,10 @@ func _gems(ctx: DevContext, wanted: int, deadline: int, seconds: float) -> Strin
 		return int(answer["data"].get("gems", 0)) >= wanted
 	if not await _poll(ctx, deadline, "wait gems", 0.5, enough):
 		return ctx.fail("waited %s s for %d gems: %s" % [seconds, wanted, state["last"]])
-	return "gems: %s" % ServerLink.describe_wallet(state["wallet"])
+	var ledger: Dictionary = await ctx.game.server.request("GetWalletLedger", [])
+	if not ledger["ok"]:
+		return ctx.fail("GET wallet/ledger: " + ServerLink.describe(ledger["error"]))
+	return "gems: %s" % ServerLink.describe_wallet(state["wallet"], ledger["data"]["recent"])
 
 
 ## Spec battle-verify 2.2: polls the server until every wanted battle has a verdict (Verified or Rejected). The
