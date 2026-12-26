@@ -2,7 +2,7 @@
 
 Slice 8a (roadmap "Next up", before 8 `load-and-chaos`). Status: **📝 written 2026-12-23, in review; section 0's questions are settled (user, 2026-12-26).**
 Replaces `economy-split` E17 (Economy's caches in the shared Redis) and `run-completion` 3.2 (the summary's change counter), and changes
-`player-inbox` I9 (the poll's interval) and I13 (no Redis).
+`player-inbox` I7 (one pop-up per battle and challenge), I9 (the poll's interval) and I13 (no Redis).
 
 **Four Redis instances instead of one, and Analytics off Redis; the three polls in play (the stairs, the run's end, the main menu's inbox) get versioned caches; the
 verdict, battle session, floor, wallet and current-run caches go. One migration each in Runs, Economy, Analytics and Inbox, small contract changes, no game rule touched.**
@@ -25,7 +25,7 @@ verdict, battle session, floor, wallet and current-run caches go. One migration 
 | RS10 | Rate limit on run reads | New bucket `reads` for `GET /api/v1/runs/{runId}` (it also matches `/runs/current`): capacity 30, refill 2 per s | A forged `minVersion` always reaches Postgres (F7). The game polls at 0.5 per s, so the bucket is four times what it needs |
 | RS11 | Durability and memory | No persistence (`--save "" --appendonly no`). `allkeys-lru` with 128 MB for Runs, Economy and Inbox; `volatile-ttl` with 64 MB for the gateway | A cold start is always correct. The presence sets have no TTL, so under pressure the gateway drops rate buckets (a refill), never presence |
 | RS12 | Exporter | **One** `redis-exporter` scraping the four instances (`/scrape?target=`), series labelled `service` | Roadmap says one each. This is the exporter's own multi-target mode: the same series, three containers fewer |
-| RS13 | Delivery | Five PRs (user, 2026-12-26), section 7 | Each can be reverted alone |
+| RS13 | Delivery | Six PRs (user, 2026-12-26), section 7 | Each can be reverted alone |
 | RS14 | Waiting at the stairs | **New (user, 2026-12-26): a versioned "not verified yet" entry**, `run:stairs:{runId}`, 10 s. A matching retry is answered 1107 from Redis; everything else goes to Postgres, which alone issues a seed (2.6). **The retry goes from 5 s to 2 s** (`GateRetryAfter`; user, 2026-12-26) | While its floor is unverified the game retries `POST /runs/{id}/floors/{n}`, and each retry takes the run's row lock (`FOR UPDATE`), which uploads and verdicts need too. Worst under load: slow verification means more waiting players |
 | RS15 ⚠ | Analytics' leaderboards | **A materialized view, `agg_leaderboards`**, refreshed every 60 s with the other views; Analytics' Redis code goes (user, 2026-12-26) | Only the staff dashboard reads these boards, every 60 s per open tab. Analytics' other reports already work this way. The full ranking already runs on every refresh to rebuild the Redis boards, so the view adds no work. The player-facing leaderboard is a later slice, in Challenges (roadmap 8b `leaderboards`) |
 | RS16 | `GET /wallet`'s history | **`Recent` (the last 20 ledger rows) leaves `WalletResponse`** (user, 2026-12-26). The history moves to `GET /api/v1/wallet/ledger`, the caller's own newest 20 rows, for the dev console | The Challenges and Inbox screens read only `gems`; the rows are read by the console's `server` and `wait` commands and by tests. The player's read becomes one lookup by primary key: `wallets` keeps the running balance, written in the ledger row's transaction |
@@ -36,12 +36,13 @@ verdict, battle session, floor, wallet and current-run caches go. One migration 
 | RS21 | Whole-table counts for Grafana | **`rpg_cards_owned`, `rpg_packs_owned` and `rpg_players` go**, with their counts and charts (user, 2026-12-26) | Economy counts every card and pack of every player each 15 s, Runs every player each 30 s, on the databases that serve players; no alert or game code reads them. What players own and how many there are is Analytics' subject: its `players` table has a row per account. Its dashboard shows no total today; a tile can be added there when one is wanted |
 | RS22 | "Has this player opened this pack type before?" | **Index `pack_openings (player_id, pack_id)`, in place of `(player_id, created_at)`** (user, 2026-12-26) | Asked for every pack type with pity when the collection loads and at each opening. Today a "no" reads all of the player's openings, which are never deleted. No query uses the date, so writes cost the same |
 | RS23 | The count of dead-lettered steps | **Partial index `run_steps_dead ON run_steps (run_id) WHERE status = 'Pending' AND dead_lettered_at IS NOT NULL`** (user, 2026-12-26) | `BattleVerifyMonitor` counts them every 30 s for the alert on `rpg_verify_dlq_messages` (a player may be stuck), and the redrive looks them up the same way. The answer is normally 0, but no index covers these rows (`run_steps_pending` leaves them out). A healthy step never enters it, so uploads cost the same |
+| RS24 ⚠ | A boss reward's pop-ups | **One pop-up per character, never added up** (user, 2026-12-26): "Defeat The Lich with Vlad", with that character's gems. The same for every challenge paid per character. Replaces `player-inbox` I7 | Each is a reward of its own: a character earns it once. A pop-up never changes after it is written, so none can show an old total. The cost: a party of four new characters clicks OK four times per boss ("1 of 4") |
 
 ### Settled in the review
 - 2026-12-26: Runs' entries are versioned and written to Redis on every write to Postgres that changes them, right after its commit, never before it.
 - 2026-12-23: only ended runs' summaries are cached, write-through (RS5); what only dev tools or tests read is not cached (RS8).
 - 2026-12-26: the stairs (RS14), Analytics off Redis (RS15), the wallet's history out and no wallet cache (RS16, RS3), no Redis for Challenges (RS2), no
-  cache for `/runs/current` (RS7), the `reads` bucket (RS10), the inbox summary's cache, slower poll and `MailTotal` (RS17-RS19), the pack count (RS20), the whole-table counts (RS21), two indexes (RS22, RS23).
+  cache for `/runs/current` (RS7), the `reads` bucket (RS10), the inbox summary's cache, slower poll and `MailTotal` (RS17-RS19), the pack count (RS20), the whole-table counts (RS21), two indexes (RS22, RS23), one pop-up per character (RS24).
 
 ## 1. Purpose & enterprise mapping
 
@@ -153,19 +154,24 @@ a change       tx: write the rows → raise the version of each player touched, 
                → put-if-not-older an empty marker with the new version, then answer the caller
 ```
 - **The version keeps a pop-up left on screen from being loaded at every poll.** Loaded pop-ups that cannot show yet (another modal is open) stay in the client.
-- **The client forgets the version it loaded when an acknowledgement ends (stored or not) and when the menu becomes active again.** Otherwise a pop-up whose gems
-  rose while it was on screen is lost until something else changes: its load was skipped (already on screen), and OK at the old version stores nothing.
+- **The client forgets the version it loaded when an acknowledgement ends (stored or not) and when the menu becomes active again**, so a pop-up whose
+  acknowledgement was not stored, or the ones past the first 20, are loaded at the next poll.
 - **Changes:** a fact that adds a prompt or mail or marks a gift claimed, the operator's mail, an acknowledgement, a read, a delete. A repeat that changed
   no row raises nothing, but still puts the marker at the current version (the first try may have died before it).
 - The version row is locked until the commit, so versions follow commit order. The fixed player order keeps two consumer batches from deadlocking.
 - **Not a change:** mail passing its 30 days. The count can lag by the TTL, as it already lags by the poll.
 - `GET /inbox/mail` always reads Postgres, so new mail shows there at once.
 
+### 2.9 One pop-up per character (RS24)
+Economy already sends one `GemsCredited` per character, with its `CharacterId`. Inbox writes one prompt for each, `source_key` `mark:{battleId}:{challengeId}:{characterId}`,
+`ON CONFLICT DO NOTHING`: a repeated fact changes nothing, and no prompt is ever updated but by its acknowledgement. No migration: the `characters` column
+holds the one character. A prompt from before this change that counts several characters keeps its total and its old words. Economy and the facts do not change.
+
 ## 3. Data contracts
 
 ### 3.1 `src/Rpg.Contracts` (additive, but for RS16 and RS19; 0 is left off the JSON)
 **RS17, RS19:** `InboxSummaryResponse(int MailWaiting, int PromptsWaiting, long Version)`; new `InboxPromptsResponse(IReadOnlyList<InboxPromptDto> Prompts)` for
-`GET /api/v1/inbox/prompts`. An older game build still shows the mail count, but no pop-ups until it is updated; they wait in Postgres.
+`GET /api/v1/inbox/prompts`. **RS24:** `InboxPromptDto` gains `string? CharacterId` (left out when null). An older game build still shows the mail count, but no pop-ups until it is updated; they wait in Postgres.
 
 **RS16:** `WalletResponse(long Gems, long AccountVersion)`; new `WalletLedgerResponse(IReadOnlyList<LedgerEntryDto> Recent)`, with its `Rpg.Client` method and
 debug-only bridge call. The gateway routes `/api/v1/wallet` exactly today, so the new path needs a route of its own. An older game build still works: its screens read only `gems`.
@@ -268,7 +274,7 @@ for a run in play, which readers never fill, so the roadmap's versioned delete m
 ### 3.7 Infrastructure and scripts
 | File | Change |
 |---|---|
-| `infra/docker-compose.yml` | New services with health checks: `gateway-redis` (core), `economy-redis` (profile `economy`), `inbox-redis` (profile `inbox`, PR 5); RS11's commands on all four; the `economy` and `inbox` containers point at their own; `analytics` loses its Redis |
+| `infra/docker-compose.yml` | New services with health checks: `gateway-redis` (core), `economy-redis` (profile `economy`), `inbox-redis` (profile `inbox`, PR 6); RS11's commands on all four; the `economy` and `inbox` containers point at their own; `analytics` loses its Redis |
 | `appsettings.Development.json` | Gateway :6380, Inbox :6381, Economy :6382; Analytics' Redis settings go |
 | `tools/dev_stack.sh` | Starts and waits for all four; `stop`, `status`; Analytics' key prefix goes |
 | `tools/e2e.sh` | Each service gets its own instance, the scenario's index 1-15 on all four, flushed at setup and at the end. Analytics' leak into the dev stack's index 0 (it gets no connection string today) ends with its Redis. `e2e redis-flush` flushes all four, `e2e redis-flush <service>` one |
@@ -333,12 +339,13 @@ combat, run-hash or replay golden may change; if one does, something is wrong.
 - **Pack count (RS20):** equals the collection's count for no packs, several types, a zero count, a held refund and a retired type; another player's packs never count; the menu makes no collection call.
 - **Counts (RS21):** the three metrics are gone from `/metrics`, `economy.json` and `identity.json`; `CardCollectionTests` no longer reads one.
 - **Indexes (RS22, RS23):** a pin on their definitions, and that `pack_openings_player` is gone; the existing pity and dead-letter tests must pass unchanged.
+- **Pop-ups per character (RS24):** a party of four with one mark already earned gives three prompts, each with its character and gems; the same facts again, or split over two batches, give the same three; an old summed prompt still shows; `InboxWords` names the boss and the character, and falls back to the id for a character it does not know.
 - **Wallet (RS16):** `GET /wallet` answers with no ledger read; `/wallet/ledger` returns only the caller's rows, newest first; the wallet golden and the console commands' tests follow.
 - **`Rpg.Inbox.Tests`:** a table test over every change of 2.8: the version rises and the next summary equals Postgres; F1, F2, F14, F15; a hit runs no Postgres command; `/inbox/prompts` never reads Redis and returns only the caller's; two batches over the same players in opposite order both commit; the summary golden without `MailTotal`.
-- **Godot, the poll:** `test_inbox`: 15 s, then 60 s after 2 min, 15 s again on return; pop-ups are loaded once per version, again after a failed load, and never at 0; a pop-up whose gems rise while it is on screen shows again after OK; the console reads the total from the mail list.
+- **Godot, the poll:** `test_inbox`: 15 s, then 60 s after 2 min, 15 s again on return; pop-ups are loaded once per version, again after a failed load, and never at 0; one whose acknowledgement failed shows again; the console reads the total from the mail list.
 - **Godot:** `test_run_completion` and `test_run_authority`: the highest version is sent, reset on a new run, and absent with an older server.
 - **Config pins:** no two services share a Redis address in compose, `appsettings` or `e2e.sh`; all four are scrape targets.
-- **e2e:** `redis_flush` (it plays to the run's end, where the cache hits are now; its `.metrics` file on the new names), `verify_redis_flush`, `completion_*`, `card_pack`, `economy_split`, `analytics`, `dashboard`; PR 5: the inbox scenarios.
+- **e2e:** `redis_flush` (it plays to the run's end, where the cache hits are now; its `.metrics` file on the new names), `verify_redis_flush`, `completion_*`, `card_pack`, `economy_split`, `analytics`, `dashboard`; PRs 5 and 6: the inbox scenarios.
   This changes every scenario's wiring, so PR 1 runs the full batch once. After a run, index 0 of every instance holds no `e2e_` key.
 - **By hand, by Claude:** a smart-bot run of The Descent on the dev stack to its payout, with the hit ratios read in Grafana; then `economy-redis`
   stopped during a second run, which must finish.
@@ -355,10 +362,11 @@ Approving this spec, or an earlier PR, does not approve the next one. A PR the u
 | 2 | `feat/cheaper-reads` | No Redis needed: the wallet's cache and history out (RS3, RS16), the pack count (RS20), the whole-table counts out (RS21), the two indexes (RS22, RS23) |
 | 3 | `feat/run-summary-cache` | `VersionedCache`, breaker, metrics; Runs migration 0029; the run summary; the stairs entry and its 2 s retry (RS14); the caches of RS7 and RS8 removed; contract, client, `reads` bucket; the Runs cache panels |
 | 4 | `feat/catalog-cache` | On PR 3's `VersionedCache`: Economy's `catalog_revision`; the catalogs versioned, overwritten by a publish, without a TTL, one shared read when cold (2.4); `CatalogCache` out; the Economy cache panels |
-| 5 | `feat/inbox-summary-cache` | On PR 3's `VersionedCache`: `inbox-redis` with its wiring, scrape target and alert text; Inbox migration 0005; the counts' cache and `GET /inbox/prompts` (RS17), the slower poll (RS18), `MailTotal` out (RS19); the Inbox cache panel; the Inbox rows of the docs |
+| 5 | `feat/prompt-per-character` | No Redis needed: one pop-up per character (RS24): Inbox's fact handler, the contract, the client's words |
+| 6 | `feat/inbox-summary-cache` | On PR 3's `VersionedCache`: `inbox-redis` with its wiring, scrape target and alert text; Inbox migration 0005; the counts' cache and `GET /inbox/prompts` (RS17), the slower poll (RS18), `MailTotal` out (RS19); the Inbox cache panel; the Inbox rows of the docs |
 
 Each PR updates the docs it makes stale (system map, README, the `CLAUDE.md` rows and its Redis bullet). In PR 2, Economy is deployed before the client (RS20). In PR 3, either
-order of Runs and the client works (3.6). PRs 4 and 5 need PR 3, not each other. Reverting PR 3 leaves the column and trigger behind, which are harmless.
+order of Runs and the client works (3.6). PRs 4 and 6 need PR 3, not each other; PR 5 needs none, but goes before 6. Reverting PR 3 leaves the column and trigger behind, which are harmless.
 
 **Out of scope:** a player-facing leaderboard (roadmap 8b); Redis Cluster, Sentinel or replicas; TLS and passwords (127.0.0.1 only, as today); caching the collection (it also depends on run locks
 and pack retirements, which `account_version` does not cover); lock-free Postgres writes in Economy (offered, not chosen, user 2026-12-23).
