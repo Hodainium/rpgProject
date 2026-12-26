@@ -171,7 +171,7 @@ groups:
           severity: critical
         annotations:
           summary: "The Runs API is down"
-          description: "Prometheus cannot scrape Rpg.GameServerApi (:5600). Server-mode players cannot start runs, upload, reach the stairs or end a run: the gateway answers the run paths 503 1501 (a run start waits, uploads stay queued and retry). The wallet, cards, packs, inbox and challenges keep working. Check the service, its Postgres and Redis."
+          description: "Prometheus cannot scrape Rpg.GameServerApi (:5600). Server-mode players cannot start runs, upload, reach the stairs or end a run: the gateway answers the run paths 503 1501 (a run start waits, uploads stay queued and retry). The wallet, cards, packs, inbox and challenges keep working. Check the service and its Postgres."
       # One rule name, two severities: critical while steps wait for a verdict (players are held at the stairs), a warning
       # when nothing waits. "Down for 2 minutes" is in the expression (max_over_time), not in `for`, so when steps start
       # waiting the warning hands over to critical at once: exactly one of the two fires, with no pending gap between them.

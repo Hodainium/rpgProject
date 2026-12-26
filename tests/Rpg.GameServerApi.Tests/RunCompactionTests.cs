@@ -9,7 +9,6 @@ using Rpg.GameServerApi.Tests.Infrastructure;
 using Rpg.Hosting.Facts;
 using Rpg.Hosting.Retention;
 using Rpg.Verification;
-using StackExchange.Redis;
 using static Rpg.GameServerApi.Tests.RunTests;
 
 namespace Rpg.GameServerApi.Tests;
@@ -17,7 +16,7 @@ namespace Rpg.GameServerApi.Tests;
 /// <summary>
 /// Spec data-retention DR1, DR2, 2.2, 6.2: a final run is compacted <c>Retention:RunCompactAfter</c> (7 days) after it ended: its
 /// checkpoints (<c>snapshot</c>, <c>verified_snapshot</c>) are cleared and its steps deleted but the <c>Rejected</c> ones; its inputs
-/// stay, and what the client reads of it (the run summary, its battles) answers the same, with Redis or without (F8). A run that is
+/// stay, and what the client reads of it (the run summary, its battles) answers the same. A run that is
 /// not final, too young or has open work (F4) is left alone. The run's age is set in the
 /// database (the pass compares it with the API's clock).
 /// </summary>
@@ -38,7 +37,7 @@ public class RunCompactionTests(StackFixture stack)
 
     private const string Rule = RunRetention.CompactionRule;
 
-    /// <summary>DR2, 6.2: checkpoints cleared, steps gone, inputs kept, the client's reads unchanged (golden JSON), even after a flush (F8).</summary>
+    /// <summary>DR2, 6.2: checkpoints cleared, steps gone, inputs kept, the client's reads unchanged (golden JSON).</summary>
     [Fact]
     public async Task AFinalRun_AWeekAfterItsEnd_IsCompacted_AndReadsTheSame()
     {
@@ -59,10 +58,6 @@ public class RunCompactionTests(StackFixture stack)
         Assert.Equal(0L, await ScalarAsync(factory, $"SELECT count(*) FROM run_steps WHERE run_id = '{runId}'"));
         Assert.Equal(1L, await ScalarAsync(factory, $"SELECT count(*) FROM runs WHERE run_id = '{runId}' AND compacted_at IS NOT NULL"));
         Assert.Equal(inputs, await InputsAsync(factory, runId));   // DR1: the record is untouched
-        Assert.Equal(summaryBefore, Json(await client.GetRunAsync(runId, Ct)));
-        Assert.Equal(battleBefore, Json(await client.GetBattleAsync(runId, 2, Ct)));
-
-        await FlushAsync(runId, 2);   // F8 (acceptance 4): the caches go, Postgres answers
         Assert.Equal(summaryBefore, Json(await client.GetRunAsync(runId, Ct)));
         Assert.Equal(battleBefore, Json(await client.GetBattleAsync(runId, 2, Ct)));
 
@@ -339,12 +334,4 @@ public class RunCompactionTests(StackFixture stack)
     }
 
     private static string Json<T>(T value) => JsonSerializer.Serialize(value, RpgJson.Options);
-
-    private async Task FlushAsync(string runId, int seq)
-    {
-        await using var redis = await ConnectionMultiplexer.ConnectAsync(stack.RedisConnectionString);
-        var id = Guid.Parse(runId);
-        await redis.GetDatabase().KeyDeleteAsync(
-            [RunSummaryCache.SummaryKey(id), VerifyPolicy.VerdictKey(id, seq), VerifyPolicy.SessionKey(id, seq)]);
-    }
 }

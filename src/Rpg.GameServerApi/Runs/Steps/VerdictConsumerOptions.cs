@@ -58,16 +58,12 @@ public static class StepVerificationServices
 {
     /// <summary>
     /// The step inputs, the verdict applier and its consumer on <c>verify.verdicts</c>. Needs what the API registers anyway: the
-    /// data source, <c>MigrationRunner</c>, <c>RedisConnection</c>, <c>RpgMetrics</c>, <c>KafkaOptions</c> and a TimeProvider. The
-    /// verdict consumer's own Redis connection (<see cref="VerdictRedisConnection"/>) is registered here as a hosted service.
+    /// data source, <c>MigrationRunner</c>, <c>RpgMetrics</c>, <c>KafkaOptions</c> and a TimeProvider.
     /// </summary>
     public static IServiceCollection AddStepVerification(this IServiceCollection services)
     {
         services.AddSingleton<StepStore>();
         services.AddSingleton<StepInputs>();
-        services.AddSingleton<VerdictRedisConnection>();
-        services.AddHostedService(sp => sp.GetRequiredService<VerdictRedisConnection>());
-        services.AddSingleton<VerdictCache>();
         services.AddOptions<RunVerifyOptions>().BindConfiguration(RunVerifyOptions.Section);
         services.AddSingleton<VerdictApplier>();
         services.AddSingleton<VerdictConsumer>();

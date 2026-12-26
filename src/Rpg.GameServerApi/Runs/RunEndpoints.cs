@@ -31,7 +31,7 @@ public static class RunEndpoints
     }
 
     private static async Task<IResult> StartRunAsync(HttpContext context, RunStartRequest? request, RunStore store,
-        RunSummaryCache cache, RulesetPolicy ruleset, RpgMetrics metrics, TimeProvider clock, EconomyClient economy,
+        RulesetPolicy ruleset, RpgMetrics metrics, TimeProvider clock, EconomyClient economy,
         IOptions<EconomyOptions> economyOptions, CancellationToken ct)
     {
         var player = context.User.Player();
@@ -123,13 +123,6 @@ public static class RunEndpoints
             return Conflict(ApiErrors.RunStartSuperseded, "Run start superseded", "A newer run start of this player came first.");
         }
 
-        var keys = new List<string> { RunSummaryCache.CurrentKey(player.Id) };
-        if (result.AbandonedRunId is { } abandoned)
-        {
-            keys.Add(RunSummaryCache.SummaryKey(abandoned));
-        }
-
-        await cache.InvalidateAsync([.. keys]);
         metrics.RunStart(result.Outcome == StartOutcome.Created ? "created" : "abandoned_previous");
         metrics.StepCreated("genesis");
         Activity.Current?.SetTag("rpg.run_id", result.RunId.ToString("D"));
@@ -161,7 +154,7 @@ public static class RunEndpoints
     /// missing run and a retried cancel are answered before that, as they were (a retry is a success whatever the session now).
     /// </summary>
     private static async Task<IResult> AbandonAsync(HttpContext context, Guid runId, RunAbandonRequest? request, RunStore store,
-        RunSummaryCache cache, RpgMetrics metrics, TimeProvider clock, EconomyClient economy, CancellationToken ct)
+        RpgMetrics metrics, TimeProvider clock, EconomyClient economy, CancellationToken ct)
     {
         if (request?.Session is not { } session || session < 1)
         {
@@ -207,22 +200,22 @@ public static class RunEndpoints
             case AbandonOutcome.AlreadyAbandoned:
                 return Results.NoContent();   // a retried cancel: nothing changed, nothing to count
             default:
-                await cache.InvalidateAsync(RunSummaryCache.SummaryKey(runId), RunSummaryCache.CurrentKey(player.Id));
                 metrics.RunEnd(nameof(RunStatus.Abandoned));
                 return Results.NoContent();
         }
     }
 
-    /// <summary>The next floor needs <c>AfterSeq</c> = the run's last stored seq (Part B gate, 409 1106 otherwise).</summary>
+    /// <summary>
+    /// The stairs, a read (spec read-optimization 2.6). The next floor needs <c>AfterSeq</c> = the run's last stored seq (Part B
+    /// gate, 409 1106 otherwise) and the floor just played verified (409 1107).
+    /// </summary>
     private static async Task<IResult> FloorSeedAsync(HttpContext context, Guid runId, int floor,
-        FloorSeedRequest? request, RunStore store, RunSummaryCache cache, RpgMetrics metrics,
-        IOptions<RunVerifyOptions> verify, TimeProvider clock, CancellationToken ct)
+        FloorSeedRequest? request, RunStore store, RpgMetrics metrics, IOptions<RunVerifyOptions> verify, CancellationToken ct)
     {
         var player = context.User.Player();
         Activity.Current?.SetTag("rpg.run_id", runId.ToString("D"));
         Activity.Current?.SetTag("rpg.floor", floor);
-        var result = await store.IssueFloorAsync(player.Id, runId, floor, request?.AfterSeq, request?.Epoch ?? 0,
-            clock.GetUtcNow(), ct);
+        var result = await store.ReadFloorSeedAsync(player.Id, runId, floor, request?.AfterSeq, request?.Epoch ?? 0, ct);
         switch (result.Outcome)
         {
             case FloorOutcome.NotFound:
@@ -246,7 +239,6 @@ public static class RunEndpoints
                 metrics.FloorSeed("upload_incomplete");
                 return UploadIncomplete(result.LastSeq, $"Upload the floor's actions first (the server has up to seq {result.LastSeq}).");
             case FloorOutcome.Issued:
-                await cache.InvalidateAsync(RunSummaryCache.SummaryKey(runId));
                 metrics.FloorSeed("issued");
                 metrics.StairsGate("open");
                 break;
@@ -258,58 +250,17 @@ public static class RunEndpoints
         return Results.Ok(new FloorSeedResponse(runId.ToString("D"), floor, result.FloorSeed.ToString()));
     }
 
-    private static async Task<IResult> GetCurrentAsync(HttpContext context, RunStore store, RunSummaryCache cache,
-        RpgMetrics metrics, CancellationToken ct)
+    private static async Task<IResult> GetCurrentAsync(HttpContext context, RunStore store, CancellationToken ct) =>
+        await store.GetCurrentAsync(context.User.Player().Id, ct) is { } current
+            ? Results.Ok(current.Summary)
+            : Results.NoContent();
+
+    /// <summary>One row by primary key, never a cached copy (spec read-optimization RS4): a poll always sees the last commit.</summary>
+    private static async Task<IResult> GetRunAsync(HttpContext context, Guid runId, RunStore store, CancellationToken ct)
     {
-        var player = context.User.Player();
-        if (await cache.GetCurrentAsync(player.Id) is { } cachedId
-            && await ReadAsync(cachedId, store, cache, metrics, ct) is { } cached
-            && cached.PlayerId == player.Id
-            && cached.Summary.Status is RunStatus.Active or RunStatus.Verifying)
-        {
-            return Results.Ok(cached.Summary);
-        }
-
-        var current = await store.GetCurrentAsync(player.Id, ct);
-        if (current is null)
-        {
-            return Results.NoContent();
-        }
-
-        // Only the pointer: the summary is filled by the next read by id, which notes its change counter before Postgres
-        // (spec run-completion 3.2); this read did not know the run's id before it read.
-        await cache.SetCurrentAsync(player.Id, Guid.Parse(current.Summary.RunId));
-        return Results.Ok(current.Summary);
-    }
-
-    private static async Task<IResult> GetRunAsync(HttpContext context, Guid runId, RunStore store,
-        RunSummaryCache cache, RpgMetrics metrics, CancellationToken ct)
-    {
-        var player = context.User.Player();
-        var run = await ReadAsync(runId, store, cache, metrics, ct);
+        var run = await store.GetAsync(runId, ct);
         // Another player's run answers exactly like a missing one: no existence leak.
-        return run is not null && run.PlayerId == player.Id ? Results.Ok(run.Summary) : NotFound(runId);
-    }
-
-    /// <summary>Cache-aside read: Redis, then Postgres (re-filling Redis). Counted by where the answer came from.</summary>
-    internal static async Task<StoredRun?> ReadAsync(Guid runId, RunStore store, RunSummaryCache cache,
-        RpgMetrics metrics, CancellationToken ct)
-    {
-        var read = await cache.ReadSummaryAsync(runId);
-        if (read.Cached is { } cached)
-        {
-            metrics.CacheRead("run", "redis");
-            return cached;
-        }
-
-        var stored = await store.GetAsync(runId, ct);
-        metrics.CacheRead("run", stored is null ? "missing" : "postgres");
-        if (stored is not null)
-        {
-            await cache.SetSummaryAsync(stored, read.Generation);   // only if no write came in between (spec run-completion 3.2)
-        }
-
-        return stored;
+        return run is not null && run.PlayerId == context.User.Player().Id ? Results.Ok(run.Summary) : NotFound(runId);
     }
 
     private static string? Invalid(RunStartRequest? request)

@@ -18,6 +18,7 @@ public class RateLimitTests(RedisFixture redis)
         ["RateLimit:Buckets:actions:Capacity"] = "1", ["RateLimit:Buckets:actions:RefillPerSecond"] = "0.001",
         ["RateLimit:Buckets:runs:Capacity"] = "1", ["RateLimit:Buckets:runs:RefillPerSecond"] = "0.001",
         ["RateLimit:Buckets:floors:Capacity"] = "1", ["RateLimit:Buckets:floors:RefillPerSecond"] = "0.001",
+        ["RateLimit:Buckets:reads:Capacity"] = "1", ["RateLimit:Buckets:reads:RefillPerSecond"] = "0.001",
     };
 
     private static readonly (string Path, string Cluster, string Bucket)[] Limited =
@@ -70,7 +71,35 @@ public class RateLimitTests(RedisFixture redis)
         Assert.Equal("1", Scrape.Value(metrics, "rpg_rate_limited_total", "bucket=\"floors\""));
     }
 
-    /// <summary>GW4: the reads, the run reads and every admin path have no bucket, however many calls.</summary>
+    /// <summary>
+    /// Spec read-optimization RS10: a run's summary and the current run share the <c>reads</c> bucket; nothing else under a run
+    /// draws from it.
+    /// </summary>
+    [Fact]
+    public async Task RateLimit_RunReads_ShareTheirBucket()
+    {
+        const string run = "/api/v1/runs/0193b3c1-7a3e-7cc1-9a51-1f6e0c9d2a11";
+        await using var upstreams = await Upstreams.StartAsync();
+        await using var factory = new GatewayFactory(redis.ConnectionString, upstreams.Addresses(), OneToken);
+        using var http = factory.ClientFor($"p-{Guid.NewGuid():N}");
+
+        using var first = await http.GetAsync(run, Ct);
+        using var second = await http.GetAsync(run, Ct);
+        using var current = await http.GetAsync("/api/v1/runs/current", Ct);
+
+        Assert.Equal((HttpStatusCode.OK, HttpStatusCode.TooManyRequests, HttpStatusCode.TooManyRequests),
+            (first.StatusCode, second.StatusCode, current.StatusCode));
+        foreach (var path in new[] { $"{run}/resume", $"{run}/battles/2", $"{run}/floors/0", $"{run}/steps" })
+        {
+            using var other = await http.GetAsync(path, Ct);
+            Assert.True(other.StatusCode == HttpStatusCode.OK, $"{path}: {other.StatusCode}");
+        }
+
+        var limits = new Rpg.Gateway.RateLimiting.RateLimitOptions().For(Rpg.Gateway.RateLimiting.RateLimitOptions.Reads);
+        Assert.Equal((30.0, 2.0), (limits.Capacity, limits.RefillPerSecond));
+    }
+
+    /// <summary>GW4: the other reads and every admin path have no bucket, however many calls.</summary>
     [Fact]
     public async Task RateLimit_ReadsAndAdminUnlimited()
     {
@@ -82,7 +111,7 @@ public class RateLimitTests(RedisFixture redis)
         {
             foreach (var path in new[]
                      {
-                         "/api/v1/runs/current", "/api/v1/wallet", "/api/v1/cards/collection", "/api/v1/inbox/summary", "/api/v1/challenges",
+                         "/api/v1/wallet", "/api/v1/cards/collection", "/api/v1/inbox/summary", "/api/v1/challenges",
                          "/api/v1/admin/steps/redrive", "/api/v1/admin/gems/grant", "/api/v1/admin/inbox/mail", "/api/v1/admin/challenges/redrive",
                      })
             {
@@ -93,7 +122,7 @@ public class RateLimitTests(RedisFixture redis)
             }
         }
 
-        Assert.Equal(36, upstreams.AllRequests.Count());
+        Assert.Equal(32, upstreams.AllRequests.Count());
     }
 
     /// <summary>F5: Redis down → the limits fail open (every call passes) and the skipped checks are counted.</summary>

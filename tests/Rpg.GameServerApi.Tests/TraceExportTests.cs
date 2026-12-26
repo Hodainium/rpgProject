@@ -32,7 +32,7 @@ public class TraceExportTests(StackFixture stack)
                 socket.Close();   // a backend that is there and answers nothing
             }
         }, Ct);
-        await using var factory = new ApiFactory(stack.PostgresConnectionString, stack.RedisConnectionString, stack.KafkaBootstrap,
+        await using var factory = new ApiFactory(stack.PostgresConnectionString, stack.KafkaBootstrap,
             settings: new Dictionary<string, string?>
             {
                 ["OTEL_EXPORTER_OTLP_ENDPOINT"] = $"http://127.0.0.1:{port}",
@@ -61,7 +61,7 @@ public class TraceExportTests(StackFixture stack)
     [Fact]
     public async Task Trace_export_gauge_is_zero_without_an_endpoint()
     {
-        await using var factory = new ApiFactory(stack.PostgresConnectionString, stack.RedisConnectionString, stack.KafkaBootstrap,
+        await using var factory = new ApiFactory(stack.PostgresConnectionString, stack.KafkaBootstrap,
             settings: new Dictionary<string, string?> { ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "" });
         Assert.Equal("0", ExportEnabled(await factory.CreateClient().GetStringAsync("/metrics", Ct)));
     }

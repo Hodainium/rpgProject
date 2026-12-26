@@ -26,6 +26,7 @@ public enum AbandonOutcome { Abandoned, AlreadyAbandoned, NotFound, NotActive, V
 /// <summary>An abandon's outcome (the session fence is Economy's, spec economy-split E10).</summary>
 public sealed record AbandonResult(AbandonOutcome Outcome);
 
+/// <summary><c>Issued</c>: the current floor's seed, asked for at the stairs (with an AfterSeq); <c>Repeated</c>: asked for again without one.</summary>
 public enum FloorOutcome { Issued, Repeated, NotFound, NotActive, NotReachable, UploadIncomplete, Unverified, RolledBack }
 
 /// <param name="LastSeq">For <see cref="FloorOutcome.UploadIncomplete"/>: the last stored seq.</param>
@@ -35,7 +36,8 @@ public sealed record FloorResult(FloorOutcome Outcome, long FloorSeed = 0, int L
 
 /// <summary>
 /// Postgres access for runs (spec server-authority 2.1, 3.4). Every write is one transaction that locks what it
-/// changes (the player row for a run start, the run row for the stairs), so ordering never depends on Redis.
+/// changes (the player row for a run start, the run row for an upload or an end). Every read answers from here: Runs has no
+/// cache (spec read-optimization RS4).
 /// </summary>
 public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunner migrations, FloorSeeds seeds,
     IOptions<RunVerifyOptions> verify)
@@ -233,24 +235,25 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
     }
 
     /// <summary>
-    /// The stairs (2.1): the current floor again returns its stored seed; the next floor is issued and becomes current
-    /// once the floor's log is in (Part B: <paramref name="afterSeq"/> must be the last stored seq, else
-    /// <see cref="FloorOutcome.UploadIncomplete"/>); anything else is not reachable. Another player's run is
-    /// <see cref="FloorOutcome.NotFound"/>.
+    /// The stairs (spec read-optimization 2.6): only reads, without the run's lock, so a waiting player never blocks the run's own
+    /// uploads and verdicts. The seed was stored when <c>next_floor</c> was uploaded (<see cref="AppendAsync"/>) and the verdict
+    /// that verified the floor before made this one current (<see cref="RunAggregator"/>), so the current floor's seed is the
+    /// answer; the next floor's is not given yet: the log is not all in (<paramref name="afterSeq"/> must be the last stored
+    /// seq, else <see cref="FloorOutcome.UploadIncomplete"/>) or not verified. Any other floor is not reachable. Another player's
+    /// run is <see cref="FloorOutcome.NotFound"/>.
     /// </summary>
-    public async Task<FloorResult> IssueFloorAsync(Guid playerId, Guid runId, int floor, int? afterSeq, int epoch,
-        DateTimeOffset now, CancellationToken ct)
+    public async Task<FloorResult> ReadFloorSeedAsync(Guid playerId, Guid runId, int floor, int? afterSeq, int epoch,
+        CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
         await using var connection = await dataSource.OpenConnectionAsync(ct);
-        await using var transaction = await connection.BeginTransactionAsync(ct);
 
         string status;
         int currentFloor;
         int lastSeq, runEpoch, verifiedSeq;
         string? rollbackReason;
-        await using (var select = Command(connection, transaction,
-                         "SELECT status, current_floor, last_seq, epoch, verified_seq, rollback_reason FROM runs WHERE run_id = $1 AND player_id = $2 FOR UPDATE",
+        await using (var select = Command(connection, null,
+                         "SELECT status, current_floor, last_seq, epoch, verified_seq, rollback_reason FROM runs WHERE run_id = $1 AND player_id = $2",
                          runId, playerId))
         await using (var reader = await select.ExecuteReaderAsync(ct))
         {
@@ -279,9 +282,11 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
 
         if (floor == currentFloor)
         {
-            await using var stored = Command(connection, transaction,
+            // A second read, only now that the floor is open: a floor's seed never changes once the floor is current.
+            await using var stored = Command(connection, null,
                 "SELECT floor_seed FROM run_floors WHERE run_id = $1 AND floor = $2", runId, floor);
-            return new FloorResult(FloorOutcome.Repeated, (long)(await stored.ExecuteScalarAsync(ct))!);
+            return new FloorResult(afterSeq is null ? FloorOutcome.Repeated : FloorOutcome.Issued,
+                (long)(await stored.ExecuteScalarAsync(ct))!);
         }
 
         if (floor != currentFloor + 1)
@@ -289,27 +294,9 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
             return new FloorResult(FloorOutcome.NotReachable);
         }
 
-        if (afterSeq != lastSeq)
-        {
-            return new FloorResult(FloorOutcome.UploadIncomplete, LastSeq: lastSeq);
-        }
-
-        // Spec run-verify 2.6: the floor just played must itself be verified before the next seed is issued.
-        await using var gate = Command(connection, transaction,
-            "SELECT verified_at IS NOT NULL FROM run_floors WHERE run_id = $1 AND floor = $2", runId, currentFloor);
-        if (await gate.ExecuteScalarAsync(ct) is not true)
-        {
-            return new FloorResult(FloorOutcome.Unverified, LastSeq: lastSeq, VerifiedSeq: verifiedSeq);
-        }
-
-        var floorSeed = seeds.Derive(runId, floor);
-        // After a rollback the seed of this floor may be stored already (the same floor, the same seed).
-        await Execute(connection, transaction,
-            "INSERT INTO run_floors (run_id, floor, floor_seed, issued_at) VALUES ($1, $2, $3, $4) ON CONFLICT (run_id, floor) DO NOTHING",
-            ct, runId, floor, floorSeed, now);
-        await Execute(connection, transaction, "UPDATE runs SET current_floor = $2 WHERE run_id = $1", ct, runId, floor);
-        await transaction.CommitAsync(ct);
-        return new FloorResult(FloorOutcome.Issued, floorSeed);
+        return afterSeq != lastSeq
+            ? new FloorResult(FloorOutcome.UploadIncomplete, LastSeq: lastSeq)
+            : new FloorResult(FloorOutcome.Unverified, LastSeq: lastSeq, VerifiedSeq: verifiedSeq);
     }
 
     public async Task<StoredRun?> GetAsync(Guid runId, CancellationToken ct)
@@ -385,7 +372,7 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
                 $"{runId:D}/{epoch}/{stepNo}", nameof(VerifyStepJob), JsonSerializer.Serialize(job, RpgJson.Options)), ct);
     }
 
-    private static NpgsqlCommand Command(NpgsqlConnection connection, NpgsqlTransaction transaction, string sql,
+    private static NpgsqlCommand Command(NpgsqlConnection connection, NpgsqlTransaction? transaction, string sql,
         params object[] values)
     {
         var command = new NpgsqlCommand(sql, connection, transaction);

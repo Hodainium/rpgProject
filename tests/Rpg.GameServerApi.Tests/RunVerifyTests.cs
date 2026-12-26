@@ -7,7 +7,6 @@ using Rpg.Client;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
-using StackExchange.Redis;
 using Rpg.GameServerApi.Runs;
 using Rpg.GameServerApi.Tests.Infrastructure;
 using static Rpg.GameServerApi.Tests.RunTests;
@@ -326,11 +325,11 @@ public class RunVerifyTests(StackFixture stack)
         await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start(), RunLog.Room(2), RunLog.NextFloor(3)), Ct);
 
         var blocked = await Assert.ThrowsAsync<GameServerApiException>(() => client.GetFloorSeedAsync(run.RunId, 1, new FloorSeedRequest(3), Ct));
-        await ExecuteAsync(factory, $"UPDATE run_floors SET verified_at = now() WHERE run_id = '{run.RunId}' AND floor = 0");
+        await GateOpenAsync(factory, run.RunId);
         var opened = await client.GetFloorSeedAsync(run.RunId, 1, new FloorSeedRequest(3), Ct);
 
         Assert.Equal((HttpStatusCode.Conflict, ApiErrors.PreviousFloorUnverified), (blocked.StatusCode, blocked.ErrorCode));
-        Assert.Equal(TimeSpan.FromSeconds(5), blocked.RetryAfter);
+        Assert.Equal(TimeSpan.FromSeconds(2), blocked.RetryAfter);
         Assert.Equal(1, opened.Floor);
         var metrics = await PollMetricsAsync(factory, text => text.Contains("rpg_stairs_gate_total"));
         Assert.Equal("1", Sample(metrics, "rpg_stairs_gate_total", "result=\"blocked\""));
@@ -384,6 +383,105 @@ public class RunVerifyTests(StackFixture stack)
         var again = await client.GetFloorSeedAsync(run.RunId, 1, new FloorSeedRequest(2), Ct);
 
         Assert.Equal(issued, again);
+    }
+
+    // ---- spec read-optimization 2.6: the stairs only read ----------------------------------------------------------------
+
+    /// <summary>F13: a request at the stairs is answered while an upload or a verdict holds the run's row lock.</summary>
+    [Fact]
+    public async Task Stairs_TakeNoLock()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
+        var client = await ClientAsync(factory, "alice");
+        var run = await client.StartFencedRunAsync(Start, Ct);
+        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start(), RunLog.NextFloor(2)), Ct);
+        await using var connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync(Ct);
+
+        await using (var transaction = await connection.BeginTransactionAsync(Ct))
+        {
+            await LockAsync(transaction);
+            var blocked = await Assert.ThrowsAsync<GameServerApiException>(() =>
+                client.GetFloorSeedAsync(run.RunId, 1, new FloorSeedRequest(2), Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct));
+            Assert.Equal(ApiErrors.PreviousFloorUnverified, blocked.ErrorCode);
+        }
+
+        await GateOpenAsync(factory, run.RunId);
+        await using (var transaction = await connection.BeginTransactionAsync(Ct))
+        {
+            await LockAsync(transaction);
+            Assert.Equal(1, (await client.GetFloorSeedAsync(run.RunId, 1, new FloorSeedRequest(2), Ct)
+                .WaitAsync(TimeSpan.FromSeconds(10), Ct)).Floor);
+        }
+
+        async Task LockAsync(NpgsqlTransaction transaction)
+        {
+            await using var command = new NpgsqlCommand($"SELECT 1 FROM runs WHERE run_id = '{run.RunId}' FOR UPDATE", connection, transaction);
+            await command.ExecuteNonQueryAsync(Ct);
+        }
+    }
+
+    /// <summary>F3: a lost answer is asked for again: the same seed, and neither answer writes to the run or its floors.</summary>
+    [Fact]
+    public async Task Stairs_AskedAgain_SameSeed_NothingWritten()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
+        var client = await ClientAsync(factory, "alice");
+        var run = await client.StartFencedRunAsync(Start, Ct);
+        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start(), RunLog.NextFloor(2)), Ct);
+        string Versions() => $"SELECT xmin::text FROM runs WHERE run_id = '{run.RunId}' UNION ALL (SELECT floor || ':' || xmin FROM run_floors WHERE run_id = '{run.RunId}' ORDER BY floor)";
+
+        var waiting = await RowsAsync(factory, Versions());
+        await Assert.ThrowsAsync<GameServerApiException>(() => client.GetFloorSeedAsync(run.RunId, 1, new FloorSeedRequest(2), Ct));
+        Assert.Equal(waiting, await RowsAsync(factory, Versions()));
+
+        await GateOpenAsync(factory, run.RunId);
+        var open = await RowsAsync(factory, Versions());
+        var first = await client.GetFloorSeedAsync(run.RunId, 1, new FloorSeedRequest(2), Ct);
+        var second = await client.GetFloorSeedAsync(run.RunId, 1, new FloorSeedRequest(2), Ct);
+
+        Assert.Equal(first, second);
+        Assert.Equal(open, await RowsAsync(factory, Versions()));
+    }
+
+    /// <summary>F12: the next seed is stored at next_floor, but a resume does not give it out before the floor is verified.</summary>
+    [Fact]
+    public async Task Resume_HoldsTheNextSeedBack_UntilTheFloorIsVerified()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
+        var client = await ClientAsync(factory, "alice");
+        var run = await client.StartFencedRunAsync(Start, Ct);
+        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.Start(), RunLog.NextFloor(2)), Ct);
+        Assert.Equal(2L, await ScalarAsync(factory, $"SELECT count(*) FROM run_floors WHERE run_id = '{run.RunId}'"));
+
+        var waiting = await client.ResumeAsync(run.RunId, Ct);
+        await GateOpenAsync(factory, run.RunId);
+        var open = await client.ResumeAsync(run.RunId, Ct);
+        var stairs = await client.GetFloorSeedAsync(run.RunId, 1, new FloorSeedRequest(2), Ct);
+
+        Assert.Equal([0], waiting.FloorSeeds.Select(f => f.Floor));
+        Assert.Equal([0, 1], open.FloorSeeds.Select(f => f.Floor));
+        Assert.Equal(stairs.FloorSeed, open.FloorSeeds[1].FloorSeed);
+    }
+
+    /// <summary>F6: only a floor's first next_floor ends it, and a repeated upload changes nothing.</summary>
+    [Fact]
+    public async Task ASecondNextFloor_NeverMovesTheFloorsEnd()
+    {
+        await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
+        var client = await ClientAsync(factory, "alice");
+        var run = await client.StartFencedRunAsync(Start, Ct);
+        var batch = RunLog.Batch(RunLog.Start(), RunLog.NextFloor(2));
+        await client.SendActionsAsync(run.RunId, batch, Ct);
+        string Floors() => $"SELECT floor || ':' || COALESCE(end_seq, -1) || ':' || floor_seed FROM run_floors WHERE run_id = '{run.RunId}' ORDER BY floor";
+        var stored = await RowsAsync(factory, Floors());
+
+        await client.SendActionsAsync(run.RunId, batch, Ct);
+        await client.SendActionsAsync(run.RunId, RunLog.Batch(RunLog.NextFloor(3)), Ct);
+
+        Assert.Equal(2, stored.Count);
+        Assert.StartsWith("0:2:", stored[0]);
+        Assert.StartsWith("1:-1:", stored[1]);
+        Assert.Equal(stored, await RowsAsync(factory, Floors()));
     }
 
     // ---- 2.4: the epoch (F11) -----------------------------------------------------------------------------------------
@@ -566,7 +664,7 @@ public class RunVerifyTests(StackFixture stack)
     }
 
     [Fact]
-    public async Task FloorDigest_Is404UntilVerified_ThenServedFromPostgresAndRedis_AndSurvivesAFlush()
+    public async Task FloorDigest_Is404UntilVerified_ThenServedToItsOwnerOnly()
     {
         await using var factory = await ApiFactory.RunsAsync(stack, settings: Quiet);
         var alice = await ClientAsync(factory, "alice");
@@ -578,21 +676,14 @@ public class RunVerifyTests(StackFixture stack)
         await ExecuteAsync(factory,
             $"UPDATE run_floors SET digest = '{{\"floor\":0,\"floorHash\":\"abc\"}}', verified_at = now() WHERE run_id = '{run.RunId}' AND floor = 0");
 
-        using var fromPostgres = await http.GetAsync($"/api/v1/runs/{run.RunId}/floors/0", Ct);
-        var key = RunSummaryCache.FloorKey(Guid.Parse(run.RunId), 0);
-        await using var redis = await ConnectionMultiplexer.ConnectAsync(stack.RedisConnectionString + ",allowAdmin=true");
-        var cached = await redis.GetDatabase().KeyExistsAsync(key);
-        await redis.GetServers().Single().FlushDatabaseAsync();   // scenario 4
-        using var afterFlush = await http.GetAsync($"/api/v1/runs/{run.RunId}/floors/0", Ct);
+        using var served = await http.GetAsync($"/api/v1/runs/{run.RunId}/floors/0", Ct);
         var other = factory.CreateClient();
         other.DefaultRequestHeaders.Authorization = new("Bearer", Token(factory, "bob"));
         using var hidden = await other.GetAsync($"/api/v1/runs/{run.RunId}/floors/0", Ct);
 
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
-        Assert.Equal(HttpStatusCode.OK, fromPostgres.StatusCode);
-        Assert.Equal("abc", (await fromPostgres.Content.ReadFromJsonAsync<FloorDigestResponse>(RpgJson.Options, Ct))!.Digest.GetProperty("floorHash").GetString());
-        Assert.True(cached);
-        Assert.Equal(HttpStatusCode.OK, afterFlush.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, served.StatusCode);
+        Assert.Equal("abc", (await served.Content.ReadFromJsonAsync<FloorDigestResponse>(RpgJson.Options, Ct))!.Digest.GetProperty("floorHash").GetString());
         Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);   // another player's run answers like a missing one
         _ = bob;
     }

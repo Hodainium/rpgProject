@@ -410,7 +410,6 @@ run_scenario() {  # <name> <index 1-15>
 	mkdir -p "$control"
 	local -a env=(ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=http://127.0.0.1:$rport"
 		"ConnectionStrings__Postgres=Host=127.0.0.1;Port=5432;Database=$db;Username=$POSTGRES_USER;Password=$POSTGRES_PASSWORD"
-		"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false,defaultDatabase=$index"
 		Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2 Kafka__VerdictPartitions=4
 		Kafka__FactPartitions=2 Kafka__FactDeadLetterPartitions=1   # the dev broker (1 GB) runs out of partitions at -j 4 with 12 / 4
 		"Seeds__Secret=$seed_secret" "Auth__Authority=$authority" Auth__RequireHttpsMetadata=false Ruleset__AcceptAny=false

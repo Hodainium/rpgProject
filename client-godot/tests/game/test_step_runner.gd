@@ -27,9 +27,10 @@ func after_each() -> void:
 
 ## A server-mode run played to the end of its floors, the way a linked client does it: the journal on, every logged request
 ## through JSON as the server stores it, a floor's seed handed over the moment it is asked for (`late`: held back until
-## `provide_late()` so the run waits at the stairs).
+## `provide_late()` so the run waits at the stairs). `long_rest`: the first action of each rest stop is the 100th since the last
+## snapshot, so it carries one.
 func _play(content: ContentIndex, structure: StringName, late: bool = false, steps: int = 400, seeds: Array = SEEDS,
-		pool: Variant = null) -> Dictionary:
+		pool: Variant = null, long_rest: bool = false) -> Dictionary:
 	var requests: Array = []
 	var ends: Array = []
 	var run: RunController = RunController.new()
@@ -37,6 +38,10 @@ func _play(content: ContentIndex, structure: StringName, late: bool = false, ste
 	_nodes.append(run)
 	run.journal = true
 	run.actions_committed.connect(func(sent: Array) -> void: requests.append_array(JSON.parse_string(WireJson.stringify(sent))))
+	if long_rest:
+		run.actions_committed.connect(func(sent: Array) -> void:
+			if sent[-1]["action"]["type"] == "next_floor":
+				run._since_checkpoint = RunWire.CHECKPOINT_EVERY - 1)
 	run.run_verifying.connect(func(end_request: Dictionary) -> void: ends.append(JSON.parse_string(WireJson.stringify(end_request))))
 	if not late:
 		run.floor_seed_needed.connect(func(floor_index: int) -> void: run.provide_floor_seed(floor_index, seeds[floor_index]))
@@ -815,6 +820,40 @@ func test_a_late_floor_seed_verifies() -> void:
 		return request["stateHash"] == waiting_hash).back()
 	check(not last_wait.is_empty(), "a request carries the waiting state's hash")
 	check(verdicts.size() >= 3, "the steps around the wait verified (%d)" % verdicts.size())
+
+
+## Spec read-optimization 2.6: the choice that ends a rest stop enters the next floor. When it is also the 100th action since the
+## last snapshot, the step ends on the new floor, before that floor's first own action: it verifies with the seed the server stored
+## at next_floor, and could not without it.
+func test_a_step_that_ends_with_the_rest_stop_needs_the_next_seed() -> void:
+	var rest := EventDefinition.new()
+	rest.id = &"fixture.event.rest"
+	var page := EventPage.new()
+	page.text = "A quiet stop."
+	var leave := EventChoice.new()
+	leave.label = "Move on"
+	page.choices.assign([leave])
+	rest.pages.assign([page])
+	var structure: RunStructure = fixtures().runs[TWO_FLOORS].duplicate()
+	structure.rest_event = rest
+	var content := fixtures().overlay([rest, structure])
+	var played := await _play(content, TWO_FLOORS, false, 400, SEEDS, null, true)
+	eq((played["run"] as RunController).runner_error, "", "no runner error")
+	var steps := _steps(content, TWO_FLOORS, played)
+	var verdicts := await _all_verify(content, steps, "rest stop")
+	var found := -1
+	for index in range(1, steps.size()):
+		var last: Dictionary = steps[index]["actions"][-1]["action"]
+		var previous: Array = steps[index - 1]["actions"]
+		if last["type"] == "choose" and not previous.is_empty() and previous[-1]["action"]["type"] == "next_floor":
+			found = index
+	check(found > 0, "a step holds only the rest stop, after the one next_floor closed")
+	if found < 1:
+		return
+	eq(int(verdicts[found].get("floorDigest", {}).get("floor", -1)), 1, "it entered floor 1")
+	var without: Dictionary = steps[found].duplicate(true)
+	without["floorSeeds"].erase("1")
+	eq((await _verify(content, without)).get("status"), "Rejected", "without floor 1's seed an honest player would be rejected")
 
 
 # --- Spec card-collection 2.5: the run's item pool is the server's input --------------------------------------------------

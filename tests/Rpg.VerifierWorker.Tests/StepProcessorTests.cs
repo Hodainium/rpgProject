@@ -304,21 +304,20 @@ public class StepProcessorTests(Stack stack)
     }
 
     /// <summary>
-    /// Review fix: a rollback voids the battles past its checkpoint, and their cached verdict goes with them, so the voided
-    /// battle stops reading as Verified (and cannot hide the next epoch's battle at that seq).
+    /// A rollback voids the battles past its checkpoint: the voided battle no longer reads as Verified, and the next epoch's
+    /// battle at that seq is not hidden by it. Spec read-optimization 2.6, F5: the rollback goes back to before next_floor, so
+    /// the next floor, whose seed was stored but never given out, goes too.
     /// </summary>
     [Fact]
-    public async Task ARollback_DeletesTheCachedVerdictOfEveryVoidedBattle()
+    public async Task ARollbackBeforeTheStairs_DropsTheNextFloor_AndEveryVoidedBattle()
     {
         await using var worker = await CreateAsync(stack);
         var run = await VerifiedStartAsync(worker);
         await worker.UploadAsync(run, 2, RunActionTypes.NextFloor, snapshot: true);          // step 1: 1 to 2
         await worker.UploadAsync(run, 3, RunActionTypes.Battle, snapshot: true, floor: 1);   // step 2: 2 to 3, the battle
-        var redis = await worker.RedisAsync();
-        var verdictKey = VerifyPolicy.VerdictKey(run.RunId, 3);
-
         await worker.Steps.ProcessAsync(StepJobOf(run, 2), Ct);
-        Assert.True(await redis.KeyExistsAsync(verdictKey));   // the battle's verdict is cached
+        Assert.Equal(["Verified"], await worker.StringsAsync("SELECT status FROM battle_sessions WHERE run_id = $1", run.RunId));
+        Assert.Equal(["0", "1"], await worker.StringsAsync("SELECT floor::text FROM run_floors WHERE run_id = $1 ORDER BY floor", run.RunId));
 
         worker.StepRunner.Handler = (request, _) => Task.FromResult(request.ToSeq == 2
             ? FakeStepRunner.Ok(new StepVerdict(ReplayVerdict.Verified, null, null, null, "h1", "not-what-the-next-step-starts-from",
@@ -328,9 +327,58 @@ public class StepProcessorTests(Stack stack)
 
         Assert.Equal(1, (await worker.RunStateAsync(run)).VerifiedSeq);
         Assert.Equal(0L, await worker.ScalarAsync<long>("SELECT count(*) FROM battle_sessions WHERE run_id = $1", run.RunId));
-        Assert.False(await redis.KeyExistsAsync(verdictKey));
-        Assert.False(await redis.KeyExistsAsync(VerifyPolicy.SessionKey(run.RunId, 3)));
-        Assert.True(await redis.KeyExistsAsync(VerifyPolicy.VoidedKey(run.RunId, 3)));   // the tombstone stops a late refill
+        Assert.Equal(["0:-1:false"], await worker.StringsAsync(
+            "SELECT floor || ':' || COALESCE(end_seq, -1) || ':' || (verified_at IS NOT NULL) FROM run_floors WHERE run_id = $1", run.RunId));
+        Assert.Equal(0, await CurrentFloorAsync(worker, run));
+    }
+
+    private static Task<int> CurrentFloorAsync(WorkerHarness worker, SeededRun run) =>
+        worker.ScalarAsync<int>("SELECT current_floor FROM runs WHERE run_id = $1", run.RunId);
+
+    /// <summary>
+    /// Spec read-optimization 2.6: the verdict that verifies a floor makes the next one current, in its own transaction. The rest
+    /// stop after it is labelled with the floor being left; a step that ends inside it (the client's 100-action checkpoint) has
+    /// the next floor's seed in its input, and when it is rejected (F5) the floor and its seed stay.
+    /// </summary>
+    [Fact]
+    public async Task ARollbackAtTheRestStop_KeepsTheFloorAndItsSeed()
+    {
+        await using var worker = await CreateAsync(stack);
+        var run = await VerifiedStartAsync(worker);
+        await worker.UploadAsync(run, 2, RunActionTypes.NextFloor, snapshot: true);   // step 1: leaves floor 0
+        await worker.UploadAsync(run, 3, "choose");
+        await worker.UploadAsync(run, 4, "choose", snapshot: true);                    // step 2: ends in the rest stop
+        Assert.Equal(0, await CurrentFloorAsync(worker, run));
+
+        await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);
+
+        Assert.Equal(1, await CurrentFloorAsync(worker, run));
+        worker.StepRunner.Handler = (request, _) => Task.FromResult(FakeStepRunner.Rejected(StepMismatchReason.StateHashMismatch, 3));
+        await worker.Steps.ProcessAsync(StepJobOf(run, 2), Ct);
+
+        Assert.Equal("12", worker.StepRunner.Requests[^1].FloorSeeds[1]);
+        var state = await worker.RunStateAsync(run);
+        Assert.Equal(("Active", 1, 2, 2), (state.Status, state.Epoch, state.VerifiedSeq, state.LastSeq));
+        Assert.Equal(1, await CurrentFloorAsync(worker, run));
+        Assert.Equal(["0:2:11:true", "1:-1:12:false"], await worker.StringsAsync(
+            "SELECT floor || ':' || COALESCE(end_seq, -1) || ':' || floor_seed || ':' || (verified_at IS NOT NULL) FROM run_floors WHERE run_id = $1 ORDER BY floor",
+            run.RunId));
+    }
+
+    /// <summary>Spec read-optimization F7: a floor verified after the run was abandoned does not move it, so its end and its
+    /// verified fact name the same floor.</summary>
+    [Fact]
+    public async Task AFloorVerifiedAfterAnAbandon_DoesNotMoveTheRun()
+    {
+        await using var worker = await CreateAsync(stack);
+        var run = await VerifiedStartAsync(worker);
+        await worker.UploadAsync(run, 2, RunActionTypes.NextFloor, snapshot: true);
+        await worker.ExecuteAsync("UPDATE runs SET status = 'Abandoned', ended_at = now() WHERE run_id = $1", run.RunId);
+
+        await worker.Steps.ProcessAsync(StepJobOf(run, 1), Ct);
+
+        Assert.NotNull(await worker.ScalarAsync<DateTime?>("SELECT verified_at FROM run_floors WHERE run_id = $1 AND floor = 0", run.RunId));
+        Assert.Equal(0, await CurrentFloorAsync(worker, run));
     }
 
     [Fact]
@@ -727,7 +775,7 @@ public class StepProcessorTests(Stack stack)
     }
 
     [Fact]
-    public async Task RedisDown_StillVerifiesTheStep()
+    public async Task EconomysRedisDown_StillVerifiesAndPaysTheStep()
     {
         await using var worker = await CreateAsync(stack, redis: "127.0.0.1:1,abortConnect=false,connectTimeout=500,syncTimeout=500");
         worker.StepRunner.Facts = BossFacts;

@@ -1,0 +1,2 @@
+rpg_players_online(\{[^}]*\})? 1( |$)
+! rpg_cache_errors_total\{[^}]*\} [1-9]

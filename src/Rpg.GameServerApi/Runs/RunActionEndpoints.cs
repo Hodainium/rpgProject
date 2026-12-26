@@ -38,7 +38,7 @@ public static class RunActionEndpoints
     }
 
     private static async Task<IResult> SendActionsAsync(HttpContext context, Guid runId, RunActionBatch? batch,
-        RunStore store, RunSummaryCache cache, Rpg.GameServerApi.Battle.BattleSessionCache battles, RpgMetrics metrics,
+        RunStore store, RpgMetrics metrics,
         IOptions<RunVerifyOptions> options, TimeProvider clock, CancellationToken ct)
     {
         var started = Stopwatch.GetTimestamp();
@@ -70,7 +70,6 @@ public static class RunActionEndpoints
                     }
 
                     metrics.RunRolledBack(RunAggregator.CategoryOf(why), terminal: true);
-                    await cache.InvalidateAsync(RunSummaryCache.SummaryKey(runId), RunSummaryCache.CurrentKey(player.Id));
                 }
 
                 return RunEndpoints.Conflict(ApiErrors.RunNotActive, "Run not active", $"Run {runId:D} has ended.");
@@ -108,19 +107,6 @@ public static class RunActionEndpoints
             metrics.StepCreated(kind);
         }
 
-        if (result.Aggregate is { Changed: true })
-        {
-            // Verifying floors on this path (steps verified before the anchor arrived) leaves these stale. (The wallet is Economy's
-            // since spec economy-split PR 4: a payout clears its own cache.)
-            await cache.InvalidateAsync(RunSummaryCache.SummaryKey(runId), RunSummaryCache.CurrentKey(player.Id));
-        }
-
-        if (result.Aggregate?.VoidedBattleSeqs is { Count: > 0 } voided)
-        {
-            // A rollback voided these battles (spec run-verify 2.4): their cached session or verdict must not outlive them.
-            await battles.VoidAsync(runId, voided);
-        }
-
         if (result.Aggregate is { } aggregate)
         {
             // "waiting": the anchor job has not finished, so nothing was compared yet (the worker compares when it commits).
@@ -135,25 +121,16 @@ public static class RunActionEndpoints
             }
         }
 
-        if (result.Ended || result.Aggregate is { StatusChanged: true })
+        if (result.Ended)
         {
-            if (result.Ended)
-            {
-                metrics.RunEnd("lost");
-            }
-
-            await cache.InvalidateAsync(RunSummaryCache.SummaryKey(runId), RunSummaryCache.CurrentKey(player.Id));
-        }
-        else if (result.Counted.Any(c => c.Result == "accepted"))
-        {
-            await cache.InvalidateAsync(RunSummaryCache.SummaryKey(runId));
+            metrics.RunEnd("lost");
         }
 
         return Results.Ok(new RunActionAck(result.LastSeq, result.Epoch, result.VerifiedSeq));
     }
 
     private static async Task<IResult> EndRunAsync(HttpContext context, Guid runId, RunEndRequest? request,
-        RunStore store, RunSummaryCache cache, RpgMetrics metrics, IOptions<RunVerifyOptions> options, TimeProvider clock,
+        RunStore store, RpgMetrics metrics, IOptions<RunVerifyOptions> options, TimeProvider clock,
         CancellationToken ct)
     {
         var player = context.User.Player();
@@ -196,7 +173,6 @@ public static class RunActionEndpoints
                 {
                     metrics.StepCreated("end");
                 }
-                await cache.InvalidateAsync(RunSummaryCache.SummaryKey(runId), RunSummaryCache.CurrentKey(player.Id));
                 break;
         }
 
@@ -220,29 +196,11 @@ public static class RunActionEndpoints
 
     /// <summary>Spec run-verify 2.7: the verified read model of a floor. 404 until its digest is written (also for another player's run).</summary>
     private static async Task<IResult> GetFloorAsync(HttpContext context, Guid runId, int floor, RunStore store,
-        RunSummaryCache cache, RpgMetrics metrics, CancellationToken ct)
-    {
-        var player = context.User.Player();
-        var cached = await cache.GetFloorAsync(runId, floor);
-        if (cached is not null)
-        {
-            metrics.CacheRead("floor", "redis");
-        }
-        else
-        {
-            cached = await store.FloorDigestAsync(runId, floor, ct);
-            metrics.CacheRead("floor", cached is null ? "missing" : "postgres");
-            if (cached is { } stored)
-            {
-                await cache.SetFloorAsync(runId, floor, stored.PlayerId, stored.Digest);
-            }
-        }
-
-        return cached is { } found && found.PlayerId == player.Id
+        CancellationToken ct) =>
+        await store.FloorDigestAsync(runId, floor, ct) is { } found && found.PlayerId == context.User.Player().Id
             ? Results.Ok(found.Digest)
             : Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "Floor not verified",
                 detail: $"No verified floor {floor} for run {runId:D}.");
-    }
 
     /// <summary>Development only (tests and e2e): the run's steps and their state.</summary>
     private static async Task<IResult> GetStepsAsync(HttpContext context, Guid runId, RunStore store,
@@ -260,27 +218,11 @@ public static class RunActionEndpoints
     }
 
     private static async Task<IResult> GetBattleAsync(HttpContext context, Guid runId, int seq, RunStore store,
-        BattleSessionCache cache, RpgMetrics metrics, CancellationToken ct)
+        CancellationToken ct)
     {
-        var player = context.User.Player();
-        var (battle, cached) = await cache.GetAsync(runId, seq);
-        if (battle is not null)
-        {
-            metrics.CacheRead(cached == "redis_verdict" ? "battle_verdict" : "battle", "redis");
-        }
-        else
-        {
-            battle = await store.GetBattleAsync(runId, seq, ct);
-            metrics.CacheRead(battle is { Session.Status: not BattleSessionStatus.Submitted } ? "battle_verdict" : "battle",
-                battle is null ? "missing" : "postgres");
-            if (battle is not null)
-            {
-                await cache.SetAsync(runId, seq, battle);
-            }
-        }
-
+        var battle = await store.GetBattleAsync(runId, seq, ct);
         // Another player's battle answers exactly like a missing one.
-        return battle is not null && battle.PlayerId == player.Id
+        return battle is not null && battle.PlayerId == context.User.Player().Id
             ? Results.Ok(battle.Session)
             : Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "Battle not found",
                 detail: $"No battle at seq {seq} of run {runId:D}.");

@@ -3,7 +3,6 @@ using Rpg.Contracts.Runs;
 using Rpg.GameServerApi.Tests.Infrastructure;
 using Testcontainers.Kafka;
 using Testcontainers.PostgreSql;
-using Testcontainers.Redis;
 using static Rpg.GameServerApi.Tests.RunTests;
 
 namespace Rpg.GameServerApi.Tests;
@@ -20,18 +19,16 @@ public class KafkaRecoveryTests : IAsyncLifetime
         new(ApiFactory.TestRuleset, "descent", ["warrior", "cleric", "ranger"], Session: null);
 
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder(StackFixture.PostgresImage).Build();
-    private readonly RedisContainer _redis = new RedisBuilder(StackFixture.RedisImage).Build();
     private readonly KafkaContainer _kafka = TestKafka.Builder().Build();   // spec apache-kafka AK4: compose's settings
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     public async ValueTask InitializeAsync() =>
-        await Task.WhenAll(_postgres.StartAsync(), _redis.StartAsync(), _kafka.StartAsync());
+        await Task.WhenAll(_postgres.StartAsync(), _kafka.StartAsync());
 
     public async ValueTask DisposeAsync()
     {
         await _postgres.DisposeAsync();
-        await _redis.DisposeAsync();
         await _kafka.DisposeAsync();
     }
 
@@ -39,7 +36,7 @@ public class KafkaRecoveryTests : IAsyncLifetime
     public async Task KafkaDownDuringUploads_EveryJobIsPublishedOnceItIsBack()
     {
         var bootstrap = TestKafka.Bootstrap(_kafka);
-        await using var factory = new ApiFactory(_postgres.GetConnectionString(), _redis.GetConnectionString() + ",abortConnect=false",
+        await using var factory = new ApiFactory(_postgres.GetConnectionString(),
             bootstrap, "Development", new Dictionary<string, string?>
             {
                 ["Outbox:BackoffCap"] = "00:00:02",   // so the drain after the outage is quick

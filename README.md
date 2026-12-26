@@ -59,8 +59,8 @@ flowchart LR
     GW --> API[Runs API<br/>ASP.NET Core]
     GW --> SVC[Economy, Inbox,<br/>Challenges services]
     API --> PG[(PostgreSQL)]
-    API <--> R[(Redis)]
-    GW <--> R
+    GW <--> R[(Redis)]
+    SVC <--> R
     API -- outbox --> RELAY[Outbox relay]
     RELAY --> MQ[[Apache Kafka]]
     MQ --> W[Verifier workers<br/>headless Godot]

@@ -372,7 +372,7 @@ tests:
         instance: host.docker.internal:5600
       exp_annotations:
         summary: The Runs API is down
-        description: "Prometheus cannot scrape Rpg.GameServerApi (:5600). Server-mode players cannot start runs, upload, reach the stairs or end a run: the gateway answers the run paths 503 1501 (a run start waits, uploads stay queued and retry). The wallet, cards, packs, inbox and challenges keep working. Check the service, its Postgres and Redis."
+        description: "Prometheus cannot scrape Rpg.GameServerApi (:5600). Server-mode players cannot start runs, upload, reach the stairs or end a run: the gateway answers the run paths 503 1501 (a run start waits, uploads stay queued and retry). The wallet, cards, packs, inbox and challenges keep working. Check the service and its Postgres."
   - eval_time: 7m
     alertname: RunsApiDown
     exp_alerts: []
@@ -794,7 +794,7 @@ tests:
         instance: host.docker.internal:5600
       exp_annotations:
         summary: The Runs API is down
-        description: "Prometheus cannot scrape Rpg.GameServerApi (:5600). Server-mode players cannot start runs, upload, reach the stairs or end a run: the gateway answers the run paths 503 1501 (a run start waits, uploads stay queued and retry). The wallet, cards, packs, inbox and challenges keep working. Check the service, its Postgres and Redis."
+        description: "Prometheus cannot scrape Rpg.GameServerApi (:5600). Server-mode players cannot start runs, upload, reach the stairs or end a run: the gateway answers the run paths 503 1501 (a run start waits, uploads stay queued and retry). The wallet, cards, packs, inbox and challenges keep working. Check the service and its Postgres."
   - eval_time: 8m
     alertname: GatewayUpstreamUnreachable
     exp_alerts: []

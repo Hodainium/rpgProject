@@ -20,23 +20,20 @@ public sealed class RunVerifyOptions
     public int MaxRollbacks { get; set; } = 3;
 
     /// <summary>The <c>Retry-After</c> of a <c>1107</c> (the floor just played is not verified yet).</summary>
-    public TimeSpan GateRetryAfter { get; set; } = TimeSpan.FromSeconds(5);
+    public TimeSpan GateRetryAfter { get; set; } = TimeSpan.FromSeconds(2);
 
     /// <summary>Longest step the upload accepts (actions between two snapshot-bearing actions).</summary>
     public int MaxStepActions { get; set; } = 500;
 }
 
-/// <summary>What one aggregation changed, for the caller's cache invalidation and metrics.</summary>
+/// <summary>What one aggregation changed, for the caller's facts and metrics.</summary>
 /// <param name="Result">advanced | waiting | rolled_back | rejected | won | noop (the <c>rpg_fanin_total</c> label).</param>
-/// <param name="VoidedBattleSeqs">On a rollback: the run seqs of the battle sessions it moved to <c>battle_sessions_voided</c>.
-/// Their cached session and verdict (<c>battle:session</c>, <c>battle:verdict</c>) must go, or a voided battle keeps
-/// reading as Verified and hides the new epoch's battle at the same seq.</param>
 public sealed record AggregateResult(string Result, int VerifiedSeq, int FloorsVerified, bool StatusChanged,
-    StepMismatchReason? Reason = null, int RejectedStepNo = -1, IReadOnlyList<int>? VoidedBattleSeqs = null)
+    StepMismatchReason? Reason = null, int RejectedStepNo = -1)
 {
     public static AggregateResult NoOp(int verifiedSeq = 0) => new("noop", verifiedSeq, 0, false);
 
-    /// <summary>The run's cached summary or floors may be stale.</summary>
+    /// <summary>The run's row or its floors changed.</summary>
     public bool Changed => Result != "noop" && Result != "waiting" || FloorsVerified > 0;
 }
 
@@ -283,19 +280,6 @@ public static class RunAggregator
         var category = reason is { } mismatch ? CategoryOf(mismatch) : RunRejectedReasons.Operator;
         // Nothing to unpay (spec economy-split F8): a rollback starts after the verified prefix, and only the prefix's battles
         // were ever written as ActionVerified, so none of the battles dropped here was paid.
-        var voidedSeqs = new List<int>();
-        await using (var select = new NpgsqlCommand(
-            "SELECT run_seq FROM battle_sessions WHERE run_id = $1 AND run_seq > $2 ORDER BY run_seq", connection, transaction))
-        {
-            select.Parameters.Add(new NpgsqlParameter { Value = runId });
-            select.Parameters.Add(new NpgsqlParameter { Value = rollbackTo });
-            await using var reader = await select.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
-            {
-                voidedSeqs.Add(reader.GetInt32(0));
-            }
-        }
-
         var voidedBattles = await ExecuteCountAsync(connection, transaction,
             """
             INSERT INTO battle_sessions_voided (battle_id, run_id, run_seq, seed, ruleset_version, conditions, action_log, status,
@@ -321,6 +305,14 @@ public static class RunAggregator
         await ExecuteAsync(connection, transaction,
             // The digests stay: only steps inside the verified prefix write one, and the prefix is exactly what is kept.
             "UPDATE run_floors SET end_seq = NULL, verified_at = NULL WHERE run_id = $1 AND end_seq > $2", ct, runId, rollbackTo);
+        // The floors past the one the kept log stands on (a next_floor that was dropped had stored the next seed, spec
+        // read-optimization 2.6): one left behind would be marked verified by a later win. None was ever current: a floor is
+        // current only once the one before is verified, and the verified prefix is kept.
+        await ExecuteAsync(connection, transaction,
+            """
+            DELETE FROM run_floors WHERE run_id = $1
+              AND floor > (SELECT count(*) FROM run_actions WHERE run_id = $1 AND type = 'next_floor')
+            """, ct, runId);
 
         var epoch = run.Epoch + 1;
         if (terminal)
@@ -353,8 +345,7 @@ public static class RunAggregator
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING
             """, ct, runId, epoch, rollbackTo, stepNo, reason?.ToString() ?? RunRejectedReasons.Operator, voidedActions, voidedBattles, terminal, seq,
             now.ToUniversalTime());
-        return new AggregateResult(terminal ? "rejected" : "rolled_back", rollbackTo, 0, true, reason, stepNo,
-            VoidedBattleSeqs: voidedSeqs);
+        return new AggregateResult(terminal ? "rejected" : "rolled_back", rollbackTo, 0, true, reason, stepNo);
     }
 
     /// <summary>The coarse reason a client is told (1108's <c>reason</c>) and the anti-cheat <c>kind</c>: a small fixed set.</summary>
@@ -469,13 +460,32 @@ public static class RunAggregator
         return await select.ExecuteScalarAsync(ct) as string;
     }
 
-    private static Task<int> VerifyFloorsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
-        int verified, DateTimeOffset now, CancellationToken ct) =>
-        ExecuteCountAsync(connection, transaction,
+    /// <summary>
+    /// Marks the floors the verified prefix has reached the end of, and makes the next one current (spec read-optimization 2.6):
+    /// its seed is stored since <c>next_floor</c>, and the stairs give it out from now on. Only while the run is in play: a floor
+    /// verified after an abandon or a death does not move the run, so its end and its verified fact name the same floor.
+    /// </summary>
+    private static async Task<int> VerifyFloorsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId,
+        int verified, DateTimeOffset now, CancellationToken ct)
+    {
+        var floors = await ExecuteCountAsync(connection, transaction,
             """
             UPDATE run_floors SET verified_at = $3
             WHERE run_id = $1 AND end_seq IS NOT NULL AND end_seq <= $2 AND verified_at IS NULL
             """, ct, runId, verified, now.ToUniversalTime());
+        if (floors > 0)
+        {
+            await ExecuteAsync(connection, transaction,
+                """
+                UPDATE runs r SET current_floor = r.current_floor + 1
+                WHERE r.run_id = $1 AND r.status = 'Active'
+                  AND EXISTS (SELECT 1 FROM run_floors WHERE run_id = $1 AND floor = r.current_floor AND verified_at IS NOT NULL)
+                  AND EXISTS (SELECT 1 FROM run_floors WHERE run_id = $1 AND floor = r.current_floor + 1)
+                """, ct, runId);
+        }
+
+        return floors;
+    }
 
     private static (StepMismatchReason Reason, int Seq) ReasonOf(string? verdictJson)
     {

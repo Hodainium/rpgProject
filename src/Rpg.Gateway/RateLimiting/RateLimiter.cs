@@ -16,7 +16,7 @@ public sealed class BucketOptions
 
 /// <summary>
 /// Configuration section <c>RateLimit</c> (spec server-authority 3.6; moved unchanged from Runs by spec api-gateway GW4). Buckets:
-/// actions, runs, floors.
+/// actions, runs, floors, reads (spec read-optimization RS10: a run's summary, polled at 0.5 per s at a run's end).
 /// </summary>
 public sealed class RateLimitOptions
 {
@@ -24,20 +24,22 @@ public sealed class RateLimitOptions
     public const string Actions = "actions";
     public const string Runs = "runs";
     public const string Floors = "floors";
+    public const string Reads = "reads";
 
     /// <summary>The buckets a route may name (GW2's startup check refuses any other).</summary>
-    public static readonly IReadOnlySet<string> Known = new HashSet<string>(StringComparer.Ordinal) { Actions, Runs, Floors };
+    public static readonly IReadOnlySet<string> Known = new HashSet<string>(StringComparer.Ordinal) { Actions, Runs, Floors, Reads };
 
     /// <summary>Per bucket; a bucket not configured uses <see cref="Default"/>.</summary>
     public Dictionary<string, BucketOptions> Buckets { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     public BucketOptions For(string bucket) => Buckets.GetValueOrDefault(bucket) ?? Default(bucket);
 
-    /// <summary>Upload requests (not actions), run starts, stairs.</summary>
+    /// <summary>Upload requests (not actions), run starts, run reads, stairs.</summary>
     public static BucketOptions Default(string bucket) => bucket switch
     {
         Actions => new BucketOptions { Capacity = 60, RefillPerSecond = 10 },
         Runs => new BucketOptions { Capacity = 5, RefillPerSecond = 0.1 },
+        Reads => new BucketOptions { Capacity = 30, RefillPerSecond = 2 },
         _ => new BucketOptions { Capacity = 20, RefillPerSecond = 1 },
     };
 }

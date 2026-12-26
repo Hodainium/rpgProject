@@ -2,5 +2,5 @@ using Rpg.Contracts.Battle;
 
 namespace Rpg.Verification;
 
-/// <summary>A battle session as stored, with the run's owner (for the 404 rule and the Redis caches).</summary>
+/// <summary>A battle session as stored, with the run's owner (for the 404 rule).</summary>
 public sealed record StoredBattle(Guid PlayerId, BattleSessionResponse Session);

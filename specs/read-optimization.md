@@ -1,7 +1,7 @@
 # Spec: read-optimization: cheaper player reads, and one Redis per service
 
 Slice 7e (roadmap "Next up"), a slice of its own; until 2026-12-26 it was 8a `redis-per-service`, the first part of 8 `load-and-chaos`. Status: **📝 approved (user, 2026-12-26), rewritten that
-day (Runs without Redis, the stairs only read: PR 1) and approved again; not built. Each PR is approved on its own before its code (section 7).**
+day (Runs without Redis, the stairs only read: PR 1) and approved again. PR 1 is built and tested (2026-12-26); the rest is not. Each PR is approved on its own before its code (section 7).**
 Replaces `economy-split` E17 (Economy's caches in the shared Redis), `run-completion` 3.2 (the summary's change counter), `server-authority` 3.6 and `run-verify` 3.5 (Runs' caches) and when
 `server-authority` 2.1 stores a floor's seed; changes `player-inbox` I7 (one pop-up per battle and challenge), I9 (the poll's interval).
 
@@ -26,7 +26,7 @@ each. The main menu's inbox poll reads a stored count. Migrations in Runs (one i
 | RS11 | Durability and memory | No persistence (`--save "" --appendonly no`). `allkeys-lru` with 128 MB for Economy; `volatile-ttl` with 64 MB for the gateway | A cold start is always correct. The presence sets have no TTL, so under pressure the gateway drops rate buckets (a refill), never presence |
 | RS12 | Exporter | **One** `redis-exporter` scraping both instances (`/scrape?target=`), series labelled `service` | Roadmap says one each. This is the exporter's own multi-target mode: the same series, one container fewer |
 | RS13 | Delivery | Seven PRs (user, 2026-12-26), section 7 | Each can be reverted alone |
-| RS14 ⚠ | Waiting at the stairs | **The stairs request only reads: no lock, no write** (user, 2026-12-26), 2.6. The seed is derived, as today, and given once the floor just played is verified; the first action from the new floor records the move, under the lock uploads already take. **The retry goes from 5 s to 2 s** (`GateRetryAfter`; user, 2026-12-26) | Each retry takes the run's row lock today, which the uploads and verdicts of that run need too, although "not verified yet" writes nothing. A verified floor is never rolled back, so the answer cannot become wrong after it is given |
+| RS14 ⚠ | Waiting at the stairs | **The stairs request only reads: no lock, no write** (user, 2026-12-26), 2.6. The next floor's seed is stored when `next_floor` is uploaded; the verdict that verifies a floor makes the next one current, in its own transaction; the stairs hand out the seed of the current floor. **The retry goes from 5 s to 2 s** (`GateRetryAfter`; user, 2026-12-26) | Each retry takes the run's row lock today, which the uploads and verdicts of that run need too, although "not verified yet" writes nothing. Both writes move to transactions that hold the lock anyway. A verified floor is never rolled back, so the answer cannot become wrong after it is given |
 | RS15 ⚠ | Analytics' leaderboards | **A materialized view, `agg_leaderboards`**, refreshed every 60 s with the other views; Analytics' Redis code goes (user, 2026-12-26) | Only the staff dashboard reads these boards, every 60 s per open tab. Analytics' other reports already work this way. The full ranking already runs on every refresh to rebuild the Redis boards, so the view adds no work. The player-facing leaderboard is a later slice, in Challenges (roadmap 8b `leaderboards`) |
 | RS16 | `GET /wallet`'s history | **`Recent` (the last 20 ledger rows) leaves `WalletResponse`** (user, 2026-12-26). The history moves to `GET /api/v1/wallet/ledger`, the caller's own newest 20 rows, for the dev console | The Challenges and Inbox screens read only `gems`; the rows are read by the console's `server` and `wait` commands and by tests. The player's read becomes one lookup by primary key: `wallets` keeps the running balance, written in the ledger row's transaction |
 | RS17 | The main menu's inbox summary | **Counts stored in Postgres, no Redis** (user, 2026-12-26): one row per player in `inbox_counts`, written in the transaction of every change. The poll answers `{mailWaiting, promptsWaiting, version}` from it, one lookup by primary key. The pop-ups come from a new `GET /inbox/prompts`, only when some wait (2.8) | Every player on the main menu polls it. A Redis copy would still need a version row per player, and with a 60 s poll and a 5 min TTL one poll in five would read Postgres anyway. The stored count is never behind and adds no store, TTL or marker |
@@ -42,6 +42,8 @@ each. The main menu's inbox poll reads a stored count. Migrations in Runs (one i
 ### Settled in the review
 - 2026-12-26, after the first approval: Runs leaves Redis (RS4, RS7, RS8) and the stairs only read (RS14), built first (PR 1); this replaces the versioned caches of the approved text.
   Economy's catalogs stay in Redis (2.4). The PR that separates the Redis instances is looked at again after PR 1.
+- 2026-12-26, before PR 1's code: the stairs flow of 2.6 (RS14). It replaces "the first action of a floor records the move", which would have rejected an honest player whose step ended in the
+  rest stop, let `Continue` name the wrong floor, and needed a check on every upload.
 - 2026-12-23: what only dev tools or tests read is not cached (RS8).
 - 2026-12-26: the stairs (RS14), Analytics off Redis (RS15), the wallet's history out and no wallet cache (RS16, RS3), no Redis for Challenges (RS2), no
   cache for `/runs/current` (RS7), the `reads` bucket (RS10), the inbox's stored counts, slower poll and `MailTotal` (RS17-RS19), the pack count (RS20), the whole-table counts (RS21), two indexes (RS22, RS23), one pop-up per character (RS24),
@@ -105,40 +107,42 @@ the presence sets, which have no TTL. Both start cold, with full rate buckets.
 
 ### 2.6 The stairs (RS14)
 ```
-upload       … next_floor (seq 40)          under the run's lock: floor 4's end_seq = 40, as today
+upload       … next_floor (seq 40)          under the run's lock: floor 4's end_seq = 40, only if it has none yet;
+                                            INSERT run_floors (5, HMAC(run, 5)) ON CONFLICT DO NOTHING
              rest stop actions (41, 42)     labelled floor 4, the floor being left: stored, nothing moves
 
+verdict      floor 4 verified (its log up to seq 40)        under the run's lock, in the verdict's transaction:
+                                            verified_at set; the run still Active → runs.current_floor = 5
+
 ServerLink   POST /api/v1/runs/{id}/floors/5 {afterSeq, epoch}            every 2 s while the answer is 409 1107
-Runs         one SELECT, no lock: the run's row, its current floor's row, floor 5's row if there is one (three primary keys)
+Runs         SELECT … FROM runs WHERE run_id = $1 AND player_id = $2      one row by primary key, no lock
+                 no row                                 → 404
                  another epoch                          → 409 1108
                  not Active                             → 409 1101
-                 floor 5 is the current floor           → 200, its stored seed (a retry)
+                 floor 5 is the current floor           → 200, SELECT floor_seed FROM run_floors: one more row, read only now
                  not the next floor                     → 409 1105
                  afterSeq is not last_seq               → 409 1106
-                 floor 4 not verified                   → 409 1107, Retry-After 2
-                 else                                   → 200, the seed: floor 5's row, or HMAC(run, 5)      nothing is written
-
-upload       the first new action labelled floor 5      under the run's lock, before the action is stored:
-                 floor 4 has an end_seq and is verified → INSERT run_floors (5, HMAC(run, 5)) ON CONFLICT DO NOTHING, runs.current_floor = 5
-                 floor 4 is not verified                → 409 1107, nothing of the batch is stored
+                 else (floor 4 is not verified)         → 409 1107, Retry-After 2
 ```
-The codes and their order are today's; only the lock and the write leave the route.
+The codes and their order are today's; only the lock and the writes leave the route.
 
-- **Why no lock is needed:** the answer depends on one fact that never turns back. A rollback keeps the verified part of the log, so a verified floor stays verified. If the run is
-  abandoned or rejected just after the answer, the seed is worth nothing: its uploads are refused.
-- **The player still cannot look ahead:** floor 5's seed leaves the server only once floor 4 is verified, from the stairs or from a resume.
-- **Why the action's own floor decides, and not "the first upload after `next_floor`":** the rest stop is played after `next_floor` and before the seed arrives. The label is a claim, but
-  it only works on a floor whose seed the player may have already. A wrong one leaves the verifier without the seed, or on another floor: rejected as today (2002).
-- **Resume:** the last rest stop action may already carry the new floor in its state hash while no action of floor 5 is stored. So `GET /resume` adds the next floor's seed to `floorSeeds`
-  when the current floor is verified, by the same rule as the stairs; otherwise the replay would differ from the log.
-- **The verifier** needs no change: a step that touches floor 5 always ends in an action of floor 5, whose upload stored the seed in the same transaction that created the step.
-- **The run's end** needs no change: a run cannot be won on a floor without a battle there, and a death is an ordinary action with its floor.
-- **A rollback** sets `current_floor` to the count of `next_floor` actions kept, but never above the current one, so it never names a floor without a row.
+- **Why no lock is needed:** the answer depends on one fact that never turns back. A rollback keeps the verified part of the log, so a verified floor stays verified and `current_floor` never
+  goes below it. If the run is abandoned or rejected just after the answer, the seed is worth nothing: its uploads are refused. The seed is a second query because a floor's seed never changes
+  once the floor is current.
+- **The player still cannot look ahead:** the seed is stored early but leaves the server only once floor 4 is verified. `GET /resume` returns the seeds up to `current_floor`, so it holds
+  floor 5's back until then, by the same fact as the stairs.
+- **The rest stop** is played on floor 4's streams and labelled floor 4, but it comes after `next_floor`, which always closes a step: it is verified with floor 5's first step and never delays
+  the stairs. A rejected rest stop action rolls back to just after `next_floor`; floor 5 stays current with the same seed.
+- **The verifier** needs no change, and always has the seed it needs: the client also attaches a snapshot after 100 actions (`CHECKPOINT_EVERY`), so a step can end inside a rest stop, or on
+  its last action, which already enters floor 5.
+- **Only while the run is Active:** a floor verified after the run was abandoned or lost does not move it, so its end and its verified fact name the same floor.
+- **A rollback to before `next_floor`** deletes the floors after the one the log now stands on. Otherwise a false `next_floor` on the last floor would leave a floor that a later win marks verified.
+- **A second `next_floor`** on the same floor (a tampered client) does not move `end_seq`: the verified floor would lose its verification in the rollback that follows, and the run would be stuck.
 - **Two devices** get the same seed; the first upload wins, as today (1103 for the other).
-- **`Seeds:Secret` rotated** between the answer and the first action of the floor: the stored seed differs from the one played, the step is rejected and the run rolls back to the stairs,
-  where it gets the new seed. Today the seed is stored when given, so this window (one floor entry) is new. Rule: rotate it with uploads drained; written in the system map.
-- **`current_floor` changes a moment later than today**, at the first action of the floor. The Continue text may name the floor before it, and a run abandoned before that action counts the
-  floor as not reached in its facts. `run_floors.issued_at` now means "entered". `server check` accepts the floor of the last logged action too.
+- `run_floors.issued_at` now means "stored", at `next_floor`. What the player sees of `current_floor` (Continue) is as today or earlier: the new floor once the old one is verified.
+- **At the deploy**, a run whose `next_floor` is stored but whose next seed was not handed out yet has no row for that floor and would wait forever (or get a 500, if a rollback had already moved it there): such a run
+  is finished or cancelled first. Finds them: `SELECT run_id FROM runs r WHERE status = 'Active' AND (SELECT count(*) FROM run_actions a WHERE a.run_id = r.run_id AND a.type = 'next_floor') >
+  (SELECT max(floor) FROM run_floors f WHERE f.run_id = r.run_id)`.
 - 0.5 requests per s stays within the gateway's `floors` bucket (20, refill 1 per s).
 
 ### 2.7 The staff leaderboards (RS15)
@@ -198,7 +202,7 @@ Economy        one snapshot: account version, held run and its status, catalog r
 **RS16:** `WalletResponse(long Gems, long AccountVersion)`; new `WalletLedgerResponse(IReadOnlyList<LedgerEntryDto> Recent)`, with its `Rpg.Client` method and
 debug-only bridge call. The gateway routes `/api/v1/wallet` exactly today, so the new path needs a route of its own. An older game build still works: its screens read only `gems`.
 
-**Runs:** no contract changes. An upload may now answer 409 `1107`, which only a client that skips the gate can meet.
+**Runs:** no contract changes.
 
 **RS20:** `UnopenedPacksResponse(int Count)`: the sum of the caller's unopened packs, those whose refund is held left out, exactly as `ShopModel.unopened` counts
 them from the collection. The rule for a held refund is shared with the collection's read, so the two cannot disagree. The gateway's `/packs/{**rest}` route covers it.
@@ -277,18 +281,18 @@ letters:** N/A, no queue or topic is added.
 |---|---|---|---|
 | F1 | An instance is flushed (**acceptance scenario 4**) | Next read is a miss: Postgres answers and refills. Rate buckets restart full; presence refills within 5 min. Runs has nothing to flush | Existing catalog and gateway tests; e2e `redis_flush`, `verify_redis_flush` |
 | F2 | An instance is down or hung | Only its service degrades (`Degraded`, never unready). Reads go to Postgres; rate limits fail open. The other services see nothing | Per service: unreachable Redis; the paused container (the second call within 5 s takes under 100 ms) with the breaker in PR 4 |
-| F3 | The first action of a new floor is refused or lost after the seed was given | Nothing was recorded, so asking again gives the same seed; the upload is retried as any other | `Stairs_AskedAgain_SameSeed_NothingWritten` |
+| F3 | An answer of the stairs is lost | Nothing was written, so asking again gives the same seed | `Stairs_AskedAgain_SameSeed_NothingWritten` |
 | F4 | A slow reader or publisher writes an old catalog late | Refused by the script | `VersionedCacheTests.OlderPut_Refused` |
-| F5 | A rollback to the stairs, or during the rest stop | The verified floor stays verified: the stairs answer the same seed, with the new epoch; `current_floor` always has a row | `Rollback_KeepsTheVerifiedFloor_AndTheSeed` |
-| F6 | An upload is repeated (**scenario 1**) | No second effect: a stored action never moves the floor again | `RepeatedUpload_MovesOnce` |
-| F7 | A client uploads actions of the next floor before the gate opens | 409 1107, nothing stored | `NextFloorAction_BeforeVerified_Refused` |
+| F5 | A rollback | From the rest stop or later: floor 4 stays verified and floor 5 current, with the same seed and the new epoch. To before `next_floor`: floor 5's row is deleted and floor 4 is current | `ARollbackAtTheRestStop_KeepsTheFloorAndItsSeed`, `ARollbackBeforeTheStairs_DropsTheNextFloor` |
+| F6 | An upload is repeated (**scenario 1**), or a second `next_floor` is uploaded | No second effect: the floor keeps its `end_seq` and its seed | `ASecondNextFloor_NeverMovesTheFloorsEnd` |
+| F7 | A run is abandoned at the rest stop, then its floor is verified | The run stays on that floor: its end and its verified fact agree | `AFloorVerifiedAfterAnAbandon_DoesNotMoveTheRun` |
 | F8 | A database restored to an earlier point | Economy's Redis may hold a newer catalog than Postgres, and no TTL ends it. Rule: **flush the service's Redis after a restore** (free, F1); written in the system map | Documented |
 | F9 | An entry written by another build, or corrupt | A miss, counted `error`; the refill replaces it | `UnreadableEntry_IsReplaced` |
 | F10 | Redis away during a purchase or payout | No effect: neither uses Redis | Payout and purchase with an unreachable Redis |
 | F11 | An admin changes a catalog while Redis is away | The write is retried until it succeeds, and repeated on every reconnect: with no TTL nothing else would replace the old copy | `CatalogWriteFails_IsRetried`; `CatalogEntries_HaveNoTtl` |
 | F16 | Many players read a catalog while its entry is missing or Redis is down | One Postgres read per process, shared by all | `ColdCatalog_100Reads_OnePostgresRead`, with Redis up and down; `Publish_NeverEmptiesTheEntry` |
-| F12 | A resume after the rest stop, before any action of the new floor | The seed is in `floorSeeds`, the replay matches the log and the floor opens | `Resume_AfterTheRestStop_HasTheNextSeed`; not there while the floor is unverified |
-| F13 | A verdict, abandon or reject lands while the stairs request reads | One statement, so one snapshot of the run: either answer was true at that moment, and uploads decide under the lock | `Stairs_TakeNoLock`: answered while another transaction holds the run's row |
+| F12 | A resume between `next_floor` and the verdict | The next seed is not in `floorSeeds`; after the verdict it is | `Resume_HoldsTheNextSeedBack_UntilTheFloorIsVerified` |
+| F13 | A verdict, abandon or reject lands while the stairs request reads | One statement decides, so one snapshot of the run: either answer was true at that moment | `Stairs_TakeNoLock`: answered while another transaction holds the run's row |
 | F14 | Two changes to one player's inbox at the same time | The second waits for the first, then counts again: the stored counts equal the rows | `ConcurrentChanges_CountsEqualTheRows` |
 | F17 | A change to the collection that the stamp misses | The player would see an old collection until the next change | `Collection_EveryChange_ChangesTheStamp`: every writer of 2.10's rows; the collections with and without the stamp are equal |
 
@@ -304,7 +308,7 @@ Scenarios 2, 3, 5 and 7 are not changed by this slice, and their tests must stil
 
 - `cache` is a fixed name, never an id. All series are created at 0. No histogram: Redis spans already carry the latency.
 - The gateway keeps `rpg_cache_errors_total` (`ratelimit`, `zadd`): not a cache read. `rpg_analytics_redis_errors_total` and its panel go.
-- **Runs' `rpg_cache_reads_total` and `rpg_cache_errors_total` go** with their panel (PR 1). `rpg_floor_seeds_total{issued}` counts answers for the next floor, so a repeated request counts again.
+- **Runs' `rpg_cache_reads_total` and `rpg_cache_errors_total` go** with their panel (PR 1). `rpg_floor_seeds_total{issued}` and `rpg_stairs_gate_total{open}` count answers to a request with `afterSeq` (the stairs), so a repeated one counts again; one without it (`server check`) is `repeated`.
 - **Hit ratio** = `hit / (hit + miss + error)`. Panels: every cache on the Overview; hits, and writes per hit, on
   Economy's dashboard. The Overview's "Redis: hit ratio and memory" shows memory and evictions **per service**, and keeps today's ratio, split per service, until PR 4.
 - **Alert `RedisDown`** (`redis_up == 0`, or the exporter itself down, for 5 min, warning, one per `service`; its text says what that service loses), with promtool cases.
@@ -315,12 +319,11 @@ Scenarios 2, 3, 5 and 7 are not changed by this slice, and their tests must stil
 
 - **`Rpg.Hosting.Tests`** (real Redis): put newer, equal and older; 100 parallel puts in random order leave the highest version; the entry has no TTL; the breaker opens, skips and closes (fake clock); an unreadable
   entry; `Reconnected`.
-- **`Rpg.GameServerApi.Tests`:** every answer of 2.6 in its order; F3, F5-F7, F12, F13; a rest stop between `next_floor` and the seed, its actions uploaded before and after the
-  floor is verified; the last rest stop action and the first of the new floor in one batch; the 1107 carries Retry-After 2; the summary, current run, battle and floor endpoints straight
+- **`Rpg.GameServerApi.Tests`:** every answer of 2.6 in its order; F3, F6, F12, F13; the 1107 carries Retry-After 2; the summary, current run, battle and floor endpoints straight
   after every write path; the service starts, is ready and serves a run with no Redis configured. The tests of the removed caches go; `BattleVerifyTests`' behaviour checks stay.
 - **`Rpg.EconomyApi.Tests`:** the wallet is right straight after every kind of change, and no `economy:wallet:*` key is written; F10, F11, F16; two racing publishes leave the newer catalog.
 - **`Rpg.Gateway.Tests`:** `reads` limits `GET /runs/{id}` and `/runs/current` and no other route.
-- **`Rpg.VerifierWorker.Tests`:** the Redis-key assertions in `StepProcessorTests` become reads of the run; a run through a rest stop onto a second floor verifies.
+- **`Rpg.VerifierWorker.Tests`:** the Redis-key assertions in `StepProcessorTests` become reads of the run; F5, F7; the verdict that verifies a floor makes the next one current; a step that ends in the rest stop has the next seed in its input.
 - **`Rpg.Analytics.Tests`:** `LeaderboardTests` keeps its ranking, tie, scope, limit and name cases, now against the view after a refresh; its Redis cases go.
 - **Pack count (RS20):** equals the collection's count for no packs, several types, a zero count, a held refund and a retired type; another player's packs never count; the menu makes no collection call.
 - **Counts (RS21):** the three metrics are gone from `/metrics`, `economy.json` and `identity.json`; `CardCollectionTests` no longer reads one.
@@ -330,10 +333,10 @@ Scenarios 2, 3, 5 and 7 are not changed by this slice, and their tests must stil
 - **Wallet (RS16):** `GET /wallet` answers with no ledger read; `/wallet/ledger` returns only the caller's rows, newest first; the wallet golden and the console commands' tests follow.
 - **`Rpg.Inbox.Tests`:** a table test over every change of 2.8: the version rises and the stored counts equal a fresh count; F14; the poll reads only `inbox_counts`; `/inbox/prompts` returns only the caller's; two batches over the same players in opposite order both commit; the migration's fill; the retention job; the summary golden without `MailTotal`.
 - **Godot, the poll:** `test_inbox`: 15 s, then 60 s after 2 min, 15 s again on return; pop-ups are loaded once per version, again after a failed load, and never at 0; one whose acknowledgement failed shows again; the console reads the total from the mail list.
-- **Godot:** `test_run_authority`: a resume whose last rest stop action already entered the new floor; `test_e2e_tools`: `server check` right after the stairs.
+- **Godot (PR 1):** no code changes; `test_step_runner`: a step whose 100th action is the last of a rest stop, so it ends on the new floor, verifies.
 - **Config pins:** no two services share a Redis address in compose, `appsettings` or `e2e.sh`; both are scrape targets.
 - **e2e, PR 1:** `stairs`, `offline_stairs`, `resume`, `conflict`, `redis_flush` (its `.metrics` file drops Runs' cache series), `verify_redis_flush`, `retention_compaction`, `completion_*`, the rollback
-  scenarios, and one new: a client restarted without its save right after the rest stop. **PR 3** changes every scenario's wiring, so it runs the full batch once; after a run, index 0 of
+  scenarios, and one new, `resume_rest_stop` (The Descent, the real verifier): a client restarted without its save right after the rest stop. **PR 3** changes every scenario's wiring, so it runs the full batch once; after a run, index 0 of
   both instances holds no `e2e_` key. PRs 5 and 6: the inbox scenarios.
 - **By hand, by Claude:** a smart-bot run of The Descent on the dev stack to its payout, with the hit ratios read in Grafana; then `economy-redis`
   stopped during a second run, which must finish.
@@ -346,7 +349,7 @@ Approving this spec, or an earlier PR, does not approve the next one. A PR the u
 
 | PR | Branch | Content |
 |---|---|---|
-| 1 | `feat/runs-without-redis` | The stairs only read, the first action of a floor records it, resume's seed, the 2 s retry (RS14); the summary, current-run, verdict, session and floor caches out, and Redis out of Runs (RS4, RS7, RS8); the `reads` bucket (RS10) |
+| 1 | `feat/runs-without-redis` | The stairs only read, the next seed stored at `next_floor`, the verdict moves the run, resume holds the seed back, the 2 s retry (RS14); the summary, current-run, verdict, session and floor caches out, and Redis out of Runs (RS4, RS7, RS8); the `reads` bucket (RS10) |
 | 2 | `feat/cheaper-reads` | No Redis needed: the wallet's cache and history out (RS3, RS16), the pack count (RS20), the whole-table counts out (RS21), the two indexes (RS22, RS23) |
 | 3 | `feat/separate-redis` | **Looked at again after PR 1 (user), and may then go before PR 2.** Analytics off Redis (RS15); the gateway and Economy instances, the shared `RedisConnection`, scripts, exporter, `RedisDown`, the Overview's per-service panels. Full e2e batch |
 | 4 | `feat/catalog-cache` | `VersionedCache`, breaker, metrics; Economy's `catalog_revision`; the catalogs versioned, overwritten by a publish, without a TTL, one shared read when cold (2.4); `CatalogCache` out; the Economy cache panels |
@@ -355,7 +358,7 @@ Approving this spec, or an earlier PR, does not approve the next one. A PR the u
 | 7 | `feat/collection-copy` | No Redis needed: the collection's stamp and 304 in Economy, the copy in the game (RS25) |
 
 Each PR updates the docs it makes stale (system map, README, the `CLAUDE.md` rows and its Redis bullet). In PR 2, Economy is deployed before the client (RS20). PR 1 needs no
-client update: an older game works with it, and reverting it is safe, since a run between the stairs and its first action asks for the seed again. PR 4 needs PR 3 (the shared connection),
+client update: an older game works with it, and reverting it is safe (the old stairs find the row stored, or insert it). Deploying it needs no run waiting at the stairs (2.6). PR 4 needs PR 3 (the shared connection),
 and PR 7 needs PR 4 (`catalog_revision`). PRs 1, 2, 5 and 6 need none, but 5 goes before 6.
 
 **Out of scope:** a player-facing leaderboard (roadmap 8b); Redis Cluster, Sentinel or replicas; TLS and passwords (127.0.0.1 only, as today); the collection in Redis (RS25); lock-free Postgres writes in Economy (offered, not chosen, user 2026-12-23).

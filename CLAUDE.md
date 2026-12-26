@@ -27,7 +27,7 @@ here it affects, and keep this file under 24 KB (checked by `RepoDocsTests` in `
 | `src/Rpg.Contracts/` | Wire contracts only (records, `RpgJson`, `ApiErrors`): runs, battles, steps, auth, presence, economy, cards. No game logic. |
 | `src/Rpg.Client/` | `GameServerClient`, the typed HTTP client over the contracts (bearer token, Brotli uploads from 1 KB, `GameServerApiException`); `Auth/`: the sign-in (PKCE through the system browser, OIDC client, encrypted `TokenStore`, bridge records; spec `player-auth`). No Godot, no game logic. |
 | `src/Rpg.Client.Testing/` | Debug-only test accounts on the `rpg-test` realm (`TestAccounts`); never in the player build (`tools/release_check.sh`). |
-| `src/Rpg.GameServerApi/` | ASP.NET Core 10 API on :5600 behind the gateway (Runs): runs, floor seeds, action uploads, the stairs gate, end, resume, battles, steps, admin endpoints (incl. the operator run reject, spec `economy-split` E19), upload limits, metrics; embedded SQL migrations (0001-0027; since `economy-split` PR 6 only Runs' own tables, the economy's dropped); Redis cache-aside with Postgres fallback; the outbox relay to Kafka `verify.steps` (spec `kafka-jobs`) and the run fact topics `run.actions`, `run.facts`, `run.verified` (spec `game-analytics` PR 1: `RunFacts` in `Rpg.Verification`; consumed by `Rpg.Analytics`), the lag monitor and the stale-step sweeper; it asks Economy and Challenges at every run start and abandon (breaker); retention (spec `data-retention` PR 2): final runs compacted 7 days after they become final, voided tails deleted after 30. |
+| `src/Rpg.GameServerApi/` | ASP.NET Core 10 API on :5600 behind the gateway (Runs): runs, floor seeds, action uploads, the stairs gate, end, resume, battles, steps, admin endpoints (incl. the operator run reject, spec `economy-split` E19), upload limits, metrics; embedded SQL migrations (0001-0027; since `economy-split` PR 6 only Runs' own tables, the economy's dropped); no Redis (spec `read-optimization` PR 1: every read answers from Postgres, the stairs only read); the outbox relay to Kafka `verify.steps` (spec `kafka-jobs`) and the run fact topics `run.actions`, `run.facts`, `run.verified` (spec `game-analytics` PR 1: `RunFacts` in `Rpg.Verification`; consumed by `Rpg.Analytics`), the lag monitor and the stale-step sweeper; it asks Economy and Challenges at every run start and abandon (breaker); retention (spec `data-retention` PR 2): final runs compacted 7 days after they become final, voided tails deleted after 30. |
 | `src/Rpg.Gateway/` | The API gateway on :5000, the game's one URL (spec `api-gateway`, 7b4): YARP routes per team's path family to Runs, Economy, Inbox and Challenges; checks tokens, rate limits, presence, the 8 MB body cap; 503 1501 / 504 / 502 when a service is not reached, slow or broken; Grafana `gateway.json`. |
 | `src/Rpg.Economy/` | The one module for rewards, wallets, ledgers, completion marks and cards / packs (specs `economy-rewards`, `economy-challenges`, `card-collection`). Since spec `economy-split` PR 3 a battle is paid from its `ActionVerified` on `run.verified` (consumer `rpg-economy-runs`, in `Rpg.EconomyApi` since PR 4b); no pending gems. No game logic. |
 | `src/Rpg.EconomyApi/` | The Economy service on :5400 with its own Postgres (spec `economy-split` PR 4a, live since the 4b cutover): every economy endpoint (reached through the gateway), the internal run-start and fence calls, `run_locks` with the orphan check, the payout, lock and challenge-grant consumers, the economy facts on `economy.facts` through its own outbox and relay (PR 5), the one-time `--copy-from`, the Development-only gem grant. |
@@ -63,10 +63,8 @@ Do not describe or code against components listed as empty as though they exist.
 - **PostgreSQL**: the source of truth for players, runs and their ordered action logs, run inventory, account
   card collection, currency ledgers (gems, dust), battle sessions (seed + conditions + ruleset version), settlements, the outbox,
   and the analytics projections.
-- **Redis**: a cache in front of Postgres battle sessions (30-min TTL) plus `lock:battle:{id}` / `lock:player:{id}`
-  to suppress duplicate work; also live presence, per-player rate limiting, the floor read model, verdict cache, the
-  analytics leaderboards and the pack catalog cache (slice placement: "Redis plan" in
-  `specs/roadmap.md`). **Never the source of correctness:** every entry can be rebuilt from Postgres.
+- **Redis**: live presence and per-player rate limiting (the gateway), the wallet and catalog caches (Economy) and the
+  leaderboards (Analytics). Runs uses none since spec `read-optimization` PR 1. **Never the source of correctness:** every entry can be rebuilt from Postgres.
 - **Run authority (2026-10-20):** the client gets one floor at a time (HMAC floor seed at the stairs) and plays it
   offline; every in-floor action is async and verified in parallel by headless Godot; the client stays within one
   floor of the last verified floor. Action policy table: "Run authority model" in `specs/roadmap.md`.
@@ -94,8 +92,7 @@ Do not describe or code against components listed as empty as though they exist.
   identical pinned Godot build (4.7.2 .NET). Known limitation: the client knows the seed, so it can simulate ahead.
   This is accepted for the offline-first model and documented as a tradeoff.
 - **No battle handshake (2026-10-20):** battle seeds come from the server-issued floor seed; a battle is uploaded
-  in the run's action log (conditions + action log) and stored as a battle session in Postgres, cached in Redis.
-  If Redis misses, the server reads Postgres.
+  in the run's action log (conditions + action log) and stored as a battle session in Postgres.
 - **Verify is asynchronous:** an uploaded battle becomes a job on Kafka; the upload is acknowledged at once. The
   verdict is read from `GET /runs/{id}/battles/{seq}`; clients poll (no push: SignalR dropped, user 2026-11-28).
 - **Exactly-once effects (one pattern per boundary, spec `economy-split` E6):** the outbox for Postgres → Kafka; Kafka

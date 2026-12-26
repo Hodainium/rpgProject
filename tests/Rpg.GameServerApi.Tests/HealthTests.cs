@@ -18,46 +18,32 @@ public class HealthTests(StackFixture stack)
 
         Assert.Equal(HttpStatusCode.OK, code);
         Assert.All(report.Checks, c => Assert.Equal("Healthy", c.Status));
+        Assert.Equal(["kafka", "postgres"], report.Checks.Select(c => c.Name).Order());   // no Redis (spec read-optimization RS8)
     }
 
     [Fact]
     public async Task Ready_Returns503_WhenPostgresUnreachable()
     {
         await using var factory = new ApiFactory(
-            StackFixture.Unreachable.Postgres, stack.RedisConnectionString, stack.KafkaBootstrap);
+            StackFixture.Unreachable.Postgres, stack.KafkaBootstrap);
         var client = factory.CreateClient();
 
         // Wait for the other dependencies to connect, so the 503 is Postgres's alone.
         var (code, report) = await ReadyProbe.WaitUntilAsync(client,
-            r => r.StatusOf("kafka") == "Healthy" && r.StatusOf("redis") == "Healthy");
+            r => r.StatusOf("kafka") == "Healthy");
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, code);
         Assert.Equal("Unhealthy", report.StatusOf("postgres"));
     }
 
     [Fact]
-    public async Task Ready_ReportsDegraded_WhenRedisUnreachable()
-    {
-        await using var factory = new ApiFactory(
-            stack.PostgresConnectionString, StackFixture.Unreachable.Redis, stack.KafkaBootstrap);
-        var client = factory.CreateClient();
-
-        var (code, report) = await ReadyProbe.WaitUntilAsync(client, r => r.StatusOf("kafka") == "Healthy");
-
-        Assert.Equal(HttpStatusCode.OK, code);
-        Assert.Equal("Degraded", report.Status);
-        Assert.Equal("Degraded", report.StatusOf("redis"));
-        Assert.Equal("Healthy", report.StatusOf("postgres"));
-    }
-
-    [Fact]
     public async Task Ready_Returns503_WhenKafkaUnreachable()
     {
         await using var factory = new ApiFactory(
-            stack.PostgresConnectionString, stack.RedisConnectionString, StackFixture.Unreachable.Kafka);
+            stack.PostgresConnectionString, StackFixture.Unreachable.Kafka);
         var client = factory.CreateClient();
 
-        var (code, report) = await ReadyProbe.WaitUntilAsync(client, r => r.StatusOf("redis") == "Healthy");
+        var (code, report) = await ReadyProbe.WaitUntilAsync(client, r => r.StatusOf("postgres") == "Healthy");
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, code);
         Assert.Equal("Unhealthy", report.StatusOf("kafka"));
@@ -68,7 +54,7 @@ public class HealthTests(StackFixture stack)
     public async Task Server_Starts_WithNoDependencies()
     {
         await using var factory = new ApiFactory(
-            StackFixture.Unreachable.Postgres, StackFixture.Unreachable.Redis, StackFixture.Unreachable.Kafka);
+            StackFixture.Unreachable.Postgres, StackFixture.Unreachable.Kafka);
         var client = factory.CreateClient();
 
         var live = await client.GetAsync("/health/live", TestContext.Current.CancellationToken);
@@ -79,7 +65,7 @@ public class HealthTests(StackFixture stack)
         Assert.Equal(HttpStatusCode.OK, live.StatusCode);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, readyCode);
         Assert.Equal("Unhealthy", report.Status);
-        // Per-check timeouts (2 s Postgres, 1 s Redis/Kafka) keep the probe fast even when nothing answers.
+        // Per-check timeouts (2 s Postgres, 1 s Kafka) keep the probe fast even when nothing answers.
         Assert.True(timer.Elapsed < TimeSpan.FromSeconds(5), $"Readiness took {timer.Elapsed}.");
     }
 

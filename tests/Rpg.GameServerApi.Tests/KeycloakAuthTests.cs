@@ -21,7 +21,7 @@ public sealed class KeycloakAuthTests(StackFixture stack, KeycloakFixture keyclo
     private readonly HttpClient _http = new();
 
     private async Task<ApiFactory> ApiAsync() =>
-        new(await stack.NewDatabaseAsync(), stack.RedisConnectionString, stack.KafkaBootstrap, "Development",
+        new(await stack.NewDatabaseAsync(), stack.KafkaBootstrap, "Development",
             new Dictionary<string, string?>
             {
                 ["Auth:Authority"] = keycloak.TestRealm,

@@ -21,7 +21,7 @@ public sealed record StepInput(string RequestJson, IReadOnlyDictionary<string, B
 /// <param name="Committed">False: the step was decided already (or voided); nothing changed.</param>
 /// <param name="Aggregate">What the aggregator did in the same transaction.</param>
 /// <param name="Battles">The battles whose verdict the step committed.</param>
-public sealed record StepCommit(bool Committed, AggregateResult? Aggregate, IReadOnlyList<BattleRow> Battles);
+public sealed record StepCommit(bool Committed, AggregateResult? Aggregate);
 
 /// <summary>
 /// Runs' Postgres access for steps (spec run-verify 2.2, 2.3; moved from the worker by spec economy-split E16). The step verdict
@@ -245,7 +245,7 @@ public sealed class StepStore(NpgsqlDataSource dataSource)
             update.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
             if (await update.ExecuteNonQueryAsync(ct) != 1)
             {
-                return new StepCommit(false, null, []);
+                return new StepCommit(false, null);
             }
         }
 
@@ -274,7 +274,6 @@ public sealed class StepStore(NpgsqlDataSource dataSource)
         }
 
         var battles = await LoadBattlesAsync(connection, transaction, step, ct);
-        var decided = new List<BattleRow>();
         foreach (var result in verdict.Battles)
         {
             if (!battles.TryGetValue(result.BattleId, out var row))
@@ -284,14 +283,11 @@ public sealed class StepStore(NpgsqlDataSource dataSource)
 
             var battleVerdict = new BattleVerdict(result.Verdict, result.ErrorCode, result.Error, result.Mismatch, result.Outcome,
                 result.Turns, result.FinalStateHash, verdict.VerifierRulesetVersion, result.EngineVersion, now, result.Facts);
-            if ((await BattleVerdicts.CommitInTransactionAsync(connection, transaction, row, battleVerdict, now, ct)).Committed)
-            {
-                decided.Add(row);
-            }
+            await BattleVerdicts.CommitInTransactionAsync(connection, transaction, row, battleVerdict, now, ct);
         }
 
         var aggregate = await RunAggregator.RunAsync(connection, transaction, step.RunId, verify, now, ct);
-        return new StepCommit(true, aggregate, decided);
+        return new StepCommit(true, aggregate);
     }
 
     /// <summary>
