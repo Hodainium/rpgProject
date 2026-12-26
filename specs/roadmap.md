@@ -5,7 +5,7 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 
 ## Next up
 The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12). The table below is sorted by slice number, not by this order.
-1. **8a `redis-per-service`**
+1. **7e `read-optimization`**
 2. **8b `leaderboards`**
 3. **8 `load-and-chaos`**
 4. **9 `ruleset-versioning`**
@@ -94,9 +94,9 @@ change log together.
 | 7b4. `api-gateway` | ✅ Done, synced 2026-12-16: PR 1 merged #189 (the gateway on :5000, Runs trimmed and on :5600, the scripts, e2e `runs_slow_start` and `runs_down`; the full e2e batch and a bot run of The Descent through the gateway pass; spec section 8); PR 2 merged #190 (Grafana `gateway.json`, the Overview's gateway tiles, alerts `GatewayDown` and `GatewayUpstreamUnreachable` with promtool tests, the unavailable series created at 0 (D6), the docs; spec section 9) | |
 | 7c. `data-lake` | ↩ Built, then replaced and removed by 7d (2026-12-21): spec #195; PR 1 (the sink: SeaweedFS, Kafka Connect, `tools/lake.sh check`) merged #196 2026-12-18; PR 2 (the restore: `analytics_rebuild.sh --from-lake`) merged #198 2026-12-18; PR 3 (the 30-day retention: `tools/lake.sh expire` / `hold`; 30 days for every other topic too) merged #199 2026-12-19, and `expire` run on the dev stack | |
 | 7d. `tiered-storage` | ✅ Done: PR 1 merged #202 2026-12-21 (`specs/tiered-storage.md` section 9; the spike passed; the dev stack proof 6.4 passed 2026-12-21, the five real fact topics tiered), PR 2 merged #203 (the lake is gone; 9.4), PR 3 merged #204 2026-12-23 (section 10: the store-down alert, a rebuild that can be undone): Kafka's own tiered storage keeps every fact, the last 30 days on the broker's disk and the rest in S3 | 2026-12-23 |
-| 8a. `redis-per-service` | 📝 Spec approved 2026-12-26, seven PRs, none built (`specs/redis-per-service.md`; it differs from the section below on Challenges, Analytics, the Inbox and `/runs/current`). The first part of 8, before its load runs (user, 2026-12-16) | |
-| 8b. `leaderboards` | ⬜ Not started (2026-12-26, user: after 8a, before 8's load runs) | |
-| 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots; Redis per service added 2026-12-16, moved to 8a the same day). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22). **Owed from `tiered-storage`:** the time `tools/analytics_rebuild.sh` takes at volume, from S3 | |
+| 7e. `read-optimization` | 📝 Spec approved 2026-12-26, rewritten and approved again the same day (PR 1: Runs without Redis, the stairs only read); seven PRs, none built (`specs/read-optimization.md`; it differs from the section below on Challenges, Analytics, the Inbox and `/runs/current`). A slice of its own (user, 2026-12-26; was 8a `redis-per-service`, the first part of 8), built before 8's load runs | |
+| 8b. `leaderboards` | ⬜ Not started (2026-12-26, user: after 7e, before 8's load runs) | |
+| 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots; Redis per service added 2026-12-16, moved to 8a the same day, since 2026-12-26 slice 7e). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22). **Owed from `tiered-storage`:** the time `tools/analytics_rebuild.sh` takes at volume, from S3 | |
 | 9. `ruleset-versioning` | ⬜ Not started | |
 | 10. `cleanup` | ⬜ Not started (collecting notes) | |
 
@@ -438,6 +438,8 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
 - 2026-12-19: 7c `data-lake` merged (#196, #198, #199); every Kafka topic keeps 30 days (user; the plan said 7, for the fact topics only).
   Removed from "Next up", where 8a `redis-per-service` is next.
 - 2026-12-26: slice 8b `leaderboards` added after 8a and before 8 (user): player-facing, inside Challenges. Analytics' boards leave Redis in 8a.
+- 2026-12-26: 8a `redis-per-service` split from 8 and renamed 7e `read-optimization` (user): a slice of its own, still seven PRs. PR 1 is now
+  Runs without Redis and a stairs request that only reads; separating the Redis instances (two: gateway, Economy) is looked at again after it. Entries above keep the old name.
 - 2026-12-20: slice 7d `tiered-storage` added before 8a (user): the history need not live outside Kafka, so Kafka's own tiered storage replaces
   the lake of 7c: no fact expires, and the sink, the check, the restore and the hold are no longer needed. The fact topics of the dev stack
   keep everything again until then.
@@ -1170,8 +1172,9 @@ database), never into a recreated live topic: a consumer's watermark starts fres
 there would apply twice once their receipts are purged. The same rule prevents `topic-ids` L4 and L5: copied into a live topic faster
 than a running consumer fetches, facts below its old position are never read.
 
-### 8a. `redis-per-service`
-Added 2026-12-16 (user): the first part of 8, so its load runs can measure how often each service's cache misses and the
+### 7e. `read-optimization`
+(Was 8a `redis-per-service`; a slice of its own since 2026-12-26, user. This section is the first plan; the spec decides.)
+Added 2026-12-16 (user): then the first part of 8, so its load runs can measure how often each service's cache misses and the
 caches can be adjusted. Today one Redis instance is shared by the gateway (rate limits, presence), Runs (run and battle
 caches, locks, floor read model, verdict cache) and Analytics (leaderboards): the one store the teams still share, so one
 service's memory pressure or a flush reaches the others.
@@ -1223,7 +1226,7 @@ Added 2026-12-26 (user): a player-facing leaderboard, opened from the main menu.
   - Moves and clears: from `RunVerified`. Kills and boss kills: the run stats `Stat.Enemies.Defeated` and `Stat.Bosses.Defeated` on `ActionVerified`
     (since 4l; older facts carry none).
   - **Damage and healing are in no fact today:** two new run stats, reported by the verifier's replay as the others are (4l), counted from the release on.
-- Analytics keeps its own boards for the staff dashboard, as a materialized view (8a, RS15).
+- Analytics keeps its own boards for the staff dashboard, as a materialized view (7e, RS15).
 Open for its spec: whether damage, healing and kills are lifetime totals or the best single run; whether overkill and overhealing count; whether boards
 are also per character (the run stats are per party); which name players see (the username is also the sign-in name, `specs/email-login.md` section W), where Challenges gets it, the
 filling of history beside the existing consumer group (which counts only from its cutover), ruleset changes, the gateway's rate limit.
@@ -1239,7 +1242,7 @@ spike and the recovery time. Every step of the target architecture is then measu
 RabbitMQ and on Kafka, measured 2026-11-30 (spec `kafka-jobs` 5.4). Locust and the full chaos runs stay here.
 - **From slice 7 (user, 2026-12-13):** two replicas behind a load balancer (moved from 7, spec `live-dashboard` L14).
 - **From slice 6 (user, 2026-12-13):** decide on Tempo 3.x only if these runs need it (spec `observability` D9).
-- **Redis per service and the caches: slice 8a** (user, 2026-12-16), built before these runs; the runs measure each
+- **Redis per service and the caches: slice 7e** (user, 2026-12-16), built before these runs; the runs measure each
   cache's hit ratio, and a cache that does not earn its keep is removed.
 - **Consideration: verifier cost per battle.** Measured 2026-10-21 on the ult fixture battles (headless 4.7.2 mono):
   one state hash 0.3–0.4 ms, so the per-party-action checkpoints took ~5 ms of a ~12 ms simulation (30–50%). Almost
@@ -1288,7 +1291,7 @@ Add a note here whenever one comes up; the slice's spec takes them all.
 - **Analytics' receipts table** (from `data-retention`, 2026-12-14): Analytics' tables already refuse a duplicate fact by
   their natural key (spec `game-analytics` G6), and the saved positions (`data-retention` DR6) cover Kafka's redeliveries,
   so `processed_events` (and its retention rule) could go, with a test per table that a duplicate is dropped.
-- **Runs' two dev-only read endpoints** (from 8a, user 2026-12-16): assess `GET /api/v1/runs/{id}/battles/{seq}` (the
+- **Runs' two dev-only read endpoints** (from 7e, user 2026-12-16): assess `GET /api/v1/runs/{id}/battles/{seq}` (the
   battle verdict: read only by the dev console's `server` and `wait` commands and the e2e checks since the game watches the
   run summary, spec `run-verify`) and `GET /api/v1/runs/{id}/floors/{n}` (the floor read model, `run-verify` 2.7: no
   reader but `Rpg.Client.GetFloorDigestAsync`, unused, and the tests). Keep each for the dev tools, move it under the
