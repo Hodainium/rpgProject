@@ -153,6 +153,8 @@ a change       tx: write the rows → raise the version of each player touched, 
                → put-if-not-older an empty marker with the new version, then answer the caller
 ```
 - **The version keeps a pop-up left on screen from being loaded at every poll.** Loaded pop-ups that cannot show yet (another modal is open) stay in the client.
+- **The client forgets the version it loaded when an acknowledgement ends (stored or not) and when the menu becomes active again.** Otherwise a pop-up whose gems
+  rose while it was on screen is lost until something else changes: its load was skipped (already on screen), and OK at the old version stores nothing.
 - **Changes:** a fact that adds a prompt or mail or marks a gift claimed, the operator's mail, an acknowledgement, a read, a delete. A repeat that changed
   no row raises nothing, but still puts the marker at the current version (the first try may have died before it).
 - The version row is locked until the commit, so versions follow commit order. The fixed player order keeps two consumer batches from deadlocking.
@@ -333,7 +335,7 @@ combat, run-hash or replay golden may change; if one does, something is wrong.
 - **Indexes (RS22, RS23):** a pin on their definitions, and that `pack_openings_player` is gone; the existing pity and dead-letter tests must pass unchanged.
 - **Wallet (RS16):** `GET /wallet` answers with no ledger read; `/wallet/ledger` returns only the caller's rows, newest first; the wallet golden and the console commands' tests follow.
 - **`Rpg.Inbox.Tests`:** a table test over every change of 2.8: the version rises and the next summary equals Postgres; F1, F2, F14, F15; a hit runs no Postgres command; `/inbox/prompts` never reads Redis and returns only the caller's; two batches over the same players in opposite order both commit; the summary golden without `MailTotal`.
-- **Godot, the poll:** `test_inbox`: 15 s, then 60 s after 2 min, 15 s again on return; pop-ups are loaded once per version, again after a failed load, and never at 0; the console reads the total from the mail list.
+- **Godot, the poll:** `test_inbox`: 15 s, then 60 s after 2 min, 15 s again on return; pop-ups are loaded once per version, again after a failed load, and never at 0; a pop-up whose gems rise while it is on screen shows again after OK; the console reads the total from the mail list.
 - **Godot:** `test_run_completion` and `test_run_authority`: the highest version is sent, reset on a new run, and absent with an older server.
 - **Config pins:** no two services share a Redis address in compose, `appsettings` or `e2e.sh`; all four are scrape targets.
 - **e2e:** `redis_flush` (it plays to the run's end, where the cache hits are now; its `.metrics` file on the new names), `verify_redis_flush`, `completion_*`, `card_pack`, `economy_split`, `analytics`, `dashboard`; PR 5: the inbox scenarios.
