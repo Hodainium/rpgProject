@@ -1,6 +1,6 @@
 # Spec: redis-per-service: one Redis per service, and cheaper player reads
 
-Slice 8a (roadmap "Next up", before 8 `load-and-chaos`). Status: **📝 written 2026-12-23, in review; section 0's questions are settled (user, 2026-12-26).**
+Slice 8a (roadmap "Next up", before 8 `load-and-chaos`). Status: **📝 approved (user, 2026-12-26), not built; each PR is approved on its own before its code (section 7).**
 Replaces `economy-split` E17 (Economy's caches in the shared Redis) and `run-completion` 3.2 (the summary's change counter), and changes
 `player-inbox` I7 (one pop-up per battle and challenge), I9 (the poll's interval).
 
