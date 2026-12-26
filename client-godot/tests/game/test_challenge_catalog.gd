@@ -213,7 +213,7 @@ static func _with(entry: ChallengeCatalogEntry, field: String, value: Variant) -
 ## refuses it. The fake bridge answers with the shape of the C# golden challenges-response.json.
 func test_the_console_reads_the_progress() -> void:
 	var bridge := preload("res://tests/game/test_server_mode.gd").FakeBridge.new()
-	bridge.answers["GetWallet"] = [[true, {"gems": 0, "accountVersion": 1, "recent": []}]]
+	bridge.answers["GetWallet"] = [[true, {"gems": 0, "accountVersion": 1}]]
 	bridge.answers["StartAccountSession"] = [[true, {"session": 1, "collection": {"owned": [], "gems": 0, "dust": 0,
 		"accountVersion": 1, "activeRunId": null, "activeRunStatus": null, "pity": [], "ownedPacks": []}}]]
 	var response: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(

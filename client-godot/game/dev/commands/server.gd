@@ -248,14 +248,17 @@ func _verdict(ctx: DevContext, args: PackedStringArray) -> String:
 	return ctx.fail("\n".join(lines)) if unreadable else "\n".join(lines)
 
 
-## Spec settlement-outbox: GET /wallet. Read-only; the gems are decided by the verifier worker, never by the client.
+## Spec settlement-outbox: GET /wallet, and its rows from GET /wallet/ledger. Read-only; the gems are decided by the verifier worker, never by the client.
 func _wallet(ctx: DevContext) -> String:
 	if ctx.game == null or ctx.game.server == null:
 		return ctx.fail("not in server mode")
 	var answer: Dictionary = await ctx.game.server.get_wallet()
 	if not answer["ok"]:
 		return ctx.fail("GET wallet: " + ServerLink.describe(answer["error"]))
-	return ServerLink.describe_wallet(answer["data"])
+	var ledger: Dictionary = await ctx.game.server.request("GetWalletLedger", [])
+	if not ledger["ok"]:
+		return ctx.fail("GET wallet/ledger: " + ServerLink.describe(ledger["error"]))
+	return ServerLink.describe_wallet(answer["data"], ledger["data"]["recent"])
 
 
 ## Spec account-session: `server session` starts a new account session (a login) for this game; `server session steal` starts one

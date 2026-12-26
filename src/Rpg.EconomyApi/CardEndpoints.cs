@@ -19,6 +19,7 @@ public static class CardEndpoints
         var api = app.MapGroup("/api/v1").RequireAuthorization();
         api.MapGet("/cards/catalog", CatalogAsync);
         api.MapGet("/packs", PacksAsync);
+        api.MapGet("/packs/unopened", UnopenedAsync);
         api.MapGet("/cards/collection", CollectionAsync);
         api.MapPost("/account/session", SessionAsync);
         api.MapPost("/packs/refunds", RefundsAsync);
@@ -75,6 +76,14 @@ public static class CardEndpoints
         return Results.Ok(await store.GetCollectionAsync(context.User.Player().Id, ct));
     }
 
+    /// <summary>Spec read-optimization RS20: the main menu's "Open packs (n)", without loading the collection. Not cached.</summary>
+    private static async Task<IResult> UnopenedAsync(HttpContext context, CardStore store, EconomyMigrations migrations,
+        CancellationToken ct)
+    {
+        await migrations.EnsureMigratedAsync(ct);
+        return Results.Ok(new UnopenedPacksResponse(await store.CountUnopenedAsync(context.User.Player().Id, ct)));
+    }
+
     // ---- account actions -------------------------------------------------------------------------------------------
 
     /// <summary>
@@ -120,7 +129,7 @@ public static class CardEndpoints
 
     /// <summary>Spec pack-shop 2.1: gems for 1..Cards:MaxPacksPerBuy unopened packs, idempotent by the request key.</summary>
     private static async Task<IResult> BuyAsync(HttpContext context, string packId, PackBuyRequest? request, CardStore store,
-        WalletCache wallets, EconomyMigrations migrations, EconomyMetrics metrics, IOptions<CardOptions> options, TimeProvider clock,
+        EconomyMigrations migrations, EconomyMetrics metrics, IOptions<CardOptions> options, TimeProvider clock,
         CancellationToken ct)
     {
         const string NeedsBody = "A body with a requestKey (a non-empty GUID) and a count is required.";
@@ -157,13 +166,11 @@ public static class CardEndpoints
             metrics.PacksBought(response.PackId, response.Count, response.GemsSpent);
         }
 
-        // On a replay too: the first request may have committed and died before it got here (acceptance 2).
-        await wallets.InvalidateAsync(player.Id);
         return Results.Ok(response);
     }
 
     private static async Task<IResult> OpenAsync(HttpContext context, string packId, AccountActionRequest? request, CardStore store,
-        WalletCache wallets, EconomyMigrations migrations, EconomyMetrics metrics, TimeProvider clock, CancellationToken ct)
+        EconomyMigrations migrations, EconomyMetrics metrics, TimeProvider clock, CancellationToken ct)
     {
         if (KeyProblem(request) is { } bad)
         {
@@ -196,12 +203,11 @@ public static class CardEndpoints
             }
         }
 
-        await wallets.InvalidateAsync(player.Id);
         return Results.Ok(response);
     }
 
     private static async Task<IResult> DustAsync(HttpContext context, string cardId, AccountActionRequest? request, CardStore store,
-        EconomyAccounts accounts, WalletCache wallets, EconomyMigrations migrations, EconomyMetrics metrics, TimeProvider clock,
+        EconomyAccounts accounts, EconomyMigrations migrations, EconomyMetrics metrics, TimeProvider clock,
         CancellationToken ct)
     {
         if (KeyProblem(request) is { } bad)
@@ -240,12 +246,11 @@ public static class CardEndpoints
             metrics.CardDusted(result.Value!.DustGained);
         }
 
-        await wallets.InvalidateAsync(player.Id);
         return Results.Ok(result.Value);
     }
 
     private static async Task<IResult> CraftAsync(HttpContext context, string cardId, AccountActionRequest? request, CardStore store,
-        WalletCache wallets, EconomyMigrations migrations, EconomyMetrics metrics, TimeProvider clock, CancellationToken ct)
+        EconomyMigrations migrations, EconomyMetrics metrics, TimeProvider clock, CancellationToken ct)
     {
         if (KeyProblem(request) is { } bad)
         {
@@ -272,7 +277,6 @@ public static class CardEndpoints
             metrics.CardCrafted(result.Value!.DustSpent);
         }
 
-        await wallets.InvalidateAsync(player.Id);
         return Results.Ok(result.Value);
     }
 

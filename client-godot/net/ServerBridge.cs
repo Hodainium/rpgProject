@@ -325,6 +325,9 @@ public partial class ServerBridge : Node
     /// <summary>GET /api/v1/packs; completes with a PackListResponse.</summary>
     public long GetPacks() => Start(client => client.GetPacksAsync());
 
+    /// <summary>GET /api/v1/packs/unopened (spec read-optimization RS20); completes with an UnopenedPacksResponse.</summary>
+    public long GetUnopenedPacks() => Start(client => client.GetUnopenedPacksAsync());
+
     /// <summary>GET /api/v1/cards/collection; completes with a CollectionResponse.</summary>
     public long GetCollection() => Start(client => client.GetCollectionAsync());
 
@@ -412,6 +415,9 @@ public partial class ServerBridge : Node
             _client.Compression = _client.Compression with { Enabled = enabled };
         }
     }
+
+    /// <summary>GET /api/v1/wallet/ledger (spec read-optimization RS16), for the dev console; completes with a WalletLedgerResponse.</summary>
+    public long GetWalletLedger() => Start(client => client.GetWalletLedgerAsync());
 
     /// <summary>PUT /api/v1/admin/reward-rules with a RewardRuleRequest (economy-admin, spec economy-rewards); completes with a RewardRuleResponse.</summary>
     public long PutRewardRule(string requestJson) =>

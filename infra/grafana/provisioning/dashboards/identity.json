@@ -34,7 +34,7 @@
       "title": "Keycloak up",
       "gridPos": {
         "h": 8,
-        "w": 6,
+        "w": 12,
         "x": 0,
         "y": 0
       },
@@ -42,23 +42,6 @@
         {
           "expr": "up{job=\"keycloak\"}",
           "legendFormat": "keycloak"
-        }
-      ]
-    },
-    {
-      "id": 2,
-      "type": "stat",
-      "title": "Players (spec player-auth 5)",
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 6,
-        "y": 0
-      },
-      "targets": [
-        {
-          "expr": "rpg_players",
-          "legendFormat": "players"
         }
       ]
     },

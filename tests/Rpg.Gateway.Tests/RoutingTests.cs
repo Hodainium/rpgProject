@@ -34,6 +34,8 @@ public class RoutingTests(RedisFixture redis)
         ("POST", "/api/v1/cards/item.k1/craft", "economy"),
         ("POST", "/api/v1/economy/gifts/claim", "economy"),
         ("GET", "/api/v1/wallet", "economy"),
+        ("GET", "/api/v1/wallet/ledger", "economy"),
+        ("GET", "/api/v1/packs/unopened", "economy"),
         ("GET", "/api/v1/cards/catalog", "economy"),
         ("GET", "/api/v1/packs", "economy"),
         ("GET", "/api/v1/account/other", "economy"),
@@ -107,7 +109,7 @@ public class RoutingTests(RedisFixture redis)
 
         var config = factory.Services.GetRequiredService<IProxyConfigProvider>().GetConfig();
 
-        Assert.Equal(38, config.Routes.Count);   // spec 3.1, and runs-read (spec read-optimization RS10)
+        Assert.Equal(39, config.Routes.Count);   // spec 3.1, and runs-read and economy-wallet-ledger (spec read-optimization RS10, RS16)
         Assert.All(config.Routes, r =>
         {
             Assert.StartsWith("/api/v1/", r.Match.Path!, StringComparison.Ordinal);

@@ -54,6 +54,13 @@ public sealed record PackType(string PackId, string Name, int Version, int Price
     /// <summary>The one definition of "this version refunds" (the save and the store both use it).</summary>
     public static bool IsRefunding(bool retired, bool? refundUnopened) => retired && refundUnopened == true;
 
+    /// <summary>
+    /// Whether a hold set at <paramref name="heldVersion"/> (pack_inventory.refund_held_version) is in force: only while the
+    /// type's latest version is the retirement whose refund is held. The collection and the menu's pack count both use it.
+    /// </summary>
+    public static bool RefundHeld(int? heldVersion, PackType? latest) =>
+        heldVersion is { } version && latest is { Refunding: true } && latest.Version == version;
+
     public PackTypeResponse ToResponse() => new(PackId, Name, Version, PriceGems, CardCount, Odds, SetIds, Retired, Pity,
         FirstGuarantees, MinRarity, EffectiveFrom, CreatedBy, RefundUnopened ? true : null);
 }

@@ -335,7 +335,8 @@ func get_steps(run_id: String) -> Dictionary:
 	return await _request("GetSteps", [run_id])
 
 
-## GET /api/v1/wallet (spec settlement-outbox): data = WalletResponse {gems, accountVersion, recent}.
+## GET /api/v1/wallet (spec settlement-outbox): data = WalletResponse {gems, accountVersion}. The ledger rows are GetWalletLedger,
+## for the dev console only (spec read-optimization RS16).
 func get_wallet() -> Dictionary:
 	return await _request("GetWallet", [])
 
@@ -364,6 +365,12 @@ func get_card_catalog() -> Dictionary:
 ## GET /api/v1/packs: data = PackListResponse {packs}.
 func get_packs() -> Dictionary:
 	return await _request("GetPacks", [])
+
+
+## GET /api/v1/packs/unopened (spec read-optimization RS20): data = UnopenedPacksResponse {count}, the packs the account can
+## open (held refunds left out): the main menu's Open packs count.
+func get_unopened_packs() -> Dictionary:
+	return await _request("GetUnopenedPacks", [])
 
 
 ## GET /api/v1/cards/collection: data = CollectionResponse {owned, gems, dust, accountVersion, activeRunId, activeRunStatus,
@@ -718,9 +725,10 @@ func battle_verdicts(run: RunController, only_seq: int = -1) -> Array[Dictionary
 	return found
 
 
-static func describe_wallet(wallet: Dictionary) -> String:
+## The wallet (WalletResponse) with the ledger rows under it (WalletLedgerResponse's `recent`).
+static func describe_wallet(wallet: Dictionary, recent: Array) -> String:
 	var lines := PackedStringArray(["gems %d (account version %d)" % [int(wallet.get("gems", 0)), int(wallet.get("accountVersion", 0))]])
-	for entry in wallet.get("recent", []):
+	for entry in recent:
 		lines.append("  %+d %s %s%s" % [int(entry.get("delta", 0)), entry.get("currency", "?"), entry.get("reason", "?"),
 			" (battle %s)" % entry["refBattleId"] if entry.get("refBattleId") != null else ""])
 	return "\n".join(lines)

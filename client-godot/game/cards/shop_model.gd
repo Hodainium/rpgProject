@@ -35,16 +35,6 @@ static func offers(packs: Dictionary, collection: Variant) -> Array[Dictionary]:
 	return result
 
 
-## The unopened packs the account can open (refund-held ones excluded): the main menu's Open packs count.
-static func unopened(collection: Variant) -> int:
-	var total := 0
-	if collection is Dictionary:
-		for entry in collection.get("ownedPacks", []):
-			if not entry.get("refundHeld", false):
-				total += int(entry["count"])
-	return total
-
-
 ## The account's gems, or -1 when the collection is unknown.
 static func gems(collection: Variant) -> int:
 	return int(collection.get("gems", 0)) if collection is Dictionary else -1

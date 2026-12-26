@@ -128,10 +128,10 @@ func _show_unopened() -> void:
 	%OpenPacks.text = open_packs_text
 	if _server == null or not is_instance_valid(_server):
 		return
-	var collection: Dictionary = await _server.get_collection()
-	if generation != _unopened_generation or not is_instance_valid(self) or not is_inside_tree() or not collection["ok"]:
+	var answer: Dictionary = await _server.get_unopened_packs()
+	if generation != _unopened_generation or not is_instance_valid(self) or not is_inside_tree() or not answer["ok"]:
 		return
-	var unopened := ShopModel.unopened(collection["data"])
+	var unopened := int(answer["data"]["count"])
 	if unopened > 0:
 		%OpenPacks.text = open_packs_count_text % unopened
 

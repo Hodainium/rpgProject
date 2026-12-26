@@ -55,6 +55,10 @@ public sealed record CollectionResponse(IReadOnlyList<OwnedCardDto> Owned, long 
 public sealed record OwnedPackDto(string PackId, int Count,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? RefundHeld = null);
 
+/// <summary>GET /api/v1/packs/unopened (spec read-optimization RS20): the unopened packs the player can open, over every type;
+/// packs whose refund is held are left out.</summary>
+public sealed record UnopenedPacksResponse(int Count);
+
 /// <summary>The caller's counters for one pack type: packs opened since each tracked rarity last dropped.</summary>
 public sealed record PityStateDto(string PackId, IReadOnlyDictionary<string, int> MissedPacks);
 

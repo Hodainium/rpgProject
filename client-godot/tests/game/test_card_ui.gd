@@ -716,9 +716,18 @@ func test_main_menu_has_the_three_card_buttons_and_the_unopened_count() -> void:
 	for node in ["Collection", "Shop", "OpenPacks"]:
 		check(menu.has_node("%" + node), node + " exists")
 	eq(menu.get_node("%OpenPacks").text, "Open packs", "local mode: no count")
-	game.use_server(_link(_bridge()))
+	var bridge := _bridge()
+	bridge.answers["GetUnopenedPacks"] = [[true, {"count": 2}]]
+	game.use_server(_link(bridge))
 	await _frames(6)
-	eq(menu.get_node("%OpenPacks").text, "Open packs (2)", "the unopened count (a held refund does not count)")
+	eq(menu.get_node("%OpenPacks").text, "Open packs (2)", "the server's unopened count")
+	eq(bridge.count("GetCollection"), 0, "the menu does not load the collection (spec read-optimization RS20)")
+	for answer in [[true, {"count": 0}], [false, {"status": 503, "errorCode": null, "title": "down", "detail": ""}]]:
+		var other := _bridge()
+		other.answers["GetUnopenedPacks"] = [answer]
+		game.use_server(_link(other))
+		await _frames(6)
+		eq(menu.get_node("%OpenPacks").text, "Open packs", "no count: none to open, or a failed read")
 	menu.get_node("%Shop").pressed.emit()
 	await _frames(2)
 	eq(String(game.ui.top(MENU).name), "Shop", "Shop opens the Shop")

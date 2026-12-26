@@ -25,7 +25,6 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
     // Spec player-auth 5.
     private readonly Counter<long> _authRejected;
     private readonly Counter<long> _authForbidden;
-    private long _players = -1;
     // Spec upload-compression 5.
     private readonly Histogram<long> _uploadWire;
     private readonly Histogram<long> _uploadBody;
@@ -100,11 +99,6 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
         _authRejected = meter.CreateCounter<long>("rpg.auth_rejected",
             description: "Requests refused 401 by reason (missing, expired, bad_signature, bad_issuer, bad_audience, bad_algorithm, keys_unavailable, other).");
         _authForbidden = meter.CreateCounter<long>("rpg.auth_forbidden", description: "Admin requests refused 403 (1302) by the role they lacked.");
-        meter.CreateObservableGauge("rpg.players",
-            () => Interlocked.Read(ref _players) is var count and >= 0
-                ? [new Measurement<long>(count)]
-                : Array.Empty<Measurement<long>>(),
-            description: "Player rows (accounts that reached the game), recomputed every 30 s from Postgres.");
         // Spec upload-compression 5: 256 B to 8 MB, powers of 4, and the log endpoints' limit.
         long[] uploadBuckets = [256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 8388608];
         _uploadWire = meter.CreateHistogram<long>("rpg.upload_wire", unit: "By",
@@ -243,8 +237,6 @@ public sealed partial class RpgMetrics : Rpg.Hosting.Auth.IAuthMetrics, IOutboxM
 
     /// <summary>Spec player-auth 5: an admin request refused 403 (1302).</summary>
     public void AuthForbidden(string role) => _authForbidden.Add(1, new KeyValuePair<string, object?>("role", role));
-
-    public void SetPlayers(long count) => Interlocked.Exchange(ref _players, count);
 
     /// <summary>route: actions | end | other; encoding: br | gzip | identity | other.</summary>
     public void Upload(string route, string encoding, long wireBytes, long bodyBytes)

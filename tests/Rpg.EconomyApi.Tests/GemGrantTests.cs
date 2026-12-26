@@ -48,7 +48,7 @@ public class GemGrantTests(StackFixture stack)
         Assert.Equal(granted.PlayerId, replayed.PlayerId);
         Assert.Equal(300, wallet.Gems);
         Assert.Equal(1, wallet.AccountVersion);   // every wallet writer raises the account version
-        var entry = Assert.Single(wallet.Recent);
+        var entry = Assert.Single((await admin.GetWalletLedgerAsync(Ct)).Recent);
         Assert.Equal(("gems", 300, GemGrants.Reason), (entry.Currency, entry.Delta, entry.Reason));
         Assert.Equal(1L, await factory.ScalarAsync<long>(
             "SELECT count(*) FROM wallet_ledger WHERE player_id = $1 AND idempotency_key = $2 AND status = 'released'",
@@ -173,8 +173,9 @@ public class GemGrantTests(StackFixture stack)
         }
 
         var wallet = await client.GetWalletAsync(Ct);
+        var ledger = await client.GetWalletLedgerAsync(Ct);
 
         Assert.Equal(10, wallet.Gems);
-        Assert.Equal([null, "voided", "voided"], wallet.Recent.OrderBy(e => e.Delta == 10 ? 0 : e.Delta == 5 ? 1 : 2).Select(e => e.Status));
+        Assert.Equal([null, "voided", "voided"], ledger.Recent.OrderBy(e => e.Delta == 10 ? 0 : e.Delta == 5 ? 1 : 2).Select(e => e.Status));
     }
 }

@@ -274,34 +274,6 @@ public class SettlementTests(Stack stack)
     }
 
     [Fact]
-    public async Task ASettlement_ClearsTheCachedWallet()
-    {
-        await using var worker = await CreateAsync(stack);
-        WinsAgainstABoss(worker, "warrior");
-        var battle = await worker.SeedAsync();
-        var redis = await worker.RedisAsync();
-        await redis.StringSetAsync(Rpg.EconomyApi.EconomyKeys.Wallet(battle.PlayerId), "stale");   // Economy's cached wallet (E17)
-
-        await worker.Processor.ProcessAsync(JobOf(battle), Ct);
-
-        Assert.False(await redis.KeyExistsAsync(Rpg.EconomyApi.EconomyKeys.Wallet(battle.PlayerId)));
-    }
-
-    [Fact]
-    public async Task RedisDown_StillSettles_AndCountsTheErrors()
-    {
-        await using var worker = await CreateAsync(stack, redis: "127.0.0.1:1,abortConnect=false,connectTimeout=500,syncTimeout=500");
-        WinsAgainstABoss(worker, "warrior");
-        var battle = await worker.SeedAsync();
-
-        var decision = await worker.Processor.ProcessAsync(JobOf(battle), Ct);
-
-        Assert.Equal("verified", decision.Result);  // F15
-        Assert.Equal(10, await worker.Economy.ScalarAsync<int>("SELECT gems::int FROM wallets WHERE player_id = $1", battle.PlayerId));
-        Assert.True(worker.Metrics.Count("rpg.cache_errors") >= 1);
-    }
-
-    [Fact]
     public async Task RandomInterleavings_KeepTheLedgerEqualToTheWallet_AndEveryFactOnce()
     {
         await using var worker = await CreateAsync(stack);
@@ -504,6 +476,6 @@ public class SettlementTests(Stack stack)
     }
 
     private static Task<WorkerHarness> CreateAsync(Stack stack, Dictionary<string, string?>? settings = null,
-        string? postgres = null, string? redis = null) =>
-        WorkerHarness.CreateAsync(stack, settings, postgres, redis);
+        string? postgres = null) =>
+        WorkerHarness.CreateAsync(stack, settings, postgres);
 }

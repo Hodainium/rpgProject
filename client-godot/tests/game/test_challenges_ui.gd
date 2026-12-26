@@ -103,7 +103,7 @@ static func _response() -> Dictionary:
 
 func _bridge(challenges: Array) -> FakeBridge:
 	var bridge := FakeBridge.new()
-	bridge.answers["GetWallet"] = [[true, {"gems": 1240, "accountVersion": 5, "recent": []}]]
+	bridge.answers["GetWallet"] = [[true, {"gems": 1240, "accountVersion": 5}]]
 	bridge.answers["GetChallenges"] = [challenges]
 	return bridge
 

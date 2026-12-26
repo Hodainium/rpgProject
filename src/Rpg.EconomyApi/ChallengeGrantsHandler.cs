@@ -21,7 +21,7 @@ public sealed record GrantResult(string ConsumerResult, string? Grant = null, Gu
 /// paid (F12). Paused with the payouts while <c>Settlement:Enabled</c> is false (F25).
 /// </summary>
 public sealed class ChallengeGrantsHandler(NpgsqlDataSource dataSource, EconomyMigrations migrations, EconomyMetrics metrics,
-    WalletCache wallets, IOptions<EconomyGrantOptions> grants, TimeProvider clock) : IFactHandler
+    IOptions<EconomyGrantOptions> grants, TimeProvider clock) : IFactHandler
 {
     public const string Group = ChallengeConsumers.GrantsGroup;
     public const string ParkedTable = "economy_grant_parked_events";
@@ -64,7 +64,7 @@ public sealed class ChallengeGrantsHandler(NpgsqlDataSource dataSource, EconomyM
             await hook();
         }
 
-        await AfterCommitAsync(handled);
+        AfterCommit(handled);
         return [.. handled.Select(h => h.ConsumerResult)];
     }
 
@@ -73,7 +73,11 @@ public sealed class ChallengeGrantsHandler(NpgsqlDataSource dataSource, EconomyM
     {
         var handled = await HandleInAsync(connection, transaction, message, ct);
         // The redrive: the fact's age is how long it was parked, not a grant delay.
-        return new FactHandled(handled.ConsumerResult, (_, _) => AfterCommitAsync([handled with { OccurredAt = null }]));
+        return new FactHandled(handled.ConsumerResult, (_, _) =>
+        {
+            AfterCommit([handled with { OccurredAt = null }]);
+            return Task.CompletedTask;
+        });
     }
 
     /// <summary>One fact inside the caller's transaction. Public for the tests.</summary>
@@ -171,16 +175,14 @@ public sealed class ChallengeGrantsHandler(NpgsqlDataSource dataSource, EconomyM
         return new GrantResult(FactResults.Processed, "paid", playerId, grant.Amount, message.OccurredAt ?? envelope.OccurredAt);
     }
 
-    /// <summary>After the commit, best effort: the metrics and the paid wallets' cached copies (fail open, 60 s TTL).</summary>
-    private async Task AfterCommitAsync(IReadOnlyList<GrantResult> handled)
+    /// <summary>After the commit, best effort: the metrics.</summary>
+    private void AfterCommit(IReadOnlyList<GrantResult> handled)
     {
         var now = clock.GetUtcNow();
         foreach (var grant in handled.Where(h => h.Grant is not null))
         {
             metrics.Grant(grant.Grant!, grant.Gems, grant.OccurredAt is { } at ? now - at : null);
         }
-
-        await wallets.InvalidateAsync([.. handled.Where(h => h.Gems > 0).Select(h => h.PlayerId).Distinct()]);
     }
 
     private static async Task<int> Exec(NpgsqlConnection connection, NpgsqlTransaction transaction, string sql, CancellationToken ct,

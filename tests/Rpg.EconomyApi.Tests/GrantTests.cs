@@ -16,7 +16,7 @@ namespace Rpg.EconomyApi.Tests;
 
 /// <summary>
 /// Spec challenges 2.3, J12 (slice 4j): Economy's grant consumer (rpg-economy-grants on challenge.facts). One payment per
-/// ChallengeCompleted (F3, F4), its GemsCredited and the wallet cache, the cap (F12), poison and its own redrive (F11, F26), the money
+/// ChallengeCompleted (F3, F4), its GemsCredited, the cap (F12), poison and its own redrive (F11, F26), the money
 /// switch (F25), and a topic created after Economy started (F28).
 /// </summary>
 [Collection(StackCollection.Name)]
@@ -74,7 +74,7 @@ public class GrantTests(StackFixture stack)
 
     /// <summary>
     /// 2.3: a grant is one ledger row (reason challenge_grant, its rule reference, its key), the wallet and its account version, and
-    /// one GemsCredited named by the ledger key; the player's cached wallet is dropped.
+    /// one GemsCredited named by the ledger key; the wallet shows it at once.
     /// </summary>
     [Fact]
     public async Task AGrant_PaysTheLedgerTheWalletAndItsFact()
@@ -82,7 +82,7 @@ public class GrantTests(StackFixture stack)
         await using var factory = await EconomyFactory.CreateAsync(stack);
         await factory.MigrateAsync();
         var (client, player) = factory.Player("grant-" + Guid.NewGuid());
-        Assert.Equal(0, (await client.GetWalletAsync(Ct)).Gems);   // cached now
+        Assert.Equal(0, (await client.GetWalletAsync(Ct)).Gems);
         var eventId = Guid.NewGuid();
 
         var handler = factory.Services.GetRequiredService<ChallengeGrantsHandler>();

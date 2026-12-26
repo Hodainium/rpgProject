@@ -202,7 +202,7 @@ public static class Gifts
     // ---- claim (2.3, the player) -------------------------------------------------------------------------------------
 
     private static async Task<IResult> ClaimAsync(HttpContext context, GiftClaimRequest? request, NpgsqlDataSource data,
-        EconomyMigrations migrations, EconomyAccounts accounts, WalletCache wallets, IOptions<SettlementOptions> settlement,
+        EconomyMigrations migrations, EconomyAccounts accounts, IOptions<SettlementOptions> settlement,
         IOptions<EconomyOptions> economy, EconomyMetrics metrics, TimeProvider clock, CancellationToken ct)
     {
         if (request is null || request.RequestKey == Guid.Empty || request.Session is null or < 1)
@@ -254,8 +254,6 @@ public static class Gifts
             metrics.GiftClaim("already", response.AlreadyClaimed.Count, 0);
         }
 
-        // On a replay too: the first request may have committed and died before it got here.
-        await wallets.InvalidateAsync(player.Id);
         return Results.Ok(response);
     }
 
