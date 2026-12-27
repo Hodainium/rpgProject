@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
@@ -77,7 +76,7 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
     {
         await migrations.EnsureMigratedAsync(ct);
         var results = new List<string>(batch.Count);
-        var capped = new StrongBox<int>();
+        var changes = new InboxChanges();
         await using (var connection = await dataSource.OpenConnectionAsync(ct))
         await using (var transaction = await connection.BeginTransactionAsync(ct))
         {
@@ -88,14 +87,15 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
             {
                 results.Add(gate.Applied(message)
                     ? InboxResults.Duplicate
-                    : await HandleInAsync(connection, transaction, message, cutover, ct, capped));
+                    : await HandleInAsync(connection, transaction, message, cutover, changes, ct));
             }
 
             await gate.AdvanceAsync(ct);
+            await InboxCounts.RecountAsync(connection, transaction, changes.Players, ct);   // last: every row is written
             await transaction.CommitAsync(ct);
         }
 
-        metrics.MailDeleted(capped.Value);   // the cap's deletions, counted once they are committed
+        metrics.MailDeleted(changes.Capped);   // the cap's deletions, counted once they are committed
 
         if (AfterCommitHook is { } hook)
         {
@@ -119,11 +119,12 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
     {
         // The redrive: the fact's age is how long it was parked, not a delay to the player, so it records none.
         var cutover = await CutoverAsync(connection, transaction, ct);
-        var capped = new StrongBox<int>();
-        var result = await HandleInAsync(connection, transaction, message, cutover, ct, capped);
+        var changes = new InboxChanges();
+        var result = await HandleInAsync(connection, transaction, message, cutover, changes, ct);
+        await InboxCounts.RecountAsync(connection, transaction, changes.Players, ct);
         return new FactHandled(result, (_, _) =>
         {
-            metrics.MailDeleted(capped.Value);
+            metrics.MailDeleted(changes.Capped);
             return Task.CompletedTask;
         });
     }
@@ -137,9 +138,9 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
     }
 
     /// <summary>One fact inside the caller's transaction; the result is an <see cref="InboxResults"/> value.</summary>
-    /// <param name="capped">Adds the mail the cap deleted (for <c>rpg_inbox_mail_deleted_total</c> after the commit).</param>
+    /// <param name="changes">Adds what changed; the caller counts its players again before the commit.</param>
     public async Task<string> HandleInAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, FactMessage message,
-        DateTimeOffset cutover, CancellationToken ct, StrongBox<int>? capped = null)
+        DateTimeOffset cutover, InboxChanges changes, CancellationToken ct)
     {
         var type = message.Type ?? throw new PoisonFactException("the fact-type header is missing");
         if (type is not (EconomyFactTypes.GemsCredited or EconomyFactTypes.GiftSent or ChallengeFactTypes.ChallengeCompleted))
@@ -151,12 +152,12 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
         if (type == ChallengeFactTypes.ChallengeCompleted)
         {
             return await ChallengeCompletedAsync(connection, transaction, eventId, Read<ChallengeCompleted>(message, type), message,
-                cutover, ct);
+                cutover, changes, ct);
         }
 
         return type == EconomyFactTypes.GiftSent
-            ? await GiftSentAsync(connection, transaction, eventId, Read<GiftSent>(message, type), message, capped, ct)
-            : await GemsCreditedAsync(connection, transaction, eventId, Read<GemsCredited>(message, type), message, cutover, ct);
+            ? await GiftSentAsync(connection, transaction, eventId, Read<GiftSent>(message, type), message, changes, ct)
+            : await GemsCreditedAsync(connection, transaction, eventId, Read<GemsCredited>(message, type), message, cutover, changes, ct);
     }
 
     private static FactEnvelope<T> Read<T>(FactMessage message, string type) where T : class
@@ -197,7 +198,7 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
         (message.OccurredAt ?? envelope.OccurredAt).ToUniversalTime();
 
     private async Task<string> GemsCreditedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid eventId,
-        FactEnvelope<GemsCredited> envelope, FactMessage message, DateTimeOffset cutover, CancellationToken ct)
+        FactEnvelope<GemsCredited> envelope, FactMessage message, DateTimeOffset cutover, InboxChanges changes, CancellationToken ct)
     {
         var credit = envelope.Payload;
         if (credit.Reason is not (GemsCreditedReasons.CompletionMark or GemsCreditedReasons.GiftClaim))
@@ -228,6 +229,10 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
                 await ExecAsync(connection, transaction,
                     "INSERT INTO inbox_gift_claims (gift_id, claimed_at) VALUES ($1, $2) ON CONFLICT (gift_id) DO NOTHING", ct,
                     giftId, occurred);
+            }
+            else
+            {
+                changes.Players.Add(envelope.PlayerId);
             }
 
             return InboxResults.Claimed;
@@ -265,7 +270,13 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
             insert.Parameters.Add(new NpgsqlParameter { Value = value });
         }
 
-        return await insert.ExecuteNonQueryAsync(ct) == 0 ? InboxResults.Duplicate : InboxResults.Prompt;
+        if (await insert.ExecuteNonQueryAsync(ct) == 0)
+        {
+            return InboxResults.Duplicate;
+        }
+
+        changes.Players.Add(envelope.PlayerId);
+        return InboxResults.Prompt;
     }
 
     /// <summary>
@@ -273,7 +284,8 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
     /// is ignored above). Idempotent by its own key, <c>challenge:{eventId}</c>, whatever <c>inbox_processed_events</c> remembers.
     /// </summary>
     private async Task<string> ChallengeCompletedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid eventId,
-        FactEnvelope<ChallengeCompleted> envelope, FactMessage message, DateTimeOffset cutover, CancellationToken ct)
+        FactEnvelope<ChallengeCompleted> envelope, FactMessage message, DateTimeOffset cutover, InboxChanges changes,
+        CancellationToken ct)
     {
         var completed = envelope.Payload;
         var occurred = OccurredAt(message, envelope);
@@ -306,11 +318,17 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
             insert.Parameters.Add(new NpgsqlParameter { Value = value });
         }
 
-        return await insert.ExecuteNonQueryAsync(ct) == 0 ? InboxResults.Duplicate : InboxResults.Prompt;
+        if (await insert.ExecuteNonQueryAsync(ct) == 0)
+        {
+            return InboxResults.Duplicate;
+        }
+
+        changes.Players.Add(envelope.PlayerId);
+        return InboxResults.Prompt;
     }
 
     private async Task<string> GiftSentAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid eventId,
-        FactEnvelope<GiftSent> envelope, FactMessage message, StrongBox<int>? capped, CancellationToken ct)
+        FactEnvelope<GiftSent> envelope, FactMessage message, InboxChanges changes, CancellationToken ct)
     {
         var gift = envelope.Payload;
         if (gift.GiftId == Guid.Empty || gift.Gems < 0 || gift.Title is null || gift.Body is null || gift.Sender is null)
@@ -353,10 +371,8 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
         }
 
         var deleted = await InboxStore.ApplyCapAsync(connection, transaction, envelope.PlayerId, options.Value.MaxMail, occurred, ct);
-        if (capped is not null)
-        {
-            capped.Value += deleted;
-        }
+        changes.Capped += deleted;
+        changes.Players.Add(envelope.PlayerId);
         return InboxResults.Mail;
     }
 

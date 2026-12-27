@@ -217,7 +217,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Reads, operator mail, failures and redrives",
-      "description": "The player reads (summary, mail), text mail from the admin endpoint, and the consumer's failures.",
+      "description": "The player reads (summary, prompts, mail), text mail from the admin endpoint, and the consumer's failures.",
       "gridPos": {
         "h": 8,
         "w": 12,

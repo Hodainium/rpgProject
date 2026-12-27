@@ -366,8 +366,11 @@ public partial class ServerBridge : Node
 
     // --- The inbox (spec player-inbox 3.8): reads and the player's own marks through the API's InboxProxy; the claim at Economy. ---
 
-    /// <summary>GET /api/v1/inbox/summary; completes with an InboxSummaryResponse (the main menu's prompts and mail count).</summary>
+    /// <summary>GET /api/v1/inbox/summary; completes with an InboxSummaryResponse (the counts and the version the main menu polls).</summary>
     public long GetInboxSummary() => Start(client => client.GetInboxSummaryAsync());
+
+    /// <summary>GET /api/v1/inbox/prompts; completes with an InboxPromptsResponse (the waiting prompts, at most 100).</summary>
+    public long GetInboxPrompts() => Start(client => client.GetInboxPromptsAsync());
 
     /// <summary>GET /api/v1/inbox/mail (before &lt;= 0: from the newest); completes with an InboxMailResponse.</summary>
     public long GetInboxMail(int limit, long before) =>

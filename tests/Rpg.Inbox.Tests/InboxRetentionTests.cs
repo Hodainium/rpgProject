@@ -40,13 +40,12 @@ public sealed class InboxRetentionTests(StackFixture stack)
         await factory.ExecuteAsync("UPDATE inbox_mail SET created_at = now() - interval '29 days 23 hours' WHERE gift_id = $1", young);
 
         var shown = await client.GetInboxMailAsync(ct: Ct);
-        var summary = await client.GetInboxSummaryAsync(Ct);
         var pass = await factory.Services.GetRequiredService<RetentionHost>().RunPassAsync(Ct);
 
         var mail = Assert.Single(shown.Mail);
         Assert.Equal(young, mail.GiftId);
         Assert.Equal(mail.CreatedAt.AddDays(30), mail.ExpiresAt);
-        Assert.Equal((1, 1), (shown.Total, summary.MailTotal));
+        Assert.Equal((1, 1), (shown.Waiting, shown.Total));
         Assert.Equal(3L, pass.Count("mail", RetentionResults.Deleted));
         Assert.Equal(young, await factory.ScalarAsync<Guid>("SELECT gift_id FROM inbox_mail"));
     }

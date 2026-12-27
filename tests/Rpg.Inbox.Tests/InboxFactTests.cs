@@ -59,7 +59,7 @@ public class InboxFactTests(StackFixture stack)
         var results = await factory.HandleAsync(Mark(player, "b1", "boss.lich", 30), Mark(player, "b2", "weekly.three", 50, "2026-W49"));
 
         Assert.Equal([InboxResults.Prompt, InboxResults.Prompt], results);
-        var summary = await client.GetInboxSummaryAsync(Ct);
+        var summary = await client.GetInboxPromptsAsync(Ct);
         Assert.Equal(2, summary.Prompts.Count);
         Assert.Equal(("boss.lich", 30, false), (summary.Prompts[0].ChallengeId, summary.Prompts[0].Gems, summary.Prompts[0].Weekly));
         Assert.Equal(("weekly.three", 50, true), (summary.Prompts[1].ChallengeId, summary.Prompts[1].Gems, summary.Prompts[1].Weekly));
@@ -106,7 +106,7 @@ public class InboxFactTests(StackFixture stack)
         var repeated = await factory.HandleAsync(marks);
 
         Assert.All(repeated, result => Assert.Equal(InboxResults.Duplicate, result));
-        var prompts = (await client.GetInboxSummaryAsync(Ct)).Prompts;
+        var prompts = (await client.GetInboxPromptsAsync(Ct)).Prompts;
         Assert.Equal([("warrior", 30, 1L), ("cleric", 30, 1L), ("vampire", 20, 1L)],
             prompts.Select(p => (p.CharacterId!, p.Gems, p.Version)));
         Assert.All(prompts, p => Assert.Equal("boss.lich", p.ChallengeId));
@@ -119,13 +119,13 @@ public class InboxFactTests(StackFixture stack)
         await using var factory = await MigratedAsync(stack);
         var (client, player) = factory.Player("late-" + Guid.NewGuid().ToString("N"));
         await factory.HandleAsync(Mark(player, "b1", "boss.lich", 30));
-        var shown = Assert.Single((await client.GetInboxSummaryAsync(Ct)).Prompts);
+        var shown = Assert.Single((await client.GetInboxPromptsAsync(Ct)).Prompts);
 
         var results = await factory.HandleAsync(Mark(player, "b1", "boss.lich", 20, character: "cleric"));   // before the OK
         await client.AckInboxPromptsAsync(new([new(shown.Id, shown.Version)]), Ct);
 
         Assert.Equal([InboxResults.Prompt], results);
-        var waiting = Assert.Single((await client.GetInboxSummaryAsync(Ct)).Prompts);
+        var waiting = Assert.Single((await client.GetInboxPromptsAsync(Ct)).Prompts);
         Assert.Equal(("cleric", 20), (waiting.CharacterId, waiting.Gems));
         Assert.NotEqual(shown.Id, waiting.Id);
     }
@@ -145,11 +145,11 @@ public class InboxFactTests(StackFixture stack)
                    ('{player}', 'challenge_reward', 'boss.rat', false, 10, 'mark:b2:boss.rat', now(), ARRAY['warrior'], 1)
             """);
 
-        var prompts = (await client.GetInboxSummaryAsync(Ct)).Prompts;
+        var prompts = (await client.GetInboxPromptsAsync(Ct)).Prompts;
 
         Assert.Equal([(75, null), (10, "warrior")], prompts.Select(p => (p.Gems, p.CharacterId)));
         await client.AckInboxPromptsAsync(new([new(prompts[0].Id, 2), new(prompts[1].Id, 1)]), Ct);
-        Assert.Equal(prompts[0].Id, Assert.Single((await client.GetInboxSummaryAsync(Ct)).Prompts).Id);
+        Assert.Equal(prompts[0].Id, Assert.Single((await client.GetInboxPromptsAsync(Ct)).Prompts).Id);
     }
 
     /// <summary>

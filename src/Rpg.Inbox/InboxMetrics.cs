@@ -43,7 +43,7 @@ public sealed class InboxMetrics : IAuthMetrics, IFactConsumerMetrics
         _promptsAcked = meter.CreateCounter<long>("rpg.inbox_prompts_acked", description: "Prompts acknowledged by players.");
         _mailRead = meter.CreateCounter<long>("rpg.inbox_mail_read", description: "Mail marked read by players.");
         _mailDeleted = meter.CreateCounter<long>("rpg.inbox_mail_deleted", description: "Mail deleted by players or by the cap.");
-        _reads = meter.CreateCounter<long>("rpg.inbox_reads", description: "Inbox reads, by endpoint (summary | mail) and result.");
+        _reads = meter.CreateCounter<long>("rpg.inbox_reads", description: "Inbox reads, by endpoint (summary | prompts | mail) and result.");
         _adminSends = meter.CreateCounter<long>("rpg.inbox_admin_sends", description: "Text mail sent by operators, by result.");
         _authRejected = meter.CreateCounter<long>("rpg.auth_rejected", description: "Requests refused 401, by reason (spec player-auth 5).");
         _authForbidden = meter.CreateCounter<long>("rpg.auth_forbidden", description: "Requests refused 403 by the role they lacked.");
@@ -112,7 +112,7 @@ public sealed class InboxMetrics : IAuthMetrics, IFactConsumerMetrics
         }
     }
 
-    /// <param name="endpoint">summary | mail.</param>
+    /// <param name="endpoint">summary | prompts | mail.</param>
     /// <param name="result">ok | invalid.</param>
     public void Read(string endpoint, string result) => _reads.Add(1, new KeyValuePair<string, object?>("endpoint", endpoint),
         new KeyValuePair<string, object?>("result", result));

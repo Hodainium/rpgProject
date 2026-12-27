@@ -3,3 +3,4 @@ select count(*) = 1 from inbox_prompts where kind = 'challenge_reward' and gems 
 select count(*) = 1 from inbox_prompts where cardinality(characters) = 1 and source_key like 'mark:%:' || challenge_id || ':' || characters[1]
 select count(*) = 0 from inbox_mail
 select count(*) = 0 from inbox_parked_events
+select count(*) = 1 and bool_and(prompts_waiting = 0 and mail_waiting = 0 and version = 2) from inbox_counts

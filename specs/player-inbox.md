@@ -18,7 +18,7 @@ settlement transaction and published no events; the design history is in section
 | I7 | One prompt per character | A boss battle pays one completion mark per party character (one `GemsCredited` each). **One prompt per (battle, challenge, character), never added up** (user, 2026-12-26, spec `read-optimization` RS24; until then one per battle and challenge, with the party's gems summed): `source_key` `mark:{battleId}:{challengeId}:{characterId}` | Each is a reward of its own: a character earns it once. A prompt never changes after it is written but by its acknowledgement, so none can show an old total. The ack still names the `version` the player saw; it is 1 for every prompt since. A prompt from before that counts several characters keeps its total and its old words. |
 | I8 | Counting starts with the slice | **`inbox_cutover` row written by the first migration**; a **completion mark** that occurred before it makes nothing (`before_cutover`). **Gift facts (`GiftSent`, `gift_claim`) are never skipped** (user, 2026-12-09) | The new groups read `economy.facts` from the earliest offset (kept forever); without the cutover every player would get every reward since 4h as a prompt. Gifts start with 4e, and a skipped `GiftSent` would leave its gems held with no way to claim them (a gift sent before the Inbox's first migration, or a rebuilt database). |
 | I14 | What the Inbox owns | **A projection for prompts and gifts; the owner of text mail and of read, acknowledged and deleted state** (user, 2026-12-09). Its database is **backed up, not rebuilt**. A rebuild from `economy.facts` restores every gift's mail in its claim state (a claimed gift stays claimed) and no prompt from before its cutover; it loses text mail and brings deleted gift mail back unread | Being explicit about which data is derived and which is owned: text mail and the player's read and delete actions are no one else's facts, so making them facts would only move the problem. |
-| I9 | When the game reads | On every main-menu activation online, **and every 15 s while the main menu stays active online** (`GET /api/v1/inbox/summary`: the waiting prompts and the mail count). Polling, as everywhere (SignalR dropped, user 2026-11-28) | A reward is paid seconds after a battle is verified; a player back on the menu sees its prompt when it lands, without a "Verifying the run…" wait (Q2). |
+| I9 | When the game reads | On every main-menu activation online, **and every 15 s for its first 2 minutes there, then every 60 s** (`GET /api/v1/inbox/summary`: two counts and a version; the prompts only when it changed, `GET /api/v1/inbox/prompts`; spec `read-optimization` RS17, RS18, user 2026-12-26; until then every 15 s, with the prompts in the summary). Polling, as everywhere (SignalR dropped, user 2026-11-28) | A reward is paid seconds after a battle is verified; a player back on the menu sees its prompt when it lands, without a "Verifying the run…" wait (Q2). |
 | I10 | The Inbox button | **"Inbox (n)"** while n mail messages are unread or unclaimed, "Inbox" otherwise, **styled exactly like "Open packs (n)"**: the theme's button text, no colour, no glow, no outline, no badge (take D, plain, user 2026-12-09) | Chosen from five takes in the demo. Prompts are not counted: they show by themselves. |
 | I11 | How the game reaches it | **Through the API, as Economy and Challenges: `InboxProxy`**, 4b's per-path forwarder: the listed paths only, never `/internal/**`; the API's auth and rate limits first; the service validates the token too and refuses service tokens (`UseServiceTokenGuard()`, 403 1304). Down: **503 1501** with a Retry-After on these paths only | One base URL and one token in the client; the inbox can be down without touching runs or the economy. |
 | I12 | Size and deletion | **100 mail messages per player** (`Inbox:MaxMail`; the screen shows "n / 100"). A new message beyond it deletes the oldest read **and claimed** one; unread or unclaimed mail is never removed by the cap. **Delete** works only on read, claimed mail (Delete read deletes all of them). Deleting is soft (`deleted_at`), so a redelivered fact never brings mail back. Acknowledged prompts are kept 30 days (`Inbox:PromptRetention`) and `inbox_processed_events` rows 7 days (`Inbox:ProcessedRetention`), then deleted by the shared retention job (spec `data-retention` DR11; was the monitor's sweep). **Since `data-retention` DR15 every mail is deleted 30 days after it was sent (`Inbox:MailExpiry`), read or not, claimed or not; a gift not claimed by then expires in Economy (409 1705)** | Bounded storage; nothing the player has not read or claimed is lost. |
@@ -132,8 +132,9 @@ Inbox consumes GemsCredited(gift_claim) (2.1) → claimed_at in its table (the n
 
 ### 2.4 The main menu: prompts and the Inbox button (client)
 ```
-main menu becomes active (server mode, signed in), then every 15 s while it stays active
-  GET /api/v1/inbox/summary → {prompts (unacknowledged, oldest first, ≤ 20), mailWaiting (unread or unclaimed), mailTotal}
+main menu becomes active (server mode, signed in), then every 15 s for 2 minutes, then every 60 s, while it stays active
+  GET /api/v1/inbox/summary → {mailWaiting (unread or unclaimed), promptsWaiting, version}
+  promptsWaiting > 0 and a version not loaded yet: GET /api/v1/inbox/prompts → {prompts (unacknowledged, oldest first, ≤ 100)}
   prompts waiting and no modal open:
      UINoticeQueue shows the first (challenge_notice) → OK → POST /api/v1/inbox/prompts/ack {prompts:[{id, version}]} → 204 → the next … none left
      "OK to all (n)" when more than three wait: one ack with every waiting prompt (id and version)
@@ -180,8 +181,10 @@ public sealed record InboxMailDto(long Id, string Sender, string Title, string B
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ReadAt,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ClaimedAt);
 
-/// <summary>GET /api/v1/inbox/summary (2.4).</summary>
-public sealed record InboxSummaryResponse(IReadOnlyList<InboxPromptDto> Prompts, int MailWaiting, int MailTotal);
+/// <summary>GET /api/v1/inbox/summary (2.4): stored counts and a version (since spec read-optimization RS17, RS19).</summary>
+public sealed record InboxSummaryResponse(int MailWaiting, int PromptsWaiting, long Version);
+/// <summary>GET /api/v1/inbox/prompts (2.4): the waiting prompts, oldest first, at most 100.</summary>
+public sealed record InboxPromptsResponse(IReadOnlyList<InboxPromptDto> Prompts);
 /// <summary>GET /api/v1/inbox/mail?limit=&before= (1..100, default 100): newest first, older than before, deleted never.</summary>
 public sealed record InboxMailResponse(IReadOnlyList<InboxMailDto> Mail, int Waiting, int Total, int Max,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? NextBefore = null);
@@ -286,6 +289,7 @@ compatible. Analytics (4k) reads `GiftSent` later.
 | Endpoint | Service (proxy) | Auth | Answer | Rate limit |
 |---|---|---|---|---|
 | `GET /api/v1/inbox/summary` | Inbox (`InboxProxy`) | player | 200 `InboxSummaryResponse`; 503 1501 | none (polled, I9) |
+| `GET /api/v1/inbox/prompts` | Inbox | player | 200 `InboxPromptsResponse` | none |
 | `GET /api/v1/inbox/mail?limit=&before=` | Inbox | player | 200 `InboxMailResponse`; 400 1701 | none |
 | `POST /api/v1/inbox/prompts/ack` | Inbox | player | 204; 400 1701 | `actions` |
 | `POST /api/v1/inbox/mail/read` | Inbox | player | 204; 400 1701 | `actions` |

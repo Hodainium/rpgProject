@@ -22,6 +22,7 @@ public static class InboxEndpoints
     {
         var api = app.MapGroup("/api/v1").RequireAuthorization();
         api.MapGet("/inbox/summary", SummaryAsync);
+        api.MapGet("/inbox/prompts", PromptsAsync);
         api.MapGet("/inbox/mail", MailAsync);
         api.MapPost("/inbox/prompts/ack", AckAsync);
         api.MapPost("/inbox/mail/read", ReadAsync);
@@ -53,6 +54,13 @@ public static class InboxEndpoints
         var summary = await store.SummaryAsync(context.User.Player().Id, ct);
         metrics.Read("summary", "ok");
         return Results.Ok(summary);
+    }
+
+    private static async Task<IResult> PromptsAsync(HttpContext context, InboxStore store, InboxMetrics metrics, CancellationToken ct)
+    {
+        var prompts = await store.PromptsAsync(context.User.Player().Id, ct);
+        metrics.Read("prompts", "ok");
+        return Results.Ok(prompts);
     }
 
     private static async Task<IResult> MailAsync(HttpContext context, string? limit, string? before, InboxStore store,

@@ -431,14 +431,21 @@ func abandon_run(run_id: String) -> Dictionary:
 
 ## How often an ack, read or delete is tried before giving up (each try waits the link's backoff); the next summary shows the truth.
 var inbox_retry_attempts: int = 6
+## The most prompts one acknowledgement may name (InboxStore.MaxIds; more is refused whole, 400 1701).
+const INBOX_ACK_MAX: int = 100
 ## Spec player-inbox 2.4: the prompts acknowledged in this session (id → the version acknowledged), so a prompt is not shown
 ## twice while its ack is still being retried. A prompt with a higher version than the one acknowledged is shown.
 var inbox_acked: Dictionary = {}
 
 
-## GET /api/v1/inbox/summary: data = InboxSummaryResponse {prompts, mailWaiting, mailTotal}.
+## GET /api/v1/inbox/summary: data = InboxSummaryResponse {mailWaiting, promptsWaiting, version}.
 func get_inbox_summary() -> Dictionary:
 	return await _request("GetInboxSummary", [])
+
+
+## GET /api/v1/inbox/prompts: data = InboxPromptsResponse {prompts (oldest first, at most 100)}.
+func get_inbox_prompts() -> Dictionary:
+	return await _request("GetInboxPrompts", [])
 
 
 ## GET /api/v1/challenges (spec challenges 3.7): data = ChallengesResponse {weekKey, weekEndsAt, weekParty, weekly, challenges}.
@@ -451,26 +458,32 @@ func get_inbox_mail(limit: int = 100, before: int = 0) -> Dictionary:
 	return await _request("GetInboxMail", [limit, before])
 
 
-## The waiting prompts of a summary not yet acknowledged in this session (at their version).
-func unacknowledged(summary: Dictionary) -> Array:
-	return summary.get("prompts", []).filter(func(prompt: Dictionary) -> bool:
+## Those of `prompts` not yet acknowledged in this session (at their version).
+func unacknowledged(prompts: Array) -> Array:
+	return prompts.filter(func(prompt: Dictionary) -> bool:
 		return int(inbox_acked.get(int(prompt["id"]), 0)) < int(prompt["version"]))
 
 
 ## POST /api/v1/inbox/prompts/ack for `prompts` ({id, version} each, the versions shown). Remembered at once (2.4), then sent,
-## retried with backoff while there is no answer. Returns the last answer; callers need not await it.
+## retried with backoff while there is no answer, INBOX_ACK_MAX at a time. Returns the last answer, or the last failed one; callers
+## need not await it.
 func ack_inbox_prompts(prompts: Array) -> Dictionary:
 	var seen: Array = []
 	for prompt: Dictionary in prompts:
 		inbox_acked[int(prompt["id"])] = int(prompt["version"])
 		seen.append({"id": int(prompt["id"]), "version": int(prompt["version"])})
-	var result := await _retried("AckInboxPrompts", [WireJson.stringify({"prompts": seen})])
-	if not result["ok"]:
-		# Review fix: never stored, so the next summary shows these again (at least once across sessions, 2.4).
-		for prompt: Dictionary in seen:
-			if int(inbox_acked.get(prompt["id"], 0)) == int(prompt["version"]):
-				inbox_acked.erase(prompt["id"])
-	return result
+	var last: Dictionary = {}
+	for start in range(0, seen.size(), INBOX_ACK_MAX):
+		var chunk := seen.slice(start, start + INBOX_ACK_MAX)
+		var result := await _retried("AckInboxPrompts", [WireJson.stringify({"prompts": chunk})])
+		if last.is_empty() or last["ok"] or not result["ok"]:
+			last = result
+		if not result["ok"]:
+			# Review fix: never stored, so the next poll shows these again (at least once across sessions, 2.4).
+			for prompt: Dictionary in chunk:
+				if int(inbox_acked.get(prompt["id"], 0)) == int(prompt["version"]):
+					inbox_acked.erase(prompt["id"])
+	return last
 
 
 ## POST /api/v1/inbox/mail/read: opening a mail marks it read (retried like the ack).

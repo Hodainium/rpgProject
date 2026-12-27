@@ -41,7 +41,7 @@ public class InboxChallengeTests(StackFixture stack)
         var results = await handler.HandleBatchAsync([Completed(player, 2, 3, "once", 100), Completed(player, 1, 1, "2026-W50", 150, challenge: "weekly_kills")], Ct);
 
         Assert.Equal([InboxResults.Prompt, InboxResults.Prompt], results);
-        var prompts = (await client.GetInboxSummaryAsync(Ct)).Prompts;
+        var prompts = (await client.GetInboxPromptsAsync(Ct)).Prompts;
         Assert.Equal([("slime_slayer", 2, 3, false, 100), ("weekly_kills", 1, 1, true, 150)],
             prompts.Select(p => (p.ChallengeId, p.Tier!.Value, p.TierCount!.Value, p.Weekly, p.Gems)));
         Assert.Equal(2L, await factory.ScalarAsync<long>(
@@ -62,7 +62,7 @@ public class InboxChallengeTests(StackFixture stack)
             [Completed(player, 1, 1, "2026-12-13", 100, challenge: "daily.keys_found"), Completed(player, 1, 1, "2026-W50", 150, challenge: "weekly_kills")],
             Ct));
 
-        var prompts = (await client.GetInboxSummaryAsync(Ct)).Prompts;
+        var prompts = (await client.GetInboxPromptsAsync(Ct)).Prompts;
         Assert.Equal([("daily.keys_found", true, false, 100), ("weekly_kills", false, true, 150)],
             prompts.Select(p => (p.ChallengeId, p.Daily, p.Weekly, p.Gems)));
     }

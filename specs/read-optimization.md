@@ -1,7 +1,7 @@
 # Spec: read-optimization: cheaper player reads, and one Redis per service
 
 Slice 7e (roadmap "Next up"), a slice of its own; until 2026-12-26 it was 8a `redis-per-service`, the first part of 8 `load-and-chaos`. Status: **📝 approved (user, 2026-12-26), rewritten that
-day (Runs without Redis, the stairs only read: PR 1) and approved again. PRs 1 to 4 are merged (#207, #208, #209, 2026-12-26; #212, 2026-12-27); PR 5 is approved and built (2026-12-27); the rest is not. Each PR is approved on its own before its code (section 7).**
+day (Runs without Redis, the stairs only read: PR 1) and approved again. PRs 1 to 5 are merged (#207, #208, #209, 2026-12-26; #212, #213, 2026-12-27); PR 6 is approved and built (2026-12-27); PR 7 is not built. Each PR is approved on its own before its code (section 7).**
 Replaces `economy-split` E17 (Economy's caches in the shared Redis), `run-completion` 3.2 (the summary's change counter), `server-authority` 3.6 and `run-verify` 3.5 (Runs' caches) and when
 `server-authority` 2.1 stores a floor's seed, `settlement-outbox` 2.4 and 3.5 (the wallet's cache and `Recent`) and the gauges of `card-collection`, `pack-shop` and `player-auth` 5 that count every player's rows; changes `player-inbox` I7 (one pop-up per battle and challenge), I9 (the poll's interval).
 
@@ -58,6 +58,7 @@ each. The main menu's inbox poll reads a stored count. Migrations in Runs (one i
   (no gems move): accepted, no permanent check for it.
 - 2026-12-27, after PR 5's review (user): **PR 6 raises the pop-ups sent at once from 20 to 100** (`InboxStore.MaxPrompts`, as many as one acknowledgement takes). One per character, a first
   full clear with four new characters can earn about 40: with 20, "OK to all (20)" clears half and the rest come at a later poll. Until PR 6 the 20 stays.
+- 2026-12-27, before PR 6's code (user): the stored counts correct themselves at every start of the Inbox (2.8, F19), so going back to an older build and forward again leaves no wrong count.
 - 2026-12-23: what only dev tools or tests read is not cached (RS8).
 - 2026-12-26: the stairs (RS14), Analytics off Redis (RS15), the wallet's history out and no wallet cache (RS16, RS3), no Redis for Challenges (RS2), no
   cache for `/runs/current` (RS7), the `reads` bucket (RS10), the inbox's stored counts, slower poll and `MailTotal` (RS17-RS19), the pack count (RS20), the whole-table counts (RS21), two indexes (RS22, RS23), one pop-up per character (RS24),
@@ -187,9 +188,11 @@ a change       tx: write the rows
   batches from deadlocking.
 - **The version keeps a pop-up left on screen from being loaded at every poll.** Loaded pop-ups that cannot show yet (another modal is open) stay in the client.
 - **The client forgets the version it loaded when an acknowledgement ends (stored or not) and when the menu becomes active again**, so a pop-up whose
-  acknowledgement was not stored, or the ones past the first 20, are loaded at the next poll.
+  acknowledgement was not stored, or the ones past the first 100, are loaded at the next poll.
 - **Changes:** a fact that adds a prompt or mail or marks a gift claimed, the operator's mail, an acknowledgement, a read, a delete, and the retention job
   when it removes waiting mail. A repeat that changed no row raises nothing.
+- **Corrected at every start:** a background pass finds the players whose stored counts differ from their rows (or who have waiting rows and no stored row) and counts each again
+  as a change does, in batches, in player id order, retried until one pass succeeds. It covers writes that did not go through this code: an older build, SQL by hand. It logs how many it corrected; a right row is not touched.
 - Mail past its 30 days leaves the list at once, but the count only when the retention job removes it (every 10 min).
 
 ### 2.9 One pop-up per character (RS24)
@@ -216,7 +219,7 @@ Economy        one snapshot: account version, held run and its status, catalog r
 
 ### 3.1 `src/Rpg.Contracts` (additive, but for RS16 and RS19)
 **RS17, RS19:** `InboxSummaryResponse(int MailWaiting, int PromptsWaiting, long Version)`; new `InboxPromptsResponse(IReadOnlyList<InboxPromptDto> Prompts)` for
-`GET /api/v1/inbox/prompts`. **RS24:** `InboxPromptDto` gains `string? CharacterId` (left out when null). An older game build still shows the mail count, but no pop-ups until it is updated; they wait in Postgres.
+`GET /api/v1/inbox/prompts`. **RS24:** `InboxPromptDto` gains `string? CharacterId` (left out when null). An older game build still shows the mail count, but no pop-ups until it is updated (it logs a script error at each poll: its `prompts` is null); they wait in Postgres. Update the game together with the Inbox.
 
 **RS16:** `WalletResponse(long Gems, long AccountVersion)`; new `WalletLedgerResponse(IReadOnlyList<LedgerEntryDto> Recent)`, with its `Rpg.Client` method and
 debug-only bridge call. The gateway routes `/api/v1/wallet` exactly today, so the new path needs a route of its own. An older game build still works: its screens read only `gems`.
@@ -319,6 +322,7 @@ letters:** N/A, no queue or topic is added.
 | F12 | A resume between `next_floor` and the verdict | The next seed is not in `floorSeeds`; after the verdict it is | `Resume_HoldsTheNextSeedBack_UntilTheFloorIsVerified` |
 | F13 | A verdict, abandon or reject lands while the stairs request reads | One statement decides, so one snapshot of the run: either answer was true at that moment | `Stairs_TakeNoLock`: answered while another transaction holds the run's row |
 | F14 | Two changes to one player's inbox at the same time | The second waits for the first, then counts again: the stored counts equal the rows | `ConcurrentChanges_CountsEqualTheRows` |
+| F19 | An older Inbox build, or SQL by hand, changed rows without counting them | The next start corrects every wrong count. An older build that runs beside the new one is not covered until then, so the old Inbox is stopped before the new one starts (as `dev_stack.sh` does) | `AStart_CorrectsWrongCounts_AndLeavesRightOnes` |
 | F17 | A change to the collection that the stamp misses | The player would see an old collection until the next change | `Collection_EveryChange_ChangesTheStamp`: every writer of 2.10's rows; the collections with and without the stamp are equal |
 
 Scenarios 2, 3, 5 and 7 are not changed by this slice, and their tests must still pass. Scenario 5's verdict stays a verdict with
