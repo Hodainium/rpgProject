@@ -12,7 +12,7 @@ namespace Rpg.Analytics;
 /// stops refreshing and tries to take the lock again, and another replica may take it first.
 /// </summary>
 public sealed class ViewRefresher(IConfiguration configuration, IOptions<AnalyticsOptions> options, AnalyticsMigrations migrations,
-    Leaderboards leaderboards, AnalyticsMetrics metrics, TimeProvider clock, ILogger<ViewRefresher> logger) : BackgroundService
+    AnalyticsMetrics metrics, TimeProvider clock, ILogger<ViewRefresher> logger) : BackgroundService
 {
     /// <summary>"rpg-rfsh" in ASCII.</summary>
     public const long LockKey = 0x7270672D72667368;
@@ -32,8 +32,14 @@ public sealed class ViewRefresher(IConfiguration configuration, IOptions<Analyti
         "agg_packs", "agg_pulls", "agg_cards", "agg_currency", "agg_challenges", "agg_balances", "agg_gifts",
     ];
 
+    /// <summary>
+    /// The staff leaderboards (spec read-optimization RS15), last: a view that fails ends the refresh, and this one must not keep the
+    /// others from being refreshed.
+    /// </summary>
+    public const string LeaderboardView = "agg_leaderboards";
+
     /// <summary>Every materialized view, in refresh order (the <c>view</c> label of <c>rpg_analytics_refresh_seconds</c>).</summary>
-    public static readonly IReadOnlyList<string> Views = [.. RunViews, .. EconomyViews];
+    public static readonly IReadOnlyList<string> Views = [.. RunViews, .. EconomyViews, LeaderboardView];
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private NpgsqlConnection? _connection;
@@ -108,17 +114,6 @@ public sealed class ViewRefresher(IConfiguration configuration, IOptions<Analyti
             {
                 await DropConnectionAsync();   // the lock went with the connection, or may have
                 throw;
-            }
-
-            // G17, F4: every board rebuilt from Postgres, which heals a lost write, a flushed Redis and a streak written out of
-            // order by another replica. Under the lock too, so one replica rebuilds. A failure here never fails the refresh.
-            try
-            {
-                await leaderboards.RebuildAllAsync(ct);
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
-            {
-                logger.LogWarning("The leaderboards were not rebuilt ({Message}); next try at the next refresh", ex.Message);
             }
 
             return true;

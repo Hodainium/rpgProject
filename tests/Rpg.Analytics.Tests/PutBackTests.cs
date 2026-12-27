@@ -26,7 +26,7 @@ public sealed class PutBackTests(StackFixture stack)
 
         var database = await stack.NewDatabaseAsync();
         Dictionary<string, List<string>> old;
-        await using (var first = new AnalyticsFactory(database, stack.KafkaBootstrap, prefix, redis: stack.RedisConnectionString))
+        await using (var first = new AnalyticsFactory(database, stack.KafkaBootstrap, prefix))
         {
             _ = first.Services;
             await ReadToTheEndAsync(prefix, before.Count);
@@ -42,7 +42,7 @@ public sealed class PutBackTests(StackFixture stack)
             await admin.DeleteGroupsAsync([.. Groups.Select(g => prefix + g)]);
         }
 
-        await using var back = new AnalyticsFactory(database, stack.KafkaBootstrap, prefix, redis: stack.RedisConnectionString);
+        await using var back = new AnalyticsFactory(database, stack.KafkaBootstrap, prefix);
         _ = back.Services;
         await ReadToTheEndAsync(prefix, before.Count + missed.Count);
 

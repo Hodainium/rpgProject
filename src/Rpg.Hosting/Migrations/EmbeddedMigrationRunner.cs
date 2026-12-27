@@ -14,6 +14,10 @@ namespace Rpg.Hosting.Migrations;
 public abstract class EmbeddedMigrationRunner(NpgsqlDataSource dataSource, IReadOnlyList<(string Name, string Sql)> scripts,
     long lockKey, ILogger logger)
 {
+    /// <summary>A script may build an index or a materialized view over a whole history (as analytics' refresher, which allows the
+    /// same); with the connection's default of 30 s one that is too slow would fail on every retry.</summary>
+    private const int ScriptTimeoutSeconds = 300;
+
     private readonly SemaphoreSlim _gate = new(1, 1);
     private volatile bool _done;
 
@@ -62,7 +66,7 @@ public abstract class EmbeddedMigrationRunner(NpgsqlDataSource dataSource, IRead
 
         foreach (var (name, sql) in scripts.Where(script => !applied.Contains(script.Name)))
         {
-            await Execute(connection, transaction, sql, ct);
+            await Execute(connection, transaction, sql, ct, ScriptTimeoutSeconds);
             await using var record = new NpgsqlCommand(
                 "INSERT INTO schema_migrations (name, applied_at) VALUES ($1, now())", connection, transaction);
             record.Parameters.Add(new NpgsqlParameter { Value = name });
@@ -74,9 +78,10 @@ public abstract class EmbeddedMigrationRunner(NpgsqlDataSource dataSource, IRead
     }
 
     private static async Task Execute(NpgsqlConnection connection, NpgsqlTransaction transaction, string sql,
-        CancellationToken ct)
+        CancellationToken ct, int? timeoutSeconds = null)
     {
         await using var command = new NpgsqlCommand(sql, connection, transaction);
+        command.CommandTimeout = timeoutSeconds ?? command.CommandTimeout;
         await command.ExecuteNonQueryAsync(ct);
     }
 

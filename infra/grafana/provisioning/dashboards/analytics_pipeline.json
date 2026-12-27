@@ -212,39 +212,14 @@
       ]
     },
     {
-      "id": 10,
-      "type": "timeseries",
-      "title": "Leaderboard Redis errors (per minute, by op)",
-      "description": "Spec game-analytics 9 (owed): leaderboard calls to Redis that failed or were skipped while it was down (write, rebuild, read). The projections never depend on them.",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 32
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (op) (rate(rpg_analytics_redis_errors_total[5m])) * 60",
-          "legendFormat": "{{op}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      }
-    },
-    {
       "id": 11,
       "type": "timeseries",
       "title": "Consumer failures (per hour)",
       "description": "Commits that failed (the next owner projects those messages again) and parked events whose dead-letter copy was lost.",
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
+        "w": 24,
+        "x": 0,
         "y": 32
       },
       "targets": [

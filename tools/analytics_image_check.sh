@@ -3,7 +3,7 @@
 # changes the image or the site (Docker required; the first build pulls the Node and .NET images).
 #   tools/analytics_image_check.sh [--no-build] [--image NAME] [--port N]
 # Builds infra/analytics/Dockerfile (through tools/watch.sh), starts the image on its own (127.0.0.1:<port>, default 5290) with the
-# compose service's realm and no database, broker or Redis: none of these checks needs them, and the service starts while its
+# compose service's realm and no database or broker: none of these checks needs them, and the service starts while its
 # dependencies are down. It never touches the compose stack or a host-run Analytics on :5200. Then, over HTTP:
 #   /                         index.html, with the Content-Security-Policy and no-cache
 #   a hashed asset of it      served with its type and "immutable"
@@ -51,7 +51,7 @@ MSYS_NO_PATHCONV=1 docker run -d --name "$container" -p "127.0.0.1:$port:5200" \
 	-e ASPNETCORE_ENVIRONMENT=Development -e Urls=http://0.0.0.0:5200 \
 	-e "Auth__Authority=$realm" -e Auth__RequireHttpsMetadata=false \
 	-e "ConnectionStrings__Analytics=Host=127.0.0.1;Port=1;Database=none;Username=none" \
-	-e "ConnectionStrings__Redis=127.0.0.1:1,abortConnect=false" -e Kafka__BootstrapServers=127.0.0.1:1 \
+	-e Kafka__BootstrapServers=127.0.0.1:1 \
 	-e Analytics__ConsumerEnabled=false -e Analytics__EconomyConsumerEnabled=false -e Analytics__ChallengesConsumerEnabled=false \
 	-e Analytics__RefreshEnabled=false \
 	"$image" > "$out/container.id" 2> "$out/run.err" || { echo "FAIL could not start $image"; cat "$out/run.err"; exit 1; }

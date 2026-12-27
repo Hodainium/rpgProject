@@ -7,6 +7,7 @@ using Rpg.Contracts.Cards;
 using Rpg.Contracts.Economy;
 using Rpg.EconomyApi.Tests.Infrastructure;
 using Rpg.GameServerApi.Tests.Infrastructure;
+using Rpg.Hosting.Redis;
 using Testcontainers.PostgreSql;
 using static Rpg.EconomyApi.Tests.Infrastructure.EconomyFixtures;
 
@@ -77,7 +78,7 @@ public class EndpointTests(StackFixture stack)
         Assert.Equal(Catalog().Cards.Count, catalog.Cards.Count);
         Assert.Equal(StarterPack, packs.Packs.Single().PackId);
         Assert.Equal(catalog.Cards.Count, again.Cards.Count);
-        var redis = factory.Services.GetRequiredService<EconomyRedis>().Database!;
+        var redis = factory.Services.GetRequiredService<RedisConnection>().DatabaseIfConnected!;
         var cache = factory.Services.GetRequiredService<CatalogCache>();
         Assert.True(await redis.KeyExistsAsync(cache.Scoped(CatalogCache.CardsKey)));
         Assert.True(await redis.KeyExistsAsync(cache.Scoped(CatalogCache.PacksKey)));
@@ -91,7 +92,7 @@ public class EndpointTests(StackFixture stack)
         await using var factory = await SeededAsync(stack);
         var (client, _) = factory.Player(Name());
         var cards = (await client.GetCardCatalogAsync(Ct)).Cards.Count;
-        var redis = factory.Services.GetRequiredService<EconomyRedis>().Database!;
+        var redis = factory.Services.GetRequiredService<RedisConnection>().DatabaseIfConnected!;
         var cache = factory.Services.GetRequiredService<CatalogCache>();
         await redis.KeyDeleteAsync([cache.Scoped(CatalogCache.CardsKey), cache.Scoped(CatalogCache.PacksKey)]);
 

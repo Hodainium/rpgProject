@@ -955,8 +955,8 @@
     {
       "id": 21,
       "type": "timeseries",
-      "title": "Redis: hit ratio and memory",
-      "description": "Keyspace hits over hits and misses (the read models and caches), and memory used (right axis). Redis is never the source of correctness: a low ratio is a slower Postgres read, not an error.",
+      "title": "Redis per service: hit ratio, memory, evictions",
+      "description": "One Redis per service (spec read-optimization): keyspace hits over hits and misses, memory used (right axis) and keys evicted per minute. The gateway holds rate limits and presence, Economy its catalogs. Never the source of correctness: a low ratio is a slower Postgres read, not an error.",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -966,13 +966,18 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(redis_keyspace_hits_total[5m])) / (sum(rate(redis_keyspace_hits_total[5m])) + sum(rate(redis_keyspace_misses_total[5m])))",
-          "legendFormat": "hit ratio"
+          "expr": "sum by (service) (rate(redis_keyspace_hits_total[5m])) / (sum by (service) (rate(redis_keyspace_hits_total[5m])) + sum by (service) (rate(redis_keyspace_misses_total[5m])))",
+          "legendFormat": "{{service}} hit ratio"
         },
         {
           "refId": "B",
-          "expr": "max(redis_memory_used_bytes)",
-          "legendFormat": "memory used"
+          "expr": "max by (service) (redis_memory_used_bytes)",
+          "legendFormat": "{{service}} memory used"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (service) (rate(redis_evicted_keys_total[5m])) * 60",
+          "legendFormat": "{{service}} evicted / min"
         }
       ],
       "fieldConfig": {
@@ -993,6 +998,22 @@
               {
                 "id": "unit",
                 "value": "bytes"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*evicted.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
               }
             ]
           }

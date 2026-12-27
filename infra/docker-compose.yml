@@ -1,10 +1,10 @@
 # Local dev infrastructure. Secrets come from infra/.env (copy .env.example).
-#   Core only:            docker compose up -d   (Postgres, Redis, Kafka and its S3 store SeaweedFS, Keycloak + its Postgres, Mailpit)
+#   Core only:            docker compose up -d   (Postgres, the gateway's Redis, Kafka and its S3 store SeaweedFS, Keycloak + its Postgres, Mailpit)
 #   With Prom + Grafana:  docker compose --profile observability up -d   (also Redpanda Console, the topic UI, on 127.0.0.1:8088 and
 #                         Tempo, the trace store: OTLP on 127.0.0.1:4317/4318, its API on 127.0.0.1:3200; and the
 #                         postgres and redis exporters, read by Prometheus only)
 #   With Analytics:       docker compose --profile analytics up -d   (its own Postgres and the service on :5200)
-#   With Economy:         docker compose --profile economy up -d     (its own Postgres and the service on :5400)
+#   With Economy:         docker compose --profile economy up -d     (its own Postgres and Redis, and the service on :5400)
 #   With the Inbox:       docker compose --profile inbox up -d       (its own Postgres and the service on :5500)
 #   With Challenges:      docker compose --profile challenges up -d  (its own Postgres and the service on :5300)
 # All ports bind to 127.0.0.1 only.
@@ -27,8 +27,12 @@ services:
       timeout: 3s
       retries: 10
 
-  redis:
+  # Spec read-optimization RS1, RS11: one Redis per service that uses one, never a source of correctness, so nothing is persisted and
+  # a cold start is always right. The gateway's: rate limits and presence. volatile-ttl evicts only keys with a TTL (the rate
+  # buckets: a refill), never the presence sets, which have none.
+  gateway-redis:
     image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "volatile-ttl"]
     ports:
       - "127.0.0.1:6379:6379"
     healthcheck:
@@ -306,11 +310,10 @@ services:
   redis-exporter:
     image: oliver006/redis_exporter:v1.100.0
     profiles: ["observability"]
+    # Spec read-optimization RS12: one exporter for every Redis (prometheus.yml names them, /scrape?target=). It waits for none:
+    # economy-redis is in another profile, and one that is down is what redis_up reports.
     environment:
-      REDIS_ADDR: redis://redis:6379
-    depends_on:
-      redis:
-        condition: service_healthy
+      REDIS_ADDR: ""
 
   # Spec game-analytics G21: Redpanda Console, to inspect the topics (verify.steps, the fact topics, analytics.dlq), their
   # messages and headers, and the consumer groups and their lag. A Kafka client UI, so it stays on Apache Kafka (spec
@@ -391,7 +394,6 @@ services:
       dockerfile: infra/analytics/Dockerfile
     environment:
       ConnectionStrings__Analytics: Host=analytics-postgres;Database=rpg_analytics;Username=analytics;Password=${ANALYTICS_POSTGRES_PASSWORD:-}
-      ConnectionStrings__Redis: redis:6379,abortConnect=false   # G9: the leaderboards, keys under analytics:
       Kafka__BootstrapServers: kafka:9092
       Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
       Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
@@ -403,8 +405,6 @@ services:
       - "127.0.0.1:5200:5200"
     depends_on:
       analytics-postgres:
-        condition: service_healthy
-      redis:
         condition: service_healthy
       kafka:
         condition: service_healthy
@@ -434,6 +434,20 @@ services:
       timeout: 3s
       retries: 10
 
+  # Spec read-optimization RS1, RS11: Economy's own Redis, the catalog cache. Any key can be rebuilt from Postgres, so any may go.
+  # Published on 6380 for the service on the host.
+  economy-redis:
+    image: redis:7-alpine
+    profiles: ["economy"]
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "127.0.0.1:6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   # Spec economy-split E1: the Economy service in a container (every economy endpoint, the internal run-start and fence calls,
   # the payout and run-lock consumers on :5400). The API forwards the economy paths to it (E2). dev_stack.sh runs it on the host
   # instead (same port): start one or the other.   docker compose --profile economy up -d --build economy
@@ -446,7 +460,7 @@ services:
       dockerfile: infra/economy/Dockerfile
     environment:
       ConnectionStrings__Economy: Host=economy-postgres;Database=rpg_economy;Username=economy;Password=${ECONOMY_POSTGRES_PASSWORD:-}
-      ConnectionStrings__Redis: redis:6379,abortConnect=false   # E17: its caches, keys under economy:
+      ConnectionStrings__Redis: economy-redis:6379,abortConnect=false   # spec read-optimization RS1: its catalog cache
       Kafka__BootstrapServers: kafka:9092
       Kafka__FactLocalRetention: ${KAFKA_FACT_LOCAL_RETENTION-30.00:00:00}   # spec tiered-storage TS6: the fact topic it creates is tiered
       Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
@@ -471,7 +485,7 @@ services:
     depends_on:
       economy-postgres:
         condition: service_healthy
-      redis:
+      economy-redis:
         condition: service_healthy
       kafka:
         condition: service_healthy

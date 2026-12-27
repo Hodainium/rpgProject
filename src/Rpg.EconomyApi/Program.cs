@@ -9,10 +9,11 @@ using Rpg.Economy;
 using Rpg.Economy.Cards;
 using Rpg.Hosting.Migrations;
 using Rpg.Hosting.Outbox;
+using Rpg.Hosting.Redis;
 using Rpg.Hosting.Telemetry;
 
 // Spec economy-split E1: the Economy service on :5400. Its own database (ConnectionStrings:Economy, economy-postgres), the run fact
-// topics from Kafka, tokens from the same Keycloak realm, its caches under economy: in the shared Redis (E17). It never connects
+// topics from Kafka, tokens from the same Keycloak realm, its catalog cache in a Redis of its own (spec read-optimization RS1). It never connects
 // to the Runs database (the one-time copy aside, --copy-from); Runs calls it (run start, fence) and it asks Runs only for a run
 // lock's orphan check (E8). Nothing here connects during startup: the service starts while its dependencies are down.
 var builder = WebApplication.CreateBuilder(args);
@@ -64,9 +65,8 @@ builder.Services.AddSingleton<EconomyMetrics>();
 builder.Services.AddSingleton<IAuthMetrics>(sp => sp.GetRequiredService<EconomyMetrics>());
 builder.Services.AddPlayerAuth();
 
-// E17: the catalog cache; Redis never decides.
-builder.Services.AddSingleton<EconomyRedis>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<EconomyRedis>());
+// The catalog cache, in Economy's own Redis (spec read-optimization RS1); Redis never decides.
+builder.Services.AddRedisConnection("rpg-economy");
 builder.Services.AddSingleton<CatalogCache>();
 
 // E8, E11: Runs, for a run lock's orphan check, with Economy's own client-credentials token.
@@ -136,6 +136,9 @@ builder.AddRpgTelemetry("rpg-economy",
         .AddMeter(FactMetrics.MeterName),   // rpg_fact_messages_published: the economy facts the sink produced
     tracing => tracing
         .AddHttpClientInstrumentation()
+        .AddRedisInstrumentation()
+        .ConfigureRedisInstrumentation((sp, instrumentation) =>
+            sp.GetRequiredService<RedisConnection>().WhenConnected(m => instrumentation.AddConnection(m)))
         .AddSource(EconomyRunsOptions.Source.Name)
         .AddSource(OutboxRelay.Source.Name)
         .AddSource("Npgsql"));

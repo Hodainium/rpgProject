@@ -6,6 +6,7 @@
        No game logic, no service's own data. -->
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <InternalsVisibleTo Include="Rpg.Hosting.Tests" />
   </ItemGroup>
 
   <ItemGroup>
@@ -16,6 +17,8 @@
   <ItemGroup>
     <PackageReference Include="Npgsql" />
     <PackageReference Include="Confluent.Kafka" />
+    <!-- Spec read-optimization 3.5: RedisConnection, for the services that have a Redis of their own (the gateway, Economy). -->
+    <PackageReference Include="StackExchange.Redis" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
     <!-- Spec observability: RpgTelemetry, the telemetry setup every service shares. -->
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" />

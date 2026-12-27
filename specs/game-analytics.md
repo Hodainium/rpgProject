@@ -1,5 +1,8 @@
 # Spec: game-analytics: Analytics as its own service, fed by the first Kafka fact topics
 
+> **Changed 2026-12-26 by `read-optimization` RS15:** the leaderboards are no longer in Redis but the materialized view `agg_leaderboards`,
+> current at each refresh. That replaces G9, G17's writes, 2.x's board steps, 3.7, F4 and `rpg_analytics_redis_errors_total` below; the boards, their ranking and the endpoint are unchanged.
+
 Status: **draft 2026-12-05, revised the same day after a review** (RunEnded ids per status, G19; live tiles as a view,
 G9; leaderboard entries on any verifying fact, G17; best-effort order stated, G6 and 3.1; a throttled backfill with
 derived epochs, G12 and 3.2a; the poison rule, G8; the verified-prefix invariants, G14; the refresher's lock, G20); then one Kafka message per action

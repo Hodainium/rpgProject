@@ -51,8 +51,13 @@ public static class SpikeScrape
         yield return new("rpg_step_mismatches", $"{Worker},reason=\"ActionRefused\",error_code=\"2002\"", _ => 0.01);
         yield return new("rpg_battle_rejections", $"{Worker},reason=\"FinalHashMismatch\",error_code=\"2002\"", _ => 0.01);
         yield return new("rpg_stairs_gate", $"{Api},result=\"blocked\"", i => 0.05 * Load(i) * Load(i));
-        yield return new("redis_keyspace_hits", "job=\"redis\"", i => 50 * Load(i));
-        yield return new("redis_keyspace_misses", "job=\"redis\"", i => 2 * Load(i));
+        foreach (var service in new[] { "gateway", "economy" })   // one Redis per service (spec read-optimization RS12)
+        {
+            yield return new("redis_keyspace_hits", $"job=\"redis\",service=\"{service}\"", i => 50 * Load(i));
+            yield return new("redis_keyspace_misses", $"job=\"redis\",service=\"{service}\"", i => 2 * Load(i));
+            yield return new("redis_evicted_keys", $"job=\"redis\",service=\"{service}\"", _ => 0);
+        }
+
         // Spec apache-kafka 5: the broker's JMX exporter (job kafka).
         yield return new("kafka_server_brokertopicmetrics_bytesin", "job=\"kafka\",topic=\"verify.steps\"", i => 1000 * Load(i));
         yield return new("kafka_server_brokertopicmetrics_bytesout", "job=\"kafka\",topic=\"verify.steps\"", i => 2000 * Load(i));
@@ -98,7 +103,8 @@ public static class SpikeScrape
         yield return new("pg_stat_activity_count", "job=\"postgres\",datname=\"rpg_db\",state=\"active\"", i => 3 * Load(i));
         yield return new("pg_stat_activity_count", "job=\"postgres\",datname=\"rpg_db\",state=\"idle\"", _ => 10);
         yield return new("pg_stat_activity_max_tx_duration", "job=\"postgres\",datname=\"rpg_db\",state=\"active\"", i => 0.05 * Load(i));
-        yield return new("redis_memory_used_bytes", "job=\"redis\"", i => 5e6 * Load(i));
+        yield return new("redis_memory_used_bytes", "job=\"redis\",service=\"gateway\"", i => 5e6 * Load(i));
+        yield return new("redis_memory_used_bytes", "job=\"redis\",service=\"economy\"", i => 5e6 * Load(i));
         yield return new("kafka_server_replicamanager_underreplicatedpartitions", "job=\"kafka\"", _ => 0);
         yield return new("rpg_db_table_bytes", "job=\"rpg-economy\",service=\"economy\",table=\"economy_processed_events\"", i => 1e6 + 1e4 * i);
         yield return new("rpg_retention_backlog", "job=\"rpg-economy\",service=\"economy\",rule=\"processed_events\"", Backlog);

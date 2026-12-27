@@ -67,4 +67,15 @@ public sealed class StartupMigrationTests(StackFixture stack)
 
         Assert.NotSame(lifetime.Stopped.Task, stopped);   // still retrying after the first 5 s retry
     }
+
+    /// <summary>A script that needs longer than the connection's own command timeout (a view over a long history) still applies.</summary>
+    [Fact]
+    public async Task ASlowScript_OutlivesTheConnectionsTimeout()
+    {
+        await using var dataSource = NpgsqlDataSource.Create(await stack.NewDatabaseAsync() + ";Command Timeout=1");
+        await new OneScript(dataSource, "SELECT pg_sleep(2.5); CREATE TABLE slow (id int)").EnsureMigratedAsync(Ct);
+
+        await using var command = dataSource.CreateCommand("SELECT count(*) FROM slow");
+        Assert.Equal(0L, await command.ExecuteScalarAsync(Ct));
+    }
 }

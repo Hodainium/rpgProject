@@ -1,7 +1,7 @@
 # Spec: read-optimization: cheaper player reads, and one Redis per service
 
 Slice 7e (roadmap "Next up"), a slice of its own; until 2026-12-26 it was 8a `redis-per-service`, the first part of 8 `load-and-chaos`. Status: **📝 approved (user, 2026-12-26), rewritten that
-day (Runs without Redis, the stairs only read: PR 1) and approved again. PR 1 is merged (#207, 2026-12-26); PR 2 is built (2026-12-26); the rest is not. Each PR is approved on its own before its code (section 7).**
+day (Runs without Redis, the stairs only read: PR 1) and approved again. PRs 1 and 2 are merged (#207, #208, 2026-12-26); PR 3 is approved and built (2026-12-26); the rest is not. Each PR is approved on its own before its code (section 7).**
 Replaces `economy-split` E17 (Economy's caches in the shared Redis), `run-completion` 3.2 (the summary's change counter), `server-authority` 3.6 and `run-verify` 3.5 (Runs' caches) and when
 `server-authority` 2.1 stores a floor's seed, `settlement-outbox` 2.4 and 3.5 (the wallet's cache and `Recent`) and the gauges of `card-collection`, `pack-shop` and `player-auth` 5 that count every player's rows; changes `player-inbox` I7 (one pop-up per battle and challenge), I9 (the poll's interval).
 
@@ -14,7 +14,7 @@ each. The main menu's inbox poll reads a stored count. Migrations in Runs (one i
 
 | # | Decision | Recommendation | Why |
 |---|---|---|---|
-| RS1 ⚠ | Instances | **Two** (revisited before PR 3 is built): `gateway-redis` keeps :6379, new `economy-redis` on :6380. Same image (`redis:7-alpine`), bound to 127.0.0.1. Runs (RS4), Analytics (RS15), Inbox (RS17) and Challenges (RS2) get none | One team's flush or memory pressure no longer reaches another |
+| RS1 ⚠ | Instances | **Two** (looked at again and confirmed, user, 2026-12-26): `gateway-redis` keeps :6379, new `economy-redis` on :6380. Same image (`redis:7-alpine`), bound to 127.0.0.1. Runs (RS4), Analytics (RS15), Inbox (RS17) and Challenges (RS2) get none | One team's flush, crash or memory pressure no longer reaches another, and each gets the eviction rule it needs: Economy may lose any key, the gateway never its presence sets (RS11) |
 | RS2 ⚠ | Challenges | **No Redis** (user, 2026-12-26). It already keeps each immutable catalog version in process memory; a read asks Postgres only which versions exist, then for rules, the week and the player's own progress | Roadmap lists its catalog as cache-aside. Redis would save one tiny query out of about six, once per screen open. 8 measures it |
 | RS3 | Economy's wallet | **No cache: `WalletCache` is removed**, `GET /wallet` reads Postgres. Decided (user, 2026-12-26) | The Challenges and Inbox screens read it once each time they load, for the gem balance. Never polled, and one lookup by primary key after RS16. Removing it closes the gap where a slow reader put an old balance back for up to 60 s. **The catalog cache stays:** the collection, shop, packs and class-pick screens read it |
 | RS4 ⚠ | The run summary, the poll at a run's end | **No cache: `GET /runs/{id}` reads Postgres** (user, 2026-12-26). No version column, trigger, `minVersion` or `Version` field | It is one row by primary key, so Redis would save almost nothing, and Runs can do nothing without Postgres anyway. A poll always sees the last commit; a cached copy could be up to 10 s old. 8 measures it; a cache can come back if the numbers ask for it |
@@ -46,6 +46,12 @@ each. The main menu's inbox poll reads a stored count. Migrations in Runs (one i
   rest stop, let `Continue` name the wrong floor, and needed a check on every upload.
 - 2026-12-26, before PR 2's code: `rpg_wallet_reads_total` goes in PR 2, with the cache it measured; the e2e checks that read a removed metric go without a replacement (`economy_split`, `settle_boss`,
   `full_run`); the Identity dashboard's "Keycloak up" takes the width of the removed "Players", and Economy's "Reads by source" becomes "Card catalog reads by source".
+- 2026-12-26, before PR 3's code (user): two instances (RS1), and five points the spec left open:
+  (1) `redis-exporter` depends on no Redis in compose: `economy-redis` is in the profile `economy`, and monitoring must start without it. Monitoring started by hand without Economy therefore shows `RedisDown` for `economy`.
+  (2) `agg_leaderboards` is a view like the others and refreshed last: if it fails, the refresh fails, so every report's `asOf` stays old until the next good one, although the other views are fresh. No special handling that could hide a stopped board.
+  (3) Economy gets the Redis spans the gateway already has; section 5 counts on them.
+  (4) `CatalogCache` stays as it is until PR 4, so the shared `RedisConnection` carries `DatabaseForWriteAsync` until then.
+  (5) `tools/analytics_image_check.sh` loses its Redis address.
 - 2026-12-23: what only dev tools or tests read is not cached (RS8).
 - 2026-12-26: the stairs (RS14), Analytics off Redis (RS15), the wallet's history out and no wallet cache (RS16, RS3), no Redis for Challenges (RS2), no
   cache for `/runs/current` (RS7), the `reads` bucket (RS10), the inbox's stored counts, slower poll and `MailTotal` (RS17-RS19), the pack count (RS20), the whole-table counts (RS21), two indexes (RS22, RS23), one pop-up per character (RS24),
@@ -223,7 +229,7 @@ order of Economy and the client works.
 catalog, rate and pack type write. Its row lock puts publishes in order.
 
 **Analytics `0009_leaderboards.sql`:** `agg_leaderboards (board, scope, rank, player_id, run_id, value, achieved_at)`, the top 100 of every board and scope,
-from the query that rebuilds the boards today; unique index `(board, scope, rank)`, which `REFRESH … CONCURRENTLY` needs. The 100 moves from
+from the query that rebuilds the boards today; unique index `(board, scope, rank)`, which `REFRESH … CONCURRENTLY` needs. Creating it ranks the whole history, so the shared migration runner gives a script 300 s (as the refresher), no longer the connection's 30 s. The 100 moves from
 `Analytics:LeaderboardSize` into the view, and a `limit` above it stays a 400.
 
 **Inbox `0005_counts.sql` (PR 6):** `inbox_counts (player_id uuid PRIMARY KEY, mail_waiting int NOT NULL, prompts_waiting int NOT NULL, version bigint NOT NULL)`, filled
@@ -254,7 +260,7 @@ Equal versions rewrite the same value, which is safe because every caller has ju
 ### 3.5 `src/Rpg.Hosting/Redis/`
 | Class | Role |
 |---|---|
-| `RedisConnection` | Connects in the background, never blocks startup; 1 s timeouts everywhere (the gateway's client has 5 s today); `IsError`, `WhenConnected` (tracing), `Reconnected` (the catalogs' refill). Replaces the copies in the gateway and Economy; Runs' and Analytics' go (RS8, RS15) |
+| `RedisConnection` | Connects in the background, never blocks startup; 1 s timeouts everywhere (the gateway's client has 5 s today); `IsError`, `WhenConnected` (tracing), `Reconnected` (the catalogs' refill). Replaces the copies in the gateway and Economy; Runs' and Analytics' go (RS8, RS15). Until PR 4 also `DatabaseForWriteAsync`, for `CatalogCache`'s invalidation |
 | `CacheBreaker` | One per connection: after an error, cache calls are skipped for 5 s and counted as `error`. A hung Redis costs one timeout per 5 s, not one per call. The rate limiter and presence do not use it |
 | `VersionedCache<T>` | `ReadAsync(key)`, `PutAsync(key, version, value)`. Never throws for Redis or for an unreadable entry |
 | `CacheMetrics` | Section 5, on the service's own meter |
@@ -270,9 +276,9 @@ Equal versions rewrite the same value, which is safe because every caller has ju
 | `infra/docker-compose.yml` | PR 1: nothing but Runs' settings. PR 3: `gateway-redis` (core) in place of `redis`, new `economy-redis` (profile `economy`), health checks; RS11's commands on both; the `economy` container points at its own; `analytics` loses its Redis |
 | `appsettings.Development.json` | Economy :6380; Runs' Redis setting goes (PR 1); Analytics' Redis settings go |
 | `tools/dev_stack.sh` | Starts and waits for both; `stop`, `status`; Analytics' key prefix goes |
-| `tools/e2e.sh` | Each service gets its own instance, the scenario's index 1-15 on both, flushed at setup and at the end. Analytics' leak into the dev stack's index 0 (it gets no connection string today) ends with its Redis. `e2e redis-flush` flushes both, `e2e redis-flush <service>` one |
-| `tools/analytics_rebuild.sh` | No longer needs Redis or deletes boards: the view is rebuilt with the database |
-| `infra/prometheus/prometheus.yml` | RS12: two targets, relabelled to `service` |
+| `tools/e2e.sh` | Each service gets its own instance, the scenario's index 1-15 on both, flushed at setup and at the end. Analytics' leak into the dev stack's index 0 (it gets no connection string today) ends with its Redis. `e2e redis-flush` flushes both |
+| `tools/analytics_rebuild.sh`, `tools/analytics_image_check.sh` | No longer need Redis; the rebuild deletes no boards: the view is rebuilt with the database |
+| `infra/prometheus/prometheus.yml` | RS12: two targets, relabelled to `service`; the exporter waits for neither instance |
 
 ## 4. Failure modes
 
@@ -319,6 +325,7 @@ Scenarios 2, 3, 5 and 7 are not changed by this slice, and their tests must stil
 
 **Golden vectors:** no Runs record changes. No combat, run-hash or replay golden may change; if one does, something is wrong.
 
+- **PR 3:** `RedisConnectionTests` (shared timeouts, a start that never blocks, a paused container costs a call about 1 s and is used again afterwards), `RedisPinTests` (the config pins below), `ASlowScript_OutlivesTheConnectionsTimeout`, promtool cases for `RedisDown` (one instance, the exporter itself); boards: `ANewResult_ShowsAtTheNextRefresh`, `ABoard_KeepsItsBest100`, and the golden stream now pins them.
 - **`Rpg.Hosting.Tests`** (real Redis): put newer, equal and older; 100 parallel puts in random order leave the highest version; the entry has no TTL; the breaker opens, skips and closes (fake clock); an unreadable
   entry; `Reconnected`.
 - **`Rpg.GameServerApi.Tests`:** every answer of 2.6 in its order; F3, F6, F12, F13; the 1107 carries Retry-After 2; the summary, current run, battle and floor endpoints straight
@@ -353,7 +360,7 @@ Approving this spec, or an earlier PR, does not approve the next one. A PR the u
 |---|---|---|
 | 1 | `feat/runs-without-redis` | The stairs only read, the next seed stored at `next_floor`, the verdict moves the run, resume holds the seed back, the 2 s retry (RS14); the summary, current-run, verdict, session and floor caches out, and Redis out of Runs (RS4, RS7, RS8); the `reads` bucket (RS10) |
 | 2 | `feat/cheaper-reads` | No Redis needed: the wallet's cache and history out (RS3, RS16), the pack count (RS20), the whole-table counts out (RS21), the two indexes (RS22, RS23) |
-| 3 | `feat/separate-redis` | **Looked at again after PR 1 (user), and may then go before PR 2.** Analytics off Redis (RS15); the gateway and Economy instances, the shared `RedisConnection`, scripts, exporter, `RedisDown`, the Overview's per-service panels. Full e2e batch |
+| 3 | `feat/separate-redis` | Analytics off Redis (RS15); the gateway and Economy instances, the shared `RedisConnection`, scripts, exporter, `RedisDown`, the Overview's per-service panels. Full e2e batch |
 | 4 | `feat/catalog-cache` | `VersionedCache`, breaker, metrics; Economy's `catalog_revision`; the catalogs versioned, overwritten by a publish, without a TTL, one shared read when cold (2.4); `CatalogCache` out; the Economy cache panels |
 | 5 | `feat/prompt-per-character` | No Redis needed: one pop-up per character (RS24): Inbox's fact handler, the contract, the client's words |
 | 6 | `feat/inbox-counts` | No Redis needed: Inbox migration 0005, the stored counts and `GET /inbox/prompts` (RS17), the slower poll (RS18), `MailTotal` out (RS19); the Inbox rows of the docs |

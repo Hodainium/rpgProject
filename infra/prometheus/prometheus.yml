@@ -52,9 +52,22 @@ scrape_configs:
     static_configs:
       - targets: ['postgres-exporter:9187']
 
+  # Spec read-optimization RS12: one exporter, one target per Redis, each named by the service that owns it. redis_up is 0 for an
+  # instance that does not answer; up is 0 when the exporter itself is down.
   - job_name: 'redis'
+    metrics_path: /scrape
     static_configs:
-      - targets: ['redis-exporter:9121']
+      - targets: ['redis://gateway-redis:6379']
+        labels: { service: 'gateway' }
+      - targets: ['redis://economy-redis:6379']
+        labels: { service: 'economy' }
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: redis-exporter:9121
 
   # Spec apache-kafka AK5, section 5 (was the jobs redpanda and redpanda-storage): the broker's JMX exporter, an allowlist of
   # bytes in and out per topic, under-replicated partitions and the log size per topic partition (data-retention DR10), plus the

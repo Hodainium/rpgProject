@@ -367,6 +367,18 @@ groups:
           summary: "The gateway cannot reach {{ $labels.cluster }}: players get 503 on its paths"
           description: "If that service's own down alert (RunsApiDown, EconomyDown, InboxDown, ChallengesDown) fires too, it is the same outage, seen from the players' side. If not, the service is up but the gateway cannot reach it: check the cluster's address in the gateway's settings (ReverseProxy:Clusters), the network, and the service's latency against the cluster's ActivityTimeout. rpg_proxy_unavailable_total by status tells which: 503 not reachable, 504 too slow, 502 broken; the gateway's warning log line (Gateway answered … for cluster …) and the trace say why."
 
+  # Spec read-optimization 5: one Redis per service, never a source of correctness, so a warning. One alert per instance.
+  - name: redis
+    rules:
+      - alert: RedisDown
+        expr: min by (service) (redis_up{job="redis"} or up{job="redis"}) == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Redis of {{ $labels.service }} is down"
+          description: "Nothing is lost and no player is refused (spec read-optimization F2). gateway: rate limits let every request through, and presence (players online, in a battle) stands still. economy: the card and pack catalogs are read from Postgres on every request. The other services notice nothing. Check the container <service>-redis; if both fire, check redis-exporter first (the alert also fires when the exporter itself is down)."
+
   # Spec observability O13: every service's 5xx share, from the ASP.NET Core request metric (one series set per scrape job).
   - name: services
     rules:
