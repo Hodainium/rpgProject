@@ -148,6 +148,7 @@ when a Lost run's queue drains. The snapshot's status (Won / Lost) marks it fini
 | F9 | Lost before any upload (genesis) | `Final` Verified from the genesis step | .NET `RunSummary_Final_LostBeforeAnyUpload_NotStale_AfterAggregatorFinalizes` |
 | F11 | Go offline at the stairs or the end | The save is written before the run leaves memory; Continue resumes it (offline at the stairs it plays up to the same wait; at the end R7). The server keeps the run Active or Verifying; nothing is abandoned | Godot `test_go_offline_from_a_run_wait_saves`; e2e `completion_relaunch` uses Go offline instead of killing the game |
 | F10 | Server without `Final` (older build) | A win completes on status `Won` as today; a loss waits until `Final` and so stays on the wait: **deploy the server first** | Godot `test_win_waits_for_verdict` (`test_run_authority`: a win polled to `Won` with no `final`) |
+| F12 | A new run replaces one still in its end wait (dev console and e2e scripts; the menu blocks leaving during the wait) | The old wait lets go without an error, its polls stop, and the new run's end waits as usual | Godot `test_a_run_replaced_during_its_end_wait_lets_go` |
 
 Replay mismatches stay verdicts (2002 in the step verdict, then a rollback or rejection), never an HTTP status. Scenarios 1,
 3, 4 and 5 are exercised; 2, 6 and 7 are not touched.
