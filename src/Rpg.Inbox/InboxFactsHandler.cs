@@ -13,7 +13,6 @@ namespace Rpg.Inbox;
 public static class InboxResults
 {
     public const string Prompt = "prompt";
-    public const string Added = "added";
     public const string Mail = "mail";
     public const string Claimed = "claimed";
     public const string Duplicate = FactResults.Duplicate;
@@ -24,7 +23,7 @@ public static class InboxResults
     public const string Expired = "expired";
 
     /// <summary>The results that made or changed something a player sees (their delay is <c>rpg_inbox_fact_delay_seconds</c>).</summary>
-    public static bool Visible(string result) => result is Prompt or Added or Mail or Claimed;
+    public static bool Visible(string result) => result is Prompt or Mail or Claimed;
 }
 
 /// <summary>
@@ -32,8 +31,8 @@ public static class InboxResults
 /// <see cref="FactConsumerHost{THandler}"/>. One transaction per batch with <c>inbox_processed_events</c> (F1: a fact delivered twice
 /// makes one prompt or mail). The mapping (2.1's table):
 /// <list type="bullet">
-/// <item><c>GemsCredited</c>, reason <c>completion_mark</c>: a <b>prompt</b>, one per (battle, challenge): the first mark of a battle
-/// creates it, the party's next ones add their gems and un-acknowledge it (I7, F7).</item>
+/// <item><c>GemsCredited</c>, reason <c>completion_mark</c>: a <b>prompt</b>, one per (battle, challenge, character), never
+/// changed afterwards but by its acknowledgement (I7, spec read-optimization RS24).</item>
 /// <item><c>GemsCredited</c>, reason <c>gift_claim</c>: the mail with that gift is <b>claimed</b> (and read); remembered in
 /// <c>inbox_gift_claims</c> for a mail that has not arrived yet (F14).</item>
 /// <item><c>GiftSent</c>: <b>mail</b> with the gift, unread and unclaimed (or claimed, after a redrive, F14); then the cap (I12).</item>
@@ -250,31 +249,23 @@ public partial class InboxFactsHandler(NpgsqlDataSource dataSource, InboxMigrati
             return skip;
         }
 
-        // I7: one prompt per (battle, challenge); a party's later marks add their gems and show it again (F7). Idempotent by its own
-        // key: Economy pays one mark per character per battle and challenge, so a mark of a character already counted changes
-        // nothing (no row returned), whether or not inbox_processed_events still remembers the fact (F26).
-        await using var upsert = new NpgsqlCommand(
+        // I7 (spec read-optimization RS24): one prompt per character, never added up. Economy pays one mark per character per battle
+        // and challenge, so the key names all three, and a repeated mark changes nothing, whether or not inbox_processed_events
+        // still remembers the fact (F26). `characters` holds the one character (more only in prompts from before RS24).
+        await using var insert = new NpgsqlCommand(
             """
             INSERT INTO inbox_prompts (player_id, kind, challenge_id, weekly, gems, source_key, created_at, characters)
             VALUES ($1, $2, $3, $4, $5, $6, $7, ARRAY[$8])
-            ON CONFLICT (player_id, source_key) DO UPDATE
-              SET gems = inbox_prompts.gems + EXCLUDED.gems, characters = inbox_prompts.characters || EXCLUDED.characters,
-                  acked_at = NULL, version = inbox_prompts.version + 1
-              WHERE NOT inbox_prompts.characters @> EXCLUDED.characters
-            RETURNING (xmax = 0)
+            ON CONFLICT (player_id, source_key) DO NOTHING
             """, connection, transaction);
         foreach (var value in new object[] { envelope.PlayerId, InboxPromptKinds.ChallengeReward, credit.ChallengeId,
-                     IsWeekly(credit.CycleKey), credit.Amount, $"mark:{credit.BattleId}:{credit.ChallengeId}", occurred, credit.CharacterId })
+                     IsWeekly(credit.CycleKey), credit.Amount, $"mark:{credit.BattleId}:{credit.ChallengeId}:{credit.CharacterId}",
+                     occurred, credit.CharacterId })
         {
-            upsert.Parameters.Add(new NpgsqlParameter { Value = value });
+            insert.Parameters.Add(new NpgsqlParameter { Value = value });
         }
 
-        return await upsert.ExecuteScalarAsync(ct) switch
-        {
-            true => InboxResults.Prompt,
-            false => InboxResults.Added,
-            _ => InboxResults.Duplicate,   // this character's mark is counted already
-        };
+        return await insert.ExecuteNonQueryAsync(ct) == 0 ? InboxResults.Duplicate : InboxResults.Prompt;
     }
 
     /// <summary>

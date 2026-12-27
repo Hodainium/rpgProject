@@ -146,6 +146,22 @@ func test_words_name_only_the_challenge_whether_weekly_and_the_reward() -> void:
 		{"id": 7, "version": 2, "headline": "CHALLENGE COMPLETED!", "title": "Defeat Lich", "gems": 75}, "the notice item")
 
 
+## Spec read-optimization RS24: a reward is one character's, so the prompt names it.
+func test_words_name_the_character_a_reward_is_for() -> void:
+	var content := ContentIndex.new(FIXTURES)
+	var prompt := _prompt(1, 25)
+	prompt["characterId"] = "fixture.character.binder"
+	eq(InboxWords.title(prompt, content), "Defeat Lich with Binder", "the boss and the character")
+	eq(InboxWords.notice(prompt, content)["title"], "Defeat Lich with Binder", "in the notice too")
+	eq(InboxWords.title(prompt, content, {"with": "%s (%s)"}), "Defeat Lich (Binder)", "the screen's own text")
+	prompt["challengeId"] = "fixture.challenge.boss_trial"
+	eq(InboxWords.title(prompt, content), "Boss trial with Binder", "any challenge paid per character")
+	prompt["characterId"] = "fixture.character.from_a_newer_server"
+	eq(InboxWords.title(prompt, content), "Boss trial with fixture.character.from_a_newer_server", "an unknown character: the id")
+	prompt["characterId"] = null
+	eq(InboxWords.title(prompt, content), "Boss trial", "none named (an old prompt that adds up a party)")
+
+
 # --- components -----------------------------------------------------------------------------------------------------------------
 
 func test_reward_tile_shows_the_amount_and_dims_when_claimed() -> void:
@@ -236,11 +252,34 @@ func test_menu_shows_prompts_acks_at_the_version_and_counts_mail() -> void:
 	await menu.get_node("%InboxPrompts").poll()
 	await _frames(2)
 	check(game.ui.top(MODAL) == null, "an acknowledged prompt is not shown again")
-	# A late mark raised its version (F23): it shows again with the new total.
+	# A prompt changed since (a higher version) shows again.
 	bridge.answers["GetInboxSummary"] = [_summary([_prompt(41, 100, "boss/fixture.enemy.lich", 3)], 0)]
 	await menu.get_node("%InboxPrompts").poll()
 	check(await _until(func() -> bool: return game.ui.top(MODAL) is UINoticeQueue), "a changed prompt shows again")
 	eq(menu.get_node("%Inbox").text, "Inbox", "no mail waiting: plain")
+
+
+## Spec read-optimization RS24: a party of four gives four notices, each with its character; OK to all acknowledges every one.
+func test_menu_shows_one_prompt_per_character() -> void:
+	var bridge := _bridge()
+	var names := ["Binder", "Bleeder", "Breaker", "Cantor"]
+	var prompts: Array = range(4).map(func(i: int) -> Dictionary:
+		var prompt := _prompt(41 + i, 25)
+		prompt["characterId"] = "fixture.character." + str(names[i]).to_lower()
+		return prompt)
+	bridge.answers["GetInboxSummary"] = [_summary(prompts)]
+	var game := _game(bridge)
+	check(await _until(func() -> bool: return game.ui.top(MODAL) is UINoticeQueue), "the prompts show on the main menu")
+	var queue := game.ui.top(MODAL) as UINoticeQueue
+	eq(queue.waiting().map(func(item: Dictionary) -> String: return item["title"]),
+		names.map(func(who: String) -> String: return "Defeat Lich with " + who), "one per character, in order")
+	eq(queue.get_node("%Body").get_child(0).shown(),
+		{"headline": "CHALLENGE COMPLETED!", "title": "Defeat Lich with Binder", "gems": "25"}, "with that character's gems")
+	eq(queue.get_node("%Count").text, "1 of 4", "counted")
+	check(queue.get_node("%OkAll").visible, "OK to all for a full party")
+	queue.get_node("%OkAll").pressed.emit()
+	check(await _until(func() -> bool: return bridge.count("AckInboxPrompts") == 1), "one ack for all")
+	eq(JSON.parse_string(bridge.of("AckInboxPrompts")[0][1])["prompts"].size(), 4, "with every prompt")
 
 
 func test_menu_never_reads_the_inbox_in_local_mode_or_over_another_modal() -> void:

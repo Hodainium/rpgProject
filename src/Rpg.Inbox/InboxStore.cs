@@ -31,7 +31,9 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
         var prompts = new List<InboxPromptDto>();
         await using (var select = dataSource.CreateCommand(
                          """
-                         SELECT id, challenge_id, tier, tier_count, weekly, gems, created_at, version, daily FROM inbox_prompts
+                         SELECT id, challenge_id, tier, tier_count, weekly, gems, created_at, version, daily,
+                                CASE WHEN cardinality(characters) = 1 THEN characters[1] END
+                         FROM inbox_prompts
                          WHERE player_id = $1 AND acked_at IS NULL ORDER BY id LIMIT $2
                          """))
         {
@@ -42,7 +44,8 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
             {
                 prompts.Add(new InboxPromptDto(reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt32(2),
                     reader.IsDBNull(3) ? null : reader.GetInt32(3), reader.GetBoolean(4), reader.GetInt32(5),
-                    reader.GetFieldValue<DateTimeOffset>(6), reader.GetInt64(7), reader.GetBoolean(8)));
+                    reader.GetFieldValue<DateTimeOffset>(6), reader.GetInt64(7), reader.GetBoolean(8),
+                    reader.IsDBNull(9) ? null : reader.GetString(9)));
             }
         }
 
@@ -101,8 +104,9 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
     }
 
     /// <summary>
-    /// Acknowledges the caller's waiting prompts among <paramref name="prompts"/>, each only at the version the player saw: one a later
-    /// mark changed since stays waiting (optimistic concurrency, I7). Returns how many were acknowledged.
+    /// Acknowledges the caller's waiting prompts among <paramref name="prompts"/>, each only at the version the player saw: one
+    /// changed since stays waiting (optimistic concurrency; no fact changes a prompt since spec read-optimization RS24). Returns how
+    /// many were acknowledged.
     /// </summary>
     public async Task<int> AckPromptsAsync(Guid playerId, IReadOnlyList<InboxPromptAck> prompts, DateTimeOffset now, CancellationToken ct)
     {

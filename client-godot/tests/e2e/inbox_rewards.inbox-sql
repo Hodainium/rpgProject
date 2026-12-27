@@ -1,4 +1,5 @@
 select count(*) = 1 from inbox_prompts
 select count(*) = 1 from inbox_prompts where kind = 'challenge_reward' and gems = 10 and acked_at is not null
+select count(*) = 1 from inbox_prompts where cardinality(characters) = 1 and source_key like 'mark:%:' || challenge_id || ':' || characters[1]
 select count(*) = 0 from inbox_mail
 select count(*) = 0 from inbox_parked_events

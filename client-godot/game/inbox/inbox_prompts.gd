@@ -19,6 +19,8 @@ signal summary_changed(summary: Dictionary)
 @export var daily_headline_text: String = InboxWords.DAILY_HEADLINE
 @export var headline_text: String = InboxWords.HEADLINE
 @export var defeat_text: String = InboxWords.DEFEAT
+## Spec read-optimization RS24: a reward paid to one character ("Defeat The Lich with Vlad").
+@export var with_text: String = InboxWords.WITH
 @export var tier_text: String = InboxWords.TIER
 
 var ctx: UIContext
@@ -89,7 +91,7 @@ func queue() -> UINoticeQueue:
 ## The words a notice uses (the exports above).
 func words() -> Dictionary:
 	return {"weekly": weekly_headline_text, "daily": daily_headline_text, "headline": headline_text, "defeat": defeat_text,
-		"tier": tier_text}
+		"with": with_text, "tier": tier_text}
 
 
 func _set_summary(summary: Dictionary) -> void:

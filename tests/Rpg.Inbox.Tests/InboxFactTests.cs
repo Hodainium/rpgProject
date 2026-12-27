@@ -84,43 +84,72 @@ public class InboxFactTests(StackFixture stack)
         Assert.Equal(1L, await factory.ScalarAsync<long>("SELECT count(*) FROM inbox_mail WHERE player_id = $1", player));
     }
 
-    /// <summary>F7, I7: a battle's later mark (another member) adds its gems to the prompt and shows it again once acknowledged.</summary>
+    /// <summary>
+    /// RS24 (spec read-optimization), I7: a party of four with one mark already earned is paid three times: three prompts, each with
+    /// its character and gems, whether the facts come in one batch or split over two, and the same ones after a repeat.
+    /// </summary>
+    [Theory]
+    [InlineData(3)]
+    [InlineData(1)]
+    public async Task APartysMarks_OnePromptEach(int firstBatch)
+    {
+        await using var factory = await MigratedAsync(stack);
+        var (client, player) = factory.Player("party-" + Guid.NewGuid().ToString("N"));
+        FactMessage[] marks =
+        [
+            Mark(player, "b1", "boss.lich", 30, character: "warrior"), Mark(player, "b1", "boss.lich", 30, character: "cleric"),
+            Mark(player, "b1", "boss.lich", 20, character: "vampire"),
+        ];
+
+        await factory.HandleAsync(marks[..firstBatch]);
+        await factory.HandleAsync(marks[firstBatch..]);
+        var repeated = await factory.HandleAsync(marks);
+
+        Assert.All(repeated, result => Assert.Equal(InboxResults.Duplicate, result));
+        var prompts = (await client.GetInboxSummaryAsync(Ct)).Prompts;
+        Assert.Equal([("warrior", 30, 1L), ("cleric", 30, 1L), ("vampire", 20, 1L)],
+            prompts.Select(p => (p.CharacterId!, p.Gems, p.Version)));
+        Assert.All(prompts, p => Assert.Equal("boss.lich", p.ChallengeId));
+    }
+
+    /// <summary>F7, F23 (RS24): a later mark of the battle makes a prompt of its own; an acknowledged one stays acknowledged.</summary>
     [Fact]
-    public async Task LateMark_AddsAndShowsAgain()
+    public async Task ALateMark_LeavesAnAcknowledgedPromptAlone()
     {
         await using var factory = await MigratedAsync(stack);
         var (client, player) = factory.Player("late-" + Guid.NewGuid().ToString("N"));
         await factory.HandleAsync(Mark(player, "b1", "boss.lich", 30));
-        var prompt = Assert.Single((await client.GetInboxSummaryAsync(Ct)).Prompts);
-        await client.AckInboxPromptsAsync(new([new(prompt.Id, prompt.Version)]), Ct);
-        Assert.Empty((await client.GetInboxSummaryAsync(Ct)).Prompts);
+        var shown = Assert.Single((await client.GetInboxSummaryAsync(Ct)).Prompts);
 
-        var results = await factory.HandleAsync(Mark(player, "b1", "boss.lich", 20, character: "cleric"));
+        var results = await factory.HandleAsync(Mark(player, "b1", "boss.lich", 20, character: "cleric"));   // before the OK
+        await client.AckInboxPromptsAsync(new([new(shown.Id, shown.Version)]), Ct);
 
-        Assert.Equal([InboxResults.Added], results);
-        var again = Assert.Single((await client.GetInboxSummaryAsync(Ct)).Prompts);
-        Assert.Equal((prompt.Id, 50, prompt.Version + 1), (again.Id, again.Gems, again.Version));
+        Assert.Equal([InboxResults.Prompt], results);
+        var waiting = Assert.Single((await client.GetInboxSummaryAsync(Ct)).Prompts);
+        Assert.Equal(("cleric", 20), (waiting.CharacterId, waiting.Gems));
+        Assert.NotEqual(shown.Id, waiting.Id);
     }
 
     /// <summary>
-    /// Review (optimistic concurrency): a mark lands between the summary read and the player's OK. The ack names the version it
-    /// showed, so it acknowledges nothing; the prompt stays waiting with the new total, and the ack of that version clears it.
+    /// RS24: a prompt from before it that adds up several characters keeps its total and names none; one that counts a single
+    /// character names it. A stale ack (optimistic concurrency) still leaves a prompt waiting.
     /// </summary>
     [Fact]
-    public async Task AStaleAck_LeavesTheChangedPromptWaiting()
+    public async Task AnOldSummedPrompt_KeepsItsTotal()
     {
         await using var factory = await MigratedAsync(stack);
-        var (client, player) = factory.Player("stale-" + Guid.NewGuid().ToString("N"));
-        await factory.HandleAsync(Mark(player, "b1", "boss.lich", 30));
-        var shown = Assert.Single((await client.GetInboxSummaryAsync(Ct)).Prompts);
+        var (client, player) = factory.Player("old-" + Guid.NewGuid().ToString("N"));
+        await factory.ExecuteAsync($"""
+            INSERT INTO inbox_prompts (player_id, kind, challenge_id, weekly, gems, source_key, created_at, characters, version)
+            VALUES ('{player}', 'challenge_reward', 'boss.lich', false, 75, 'mark:b1:boss.lich', now(), ARRAY['warrior','cleric','vampire'], 3),
+                   ('{player}', 'challenge_reward', 'boss.rat', false, 10, 'mark:b2:boss.rat', now(), ARRAY['warrior'], 1)
+            """);
 
-        await factory.HandleAsync(Mark(player, "b1", "boss.lich", 20, character: "cleric"));   // another member's mark, before the OK
-        await client.AckInboxPromptsAsync(new([new(shown.Id, shown.Version)]), Ct);
+        var prompts = (await client.GetInboxSummaryAsync(Ct)).Prompts;
 
-        var waiting = Assert.Single((await client.GetInboxSummaryAsync(Ct)).Prompts);
-        Assert.Equal(50, waiting.Gems);
-        await client.AckInboxPromptsAsync(new([new(waiting.Id, waiting.Version)]), Ct);
-        Assert.Empty((await client.GetInboxSummaryAsync(Ct)).Prompts);
+        Assert.Equal([(75, null), (10, "warrior")], prompts.Select(p => (p.Gems, p.CharacterId)));
+        await client.AckInboxPromptsAsync(new([new(prompts[0].Id, 2), new(prompts[1].Id, 1)]), Ct);
+        Assert.Equal(prompts[0].Id, Assert.Single((await client.GetInboxSummaryAsync(Ct)).Prompts).Id);
     }
 
     /// <summary>
@@ -164,8 +193,8 @@ public class InboxFactTests(StackFixture stack)
 
     /// <summary>
     /// F26, I7: the prompt is idempotent by its own data. A mark handled again after the retention pass removed its processed row
-    /// (an offset reset, a replayed topic) adds nothing, because its character is counted already; another character's mark still
-    /// adds. (Direct calls carry no watermark; the watermark's own test is InboxWatermarkTests.)
+    /// (an offset reset, a replayed topic) adds nothing, because its key names its character; another character's mark makes a
+    /// prompt of its own. (Direct calls carry no watermark; the watermark's own test is InboxWatermarkTests.)
     /// </summary>
     [Fact]
     public async Task AMarkReplayedAfterTheSweep_AddsNothing()
@@ -180,9 +209,9 @@ public class InboxFactTests(StackFixture stack)
         var replayed = await factory.HandleAsync(warrior, Mark(player, "b1", "boss.lich", 25, character: "cleric"));
 
         Assert.Equal(1, pass.Count("processed_events", RetentionResults.Deleted));
-        Assert.Equal([InboxResults.Duplicate, InboxResults.Added], replayed);
-        Assert.Equal(55, await factory.ScalarAsync<int>("SELECT gems FROM inbox_prompts WHERE player_id = $1", player));
-        Assert.Equal(2L, await factory.ScalarAsync<long>("SELECT version FROM inbox_prompts WHERE player_id = $1", player));
+        Assert.Equal([InboxResults.Duplicate, InboxResults.Prompt], replayed);
+        Assert.Equal(2L, await factory.ScalarAsync<long>("SELECT count(*) FROM inbox_prompts WHERE player_id = $1 AND version = 1", player));
+        Assert.Equal(55L, await factory.ScalarAsync<long>("SELECT sum(gems) FROM inbox_prompts WHERE player_id = $1", player));
     }
 
     /// <summary>2.1: refunds, admin grants, challenge grants and the other economy facts make nothing.</summary>

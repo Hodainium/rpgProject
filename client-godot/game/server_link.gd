@@ -432,7 +432,7 @@ func abandon_run(run_id: String) -> Dictionary:
 ## How often an ack, read or delete is tried before giving up (each try waits the link's backoff); the next summary shows the truth.
 var inbox_retry_attempts: int = 6
 ## Spec player-inbox 2.4: the prompts acknowledged in this session (id → the version acknowledged), so a prompt is not shown
-## twice while its ack is still being retried. A prompt shown again with a higher version (a late mark, F23) is shown.
+## twice while its ack is still being retried. A prompt with a higher version than the one acknowledged is shown.
 var inbox_acked: Dictionary = {}
 
 

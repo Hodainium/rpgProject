@@ -47,7 +47,8 @@ public class InboxConsumerTests(StackFixture stack)
         await Eventually.TrueAsync(async () => Volatile.Read(ref kills) >= 2
                                                && await CountAsync(factory, "SELECT count(*) FROM inbox_processed_events") == 3,
             "the batch read again");
-        Assert.Equal(50, await factory.ScalarAsync<int>("SELECT gems FROM inbox_prompts WHERE player_id = $1", player));
+        Assert.Equal(2L, await CountAsync(factory, "SELECT count(*) FROM inbox_prompts"));
+        Assert.Equal(50L, await factory.ScalarAsync<long>("SELECT sum(gems) FROM inbox_prompts WHERE player_id = $1", player));
         Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM inbox_mail"));
         Assert.Equal(0L, await CountAsync(factory, "SELECT count(*) FROM inbox_parked_events"));
     }
