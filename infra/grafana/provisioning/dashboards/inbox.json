@@ -115,7 +115,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (result) (rate(rpg_inbox_facts_total{result=~\"prompt|added|mail|claimed\"}[5m])) * 60",
+          "expr": "sum by (result) (rate(rpg_inbox_facts_total{result=~\"prompt|mail|claimed\"}[5m])) * 60",
           "legendFormat": "{{result}}"
         },
         {

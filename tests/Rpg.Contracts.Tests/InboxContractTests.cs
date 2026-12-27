@@ -29,6 +29,7 @@ public class InboxContractTests
     public static TheoryData<string, object> Goldens() => new()
     {
         { "inbox-prompt-boss.json", BossPrompt },
+        { "inbox-prompt-character.json", BossPrompt with { Id = 43, Gems = 25, Version = 1, CharacterId = "demo.character.vampire" } },
         { "inbox-prompt-tier.json", TierPrompt },
         { "inbox-prompt-daily.json", TierPrompt with { ChallengeId = "challenge/daily.keys_found", Tier = 1, TierCount = 1, Gems = 100, Daily = true } },
         { "inbox-mail-gift.json", GiftMail },
@@ -72,6 +73,7 @@ public class InboxContractTests
         var prompt = JsonSerializer.Serialize(BossPrompt, RpgJson.Options);
         Assert.DoesNotContain("tier", prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("daily", prompt, StringComparison.Ordinal);   // daily-challenges DC8: older goldens byte-identical
+        Assert.DoesNotContain("characterId", prompt, StringComparison.Ordinal);   // read-optimization RS24: a prompt from before it
         var mail = JsonSerializer.Serialize(TextMail, RpgJson.Options);
         Assert.DoesNotContain("giftId", mail, StringComparison.Ordinal);
         Assert.DoesNotContain("readAt", mail, StringComparison.Ordinal);

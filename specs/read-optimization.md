@@ -1,7 +1,7 @@
 # Spec: read-optimization: cheaper player reads, and one Redis per service
 
 Slice 7e (roadmap "Next up"), a slice of its own; until 2026-12-26 it was 8a `redis-per-service`, the first part of 8 `load-and-chaos`. Status: **📝 approved (user, 2026-12-26), rewritten that
-day (Runs without Redis, the stairs only read: PR 1) and approved again. PRs 1, 2 and 3 are merged (#207, #208, #209, 2026-12-26); PR 4 is approved and built (2026-12-27); the rest is not. Each PR is approved on its own before its code (section 7).**
+day (Runs without Redis, the stairs only read: PR 1) and approved again. PRs 1 to 4 are merged (#207, #208, #209, 2026-12-26; #212, 2026-12-27); PR 5 is approved and built (2026-12-27); the rest is not. Each PR is approved on its own before its code (section 7).**
 Replaces `economy-split` E17 (Economy's caches in the shared Redis), `run-completion` 3.2 (the summary's change counter), `server-authority` 3.6 and `run-verify` 3.5 (Runs' caches) and when
 `server-authority` 2.1 stores a floor's seed, `settlement-outbox` 2.4 and 3.5 (the wallet's cache and `Recent`) and the gauges of `card-collection`, `pack-shop` and `player-auth` 5 that count every player's rows; changes `player-inbox` I7 (one pop-up per battle and challenge), I9 (the poll's interval).
 
@@ -36,7 +36,7 @@ each. The main menu's inbox poll reads a stored count. Migrations in Runs (one i
 | RS21 | Whole-table counts for Grafana | **`rpg_cards_owned`, `rpg_packs_owned` and `rpg_players` go**, with their counts and charts (user, 2026-12-26) | Economy counts every card and pack of every player each 15 s, Runs every player each 30 s, on the databases that serve players; no alert or game code reads them. What players own and how many there are is Analytics' subject: its `players` table has a row per account. Its dashboard shows no total today; a tile can be added there when one is wanted |
 | RS22 | "Has this player opened this pack type before?" | **Index `pack_openings (player_id, pack_id)`, in place of `(player_id, created_at)`** (user, 2026-12-26) | Asked for every pack type with pity when the collection loads and at each opening. Today a "no" reads all of the player's openings, which are never deleted. No query uses the date, so writes cost the same |
 | RS23 | The count of dead-lettered steps | **Partial index `run_steps_dead ON run_steps (run_id) WHERE status = 'Pending' AND dead_lettered_at IS NOT NULL`** (user, 2026-12-26) | `BattleVerifyMonitor` counts them every 30 s for the alert on `rpg_verify_dlq_messages` (a player may be stuck), and the redrive looks them up the same way. The answer is normally 0, but no index covers these rows (`run_steps_pending` leaves them out). A healthy step never enters it, so uploads cost the same |
-| RS24 ⚠ | A boss reward's pop-ups | **One pop-up per character, never added up** (user, 2026-12-26): "Defeat The Lich with Vlad", with that character's gems. The same for every challenge paid per character. Replaces `player-inbox` I7 | Each is a reward of its own: a character earns it once. A pop-up never changes after it is written, so none can show an old total. The cost: a party of four new characters clicks OK four times per boss ("1 of 4") |
+| RS24 ⚠ | A boss reward's pop-ups | **One pop-up per character, never added up** (user, 2026-12-26): "Defeat The Lich with Vlad", with that character's gems. The same for every challenge paid per character. Replaces `player-inbox` I7 | Each is a reward of its own: a character earns it once. A pop-up never changes after it is written, so none can show an old total. The cost: a party of four new characters gets four pop-ups per boss ("1 of 4"), or one click on "OK to all (4)", which shows while more than three wait |
 | RS25 | The card collection | **The game keeps the last collection in memory; the server answers "nothing changed" when its stamp still fits** (user, 2026-12-26), 2.10. No Redis | A collection belongs to one player, so a copy in the game saves the same queries as one in Redis, and the download too. A TTL alone would hide cards just opened. How slow the read is has not been measured; slice 8 does |
 
 ### Settled in the review
@@ -53,6 +53,11 @@ each. The main menu's inbox poll reads a stored count. Migrations in Runs (one i
   (4) `CatalogCache` stays as it is until PR 4, so the shared `RedisConnection` carries `DatabaseForWriteAsync` until then.
   (5) `tools/analytics_image_check.sh` loses its Redis address.
 - 2026-12-27, before PR 4's code (user): (1) after each fill of Redis, Postgres is asked whether the revision is still the newest (2.4, F18); (2) a (re)connect closes the breaker at once, so the refill that follows is not skipped. After the review: (3) entries newer than Postgres are overwritten (F8).
+- 2026-12-27, before PR 5's code (user): (1) a pop-up from before it that counts a single character gets the new words, one that counts several keeps its own; (2) the `added` result of
+  `rpg_inbox_facts_total` goes, nothing can produce it any more; (3) a mark counted in a pop-up from before it has the old key, so a replay that both the watermark and the processed rows miss shows it once more
+  (no gems move): accepted, no permanent check for it.
+- 2026-12-27, after PR 5's review (user): **PR 6 raises the pop-ups sent at once from 20 to 100** (`InboxStore.MaxPrompts`, as many as one acknowledgement takes). One per character, a first
+  full clear with four new characters can earn about 40: with 20, "OK to all (20)" clears half and the rest come at a later poll. Until PR 6 the 20 stays.
 - 2026-12-23: what only dev tools or tests read is not cached (RS8).
 - 2026-12-26: the stairs (RS14), Analytics off Redis (RS15), the wallet's history out and no wallet cache (RS16, RS3), no Redis for Challenges (RS2), no
   cache for `/runs/current` (RS7), the `reads` bucket (RS10), the inbox's stored counts, slower poll and `MailTotal` (RS17-RS19), the pack count (RS20), the whole-table counts (RS21), two indexes (RS22, RS23), one pop-up per character (RS24),
@@ -170,7 +175,7 @@ InboxPrompts   GET /api/v1/inbox/summary          at once, every 15 s for 2 min,
 Inbox          SELECT … FROM inbox_counts WHERE player_id = $1        no row: zeros, version 0
 
 InboxPrompts   promptsWaiting > 0, and version differs from the one last loaded
-               → GET /api/v1/inbox/prompts        at most 20, oldest first → shown in the queue
+               → GET /api/v1/inbox/prompts        at most 100, oldest first → shown in the queue
                a failed load keeps the old version, so the next poll tries again
 
 a change       tx: write the rows
@@ -375,7 +380,7 @@ Approving this spec, or an earlier PR, does not approve the next one. A PR the u
 | 3 | `feat/separate-redis` | Analytics off Redis (RS15); the gateway and Economy instances, the shared `RedisConnection`, scripts, exporter, `RedisDown`, the Overview's per-service panels. Full e2e batch |
 | 4 | `feat/catalog-cache` | `VersionedCache`, breaker, metrics; Economy's `catalog_revision`; the catalogs versioned, overwritten by a publish, without a TTL, one shared read when cold (2.4); `CatalogCache` out; the Economy cache panels |
 | 5 | `feat/prompt-per-character` | No Redis needed: one pop-up per character (RS24): Inbox's fact handler, the contract, the client's words |
-| 6 | `feat/inbox-counts` | No Redis needed: Inbox migration 0005, the stored counts and `GET /inbox/prompts` (RS17), the slower poll (RS18), `MailTotal` out (RS19); the Inbox rows of the docs |
+| 6 | `feat/inbox-counts` | No Redis needed: Inbox migration 0005, the stored counts and `GET /inbox/prompts` (RS17), at most 100 pop-ups at once, the slower poll (RS18), `MailTotal` out (RS19); the Inbox rows of the docs |
 | 7 | `feat/collection-copy` | No Redis needed: the collection's stamp and 304 in Economy, the copy in the game (RS25) |
 
 Each PR updates the docs it makes stale (system map, README, the `CLAUDE.md` rows and its Redis bullet). In PR 2, Economy is deployed before the client (RS20). PR 1 needs no

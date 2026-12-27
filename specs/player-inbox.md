@@ -14,15 +14,15 @@ settlement transaction and published no events; the design history is in section
 | I3 | Where they come from | **Facts from the service that owns them.** 4e: one consumer group **`rpg-inbox-economy` on `economy.facts`**: a boss's completion marks (`GemsCredited`, reason `completion_mark`) become a prompt; a gift sent by an operator (`GiftSent`, new) becomes mail; a claimed gift (`GemsCredited`, reason `gift_claim`, new) marks its mail claimed. 4j adds **`rpg-inbox-challenges` on `challenge.facts`** (`ChallengeCompleted` → a prompt). Text-only mail comes from the Inbox's own admin endpoint | Only Economy knows what was paid or held; only Challenges knows a tier was completed (target architecture rule "each fact comes from the service that owns it"). |
 | I4 | Challenge rewards are granted, mail is claimed | **A challenge's gems are in the wallet before its prompt exists** (paid by Economy from verified facts, 4h; 4j's grants). **A gift's gems are held by Economy until the player claims them** (user, 2026-12-09): Economy records an unclaimed gift when an operator sends it; **Claim** (one message) or **Claim all** asks Economy to pay it; the claim is exactly once in Economy's database | The money decision stays in the service that owns the money: the amount is fixed in Economy when the gift is sent, so neither the client nor the Inbox can name or change it; the Inbox only shows it. |
 | I5 | The claim path | **The client claims at Economy, through the API's `EconomyProxy`:** `POST /api/v1/economy/gifts/claim {giftIds}`. Economy pays each unclaimed gift of the caller in one transaction (ledger reason `gift_claim`, wallet, `GemsCredited` with the new `GiftId`) and answers the new balance at once. **The Inbox learns it from that `GemsCredited`** and marks the mail claimed (about a second later); the client shows it claimed from Economy's answer meanwhile | The player gets an immediate answer from the owner of the money; the Inbox stays a consumer (no service-to-service call, no new service role). **Considered:** the Inbox calling Economy's internal endpoint (a synchronous hop and a service role for the Inbox, with the Inbox able to ask for payments); the Inbox holding the amount (the Inbox could then mint gems). |
-| I6 | What a prompt says | **Only the challenge completed, whether it is weekly, and the reward** (user, 2026-12-09): the headline **"WEEKLY COMPLETED!"** for a weekly challenge (the fact's cycle key is an ISO week, `2026-W49`), otherwise **"CHALLENGE COMPLETED!"**; the challenge's display name from content (a boss's mark `boss/lich` → "Defeat The Lich"; a 4j tier → "Slime Slayer · Tier III"); "You were rewarded ◆ N gems"; "1 of N" top right and **nothing top left**. No "your run was verified", no summary of who did what, no "Boss defeated" | Verification is a system detail, not player-facing. The client words prompts from ids, so the text lives in content; the server stores ids and amounts, never prose, for prompts. |
-| I7 | Grouping | A boss battle pays one completion mark per party character (one `GemsCredited` each). **One prompt per (battle, challenge)**: the first fact creates it, the next ones of the same battle and challenge add their gems (`source_key` `mark:{battleId}:{challengeId}`) | One prompt "Defeat The Lich · 75 gems", not three of 25. Economy writes a battle's marks in one transaction and publishes them in order on one partition (keyed by player), so they almost always land in one batch; a late one adds to the prompt and un-acknowledges it (it shows again with the new total, F7). Every change raises the prompt's `version`; the ack names the version the player saw, so an OK given while a late mark lands acknowledges nothing (optimistic concurrency, review 2026-12-09). |
+| I6 | What a prompt says | **Only the challenge completed, whether it is weekly, and the reward** (user, 2026-12-09): the headline **"WEEKLY COMPLETED!"** for a weekly challenge (the fact's cycle key is an ISO week, `2026-W49`), otherwise **"CHALLENGE COMPLETED!"**; the challenge's display name from content (a boss's mark `boss/lich` → "Defeat The Lich with Vlad", the character it is for, since `read-optimization` RS24; a 4j tier → "Slime Slayer · Tier III"); "You were rewarded ◆ N gems"; "1 of N" top right and **nothing top left**. No "your run was verified", no summary of who did what, no "Boss defeated" | Verification is a system detail, not player-facing. The client words prompts from ids, so the text lives in content; the server stores ids and amounts, never prose, for prompts. |
+| I7 | One prompt per character | A boss battle pays one completion mark per party character (one `GemsCredited` each). **One prompt per (battle, challenge, character), never added up** (user, 2026-12-26, spec `read-optimization` RS24; until then one per battle and challenge, with the party's gems summed): `source_key` `mark:{battleId}:{challengeId}:{characterId}` | Each is a reward of its own: a character earns it once. A prompt never changes after it is written but by its acknowledgement, so none can show an old total. The ack still names the `version` the player saw; it is 1 for every prompt since. A prompt from before that counts several characters keeps its total and its old words. |
 | I8 | Counting starts with the slice | **`inbox_cutover` row written by the first migration**; a **completion mark** that occurred before it makes nothing (`before_cutover`). **Gift facts (`GiftSent`, `gift_claim`) are never skipped** (user, 2026-12-09) | The new groups read `economy.facts` from the earliest offset (kept forever); without the cutover every player would get every reward since 4h as a prompt. Gifts start with 4e, and a skipped `GiftSent` would leave its gems held with no way to claim them (a gift sent before the Inbox's first migration, or a rebuilt database). |
 | I14 | What the Inbox owns | **A projection for prompts and gifts; the owner of text mail and of read, acknowledged and deleted state** (user, 2026-12-09). Its database is **backed up, not rebuilt**. A rebuild from `economy.facts` restores every gift's mail in its claim state (a claimed gift stays claimed) and no prompt from before its cutover; it loses text mail and brings deleted gift mail back unread | Being explicit about which data is derived and which is owned: text mail and the player's read and delete actions are no one else's facts, so making them facts would only move the problem. |
 | I9 | When the game reads | On every main-menu activation online, **and every 15 s while the main menu stays active online** (`GET /api/v1/inbox/summary`: the waiting prompts and the mail count). Polling, as everywhere (SignalR dropped, user 2026-11-28) | A reward is paid seconds after a battle is verified; a player back on the menu sees its prompt when it lands, without a "Verifying the run…" wait (Q2). |
 | I10 | The Inbox button | **"Inbox (n)"** while n mail messages are unread or unclaimed, "Inbox" otherwise, **styled exactly like "Open packs (n)"**: the theme's button text, no colour, no glow, no outline, no badge (take D, plain, user 2026-12-09) | Chosen from five takes in the demo. Prompts are not counted: they show by themselves. |
 | I11 | How the game reaches it | **Through the API, as Economy and Challenges: `InboxProxy`**, 4b's per-path forwarder: the listed paths only, never `/internal/**`; the API's auth and rate limits first; the service validates the token too and refuses service tokens (`UseServiceTokenGuard()`, 403 1304). Down: **503 1501** with a Retry-After on these paths only | One base URL and one token in the client; the inbox can be down without touching runs or the economy. |
 | I12 | Size and deletion | **100 mail messages per player** (`Inbox:MaxMail`; the screen shows "n / 100"). A new message beyond it deletes the oldest read **and claimed** one; unread or unclaimed mail is never removed by the cap. **Delete** works only on read, claimed mail (Delete read deletes all of them). Deleting is soft (`deleted_at`), so a redelivered fact never brings mail back. Acknowledged prompts are kept 30 days (`Inbox:PromptRetention`) and `inbox_processed_events` rows 7 days (`Inbox:ProcessedRetention`), then deleted by the shared retention job (spec `data-retention` DR11; was the monitor's sweep). **Since `data-retention` DR15 every mail is deleted 30 days after it was sent (`Inbox:MailExpiry`), read or not, claimed or not; a gift not claimed by then expires in Economy (409 1705)** | Bounded storage; nothing the player has not read or claimed is lost. |
-| I15 | Idempotent by the data, not by a table | **Every write is idempotent by its own key** (user, 2026-12-09): mail by `(player_id, source_key)`, a claim by "claimed if not yet", **a prompt by the characters it counts** (`characters`: Economy pays one mark per character per battle and challenge, 4h, so a mark of a counted character adds nothing). `inbox_processed_events` is only a shortcut that skips a redelivered fact early, so it can be swept | Correctness from the data model, not from a table nobody may ever clean; a fact replayed after any offset reset still counts once (F26). If Economy ever paid two marks for one character and battle, the prompt would show too few gems, never too many; the wallet is Economy's either way. |
+| I15 | Idempotent by the data, not by a table | **Every write is idempotent by its own key** (user, 2026-12-09): mail by `(player_id, source_key)`, a claim by "claimed if not yet", **a prompt by its battle, challenge and character** (its `source_key`, I7: Economy pays one mark per character per battle and challenge, 4h). `inbox_processed_events` is only a shortcut that skips a redelivered fact early, so it can be swept | Correctness from the data model, not from a table nobody may ever clean; a fact replayed after any offset reset still counts once (F26). If Economy ever paid two marks for one character and battle, the second would show no prompt, never one too many; the wallet is Economy's either way. |
 | I13 | Redis | **None.** One indexed read per menu visit and poll | The roadmap's Redis plan has no row for the inbox; nothing here is hot. |
 
 **Not in this slice:** prompts or mail from run facts (a rollback, an operator reject: later, Q3); broadcasts to all players
@@ -69,8 +69,7 @@ Inbox consumer (FactConsumerHost<InboxFactsHandler>, batches ≤ 500 or 100 ms),
     a completion mark with OccurredAt < inbox_cutover → skip (before_cutover; checked before its fields, I8)
     INSERT inbox_processed_events (event_id, group_name) ON CONFLICT DO NOTHING → 0 rows: duplicate, skip
     by the table below:
-      prompt → UPSERT inbox_prompts ON (player_id, source_key): new → INSERT; exists and the character not counted yet →
-               gems += amount, characters += character, acked_at = NULL, version + 1 (I7); counted → duplicate (I15)
+      prompt → INSERT inbox_prompts ON CONFLICT (player_id, source_key) DO NOTHING (0 rows: duplicate, I7, I15)
       mail   → INSERT inbox_mail ON CONFLICT DO NOTHING (0 rows: duplicate); then the cap (I12)
       claimed → UPDATE inbox_mail SET claimed_at = OccurredAt, read_at = COALESCE(read_at, OccurredAt)
                 WHERE player_id = … AND gift_id = … AND claimed_at IS NULL; no mail yet → inbox_gift_claims (F14)
@@ -80,7 +79,7 @@ commit → commit offsets
 
 | Fact (topic) | Reason | Becomes | `source_key` |
 |---|---|---|---|
-| `GemsCredited` (`economy.facts`) | `completion_mark` | **prompt** `challenge_reward`: `ChallengeId`, weekly from `CycleKey`, gems | `mark:{battleId}:{challengeId}` |
+| `GemsCredited` (`economy.facts`) | `completion_mark` | **prompt** `challenge_reward`: `ChallengeId`, `CharacterId`, weekly from `CycleKey`, gems | `mark:{battleId}:{challengeId}:{characterId}` |
 | | `gift_claim` (new) | **claimed**: the mail with that `GiftId` | |
 | | `refund`, `admin_grant`, `challenge_grant` (4j) | nothing (ignored; a 4j grant's prompt comes from `ChallengeCompleted`) | |
 | `GiftSent` (`economy.facts`, new) | | **mail** `gift`: title, body, sender, gems, `GiftId` | `gift:{giftId}` |
@@ -138,7 +137,7 @@ main menu becomes active (server mode, signed in), then every 15 s while it stay
   prompts waiting and no modal open:
      UINoticeQueue shows the first (challenge_notice) → OK → POST /api/v1/inbox/prompts/ack {prompts:[{id, version}]} → 204 → the next … none left
      "OK to all (n)" when more than three wait: one ack with every waiting prompt (id and version)
-     a prompt changed since the read (a late mark) is not acknowledged: the next summary shows it with its total
+     a prompt changed since the read is not acknowledged (no fact changes one since `read-optimization` RS24)
      (no wallet read: the main menu shows no gems; the screens that do read the wallet when they open; decided 2026-12-09)
   the Inbox button reads "Inbox (mailWaiting)", or "Inbox" (as "Open packs (n)")
 offline / local mode: no reads; the Inbox button shows the offline text ("You must be online to read your inbox.")
@@ -172,7 +171,7 @@ namespace Rpg.Contracts.Inbox;
 public sealed record InboxPromptDto(long Id, string ChallengeId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Tier,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? TierCount,
-    bool Weekly, int Gems, DateTimeOffset CreatedAt, long Version);
+    bool Weekly, int Gems, DateTimeOffset CreatedAt, long Version);   // and Daily (daily-challenges DC8), CharacterId (read-optimization RS24)
 
 /// <summary>A mail message. GiftId and Gems only when gems are attached; ClaimedAt once Economy paid them.</summary>
 public sealed record InboxMailDto(long Id, string Sender, string Title, string Body, int Gems,
@@ -240,8 +239,8 @@ CREATE TABLE inbox_prompts (
   challenge_id text NOT NULL, tier int, tier_count int, weekly boolean NOT NULL,
   gems int NOT NULL CHECK (gems >= 0), source_key text NOT NULL,
   created_at timestamptz NOT NULL, acked_at timestamptz,
-  version bigint NOT NULL DEFAULT 1,               -- raised by every change; the ack names it (I7)
-  characters text[] NOT NULL DEFAULT '{}',      -- the characters whose marks are counted (I15)
+  version bigint NOT NULL DEFAULT 1,               -- the ack names it (I7)
+  characters text[] NOT NULL DEFAULT '{}',      -- the one character (I7); several only before RS24
   UNIQUE (player_id, source_key));
 CREATE INDEX inbox_prompts_waiting ON inbox_prompts (player_id, id) WHERE acked_at IS NULL;
 
@@ -384,7 +383,7 @@ compatible. Analytics (4k) reads `GiftSent` later.
 | F4 | Kafka down while rewards are paid or gifts claimed (**acceptance 3**) | facts wait in Economy's outbox; once it is back each prompt appears once and each claimed mail turns claimed | e2e `inbox_kafka_down` |
 | F5 | Redis flushed (**acceptance 4**) | the Inbox has none; Economy's wallet cache rebuilds from Postgres (4h F22) | none new |
 | F6 | A tampered battle (**acceptance 5**) | rejected 2002 as today; never verified, never paid, no prompt | e2e `inbox_rewards` checks no prompt for it |
-| F7 | A battle's marks split across two batches, the first prompt already acknowledged | the second adds its gems and un-acknowledges it: it shows again with the total | `LateMark_AddsAndShowsAgain` |
+| F7 | A battle's marks split across two batches, the first prompt already acknowledged | the second makes a prompt of its own; the acknowledged one stays acknowledged (I7) | `APartysMarks_OnePromptEach`, `ALateMark_LeavesAnAcknowledgedPromptAlone` |
 | F8 | The Inbox database down | the consumer pauses and retries, never parks (4b G8); the read API answers 503 1501; claims still work (Economy) | `DatabaseDown_IsNeverParked` |
 | F9 | The Inbox service down | 503 1501 on its paths only: no prompts, plain "Inbox"; facts wait on `economy.facts` (lag, the alert) | `ProxyAnswers503_WhenInboxDown`, client `test_inbox_unavailable` |
 | F10 | Economy down when Claim is pressed | 503 1501; nothing claimed; press again | `ClaimWhileEconomyDown_ChangesNothing` |
@@ -400,10 +399,10 @@ compatible. Analytics (4k) reads `GiftSent` later.
 | F20 | A gift above `EconomyGrants:MaxAmount` | 400 1703, nothing held | `GiftOverCap_Is400` |
 | F21 | A prompt ack lost | retried; at most shown again in a later session | client `test_inbox_prompts` |
 | F22 | A service client's token on a player path | 403 1304 | `AServiceClientsToken_IsRefused` |
-| F23 | A late mark lands between the summary read and the player's OK | the ack names the old version and acknowledges nothing; the prompt shows again with its total | `AStaleAck_LeavesTheChangedPromptWaiting` |
+| F23 | A late mark lands between the summary read and the player's OK | it is a prompt of its own, so the OK acknowledges the one shown and the new one waits (I7); an ack that names an old version still acknowledges nothing | `ALateMark_LeavesAnAcknowledgedPromptAlone`, `AnOldSummedPrompt_KeepsItsTotal` |
 | F24 | More than 100 mail waiting (unread or unclaimed: the cap never removes them) | the list pages by id (`before`); every gift can be reached and claimed | `Mail_Pages_ReachEveryMessage` |
 | F25 | The Inbox database rebuilt from `economy.facts` | claimed gifts stay claimed, held ones held, no old prompts; text mail and read and delete state are not restored (I14) | `ARebuiltDatabase_KeepsClaimedGiftsClaimed` |
-| F26 | A mark handled again after the sweep removed its processed row (an offset reset, a replayed topic) | its character is counted already: nothing added (I15) | `AMarkReplayedAfterTheSweep_AddsNothing` |
+| F26 | A mark handled again after the sweep removed its processed row (an offset reset, a replayed topic) | its key names its character: nothing added (I15). Accepted limit (user, 2026-12-27): a mark counted in a prompt from before `read-optimization` RS24 has the old key, so if the watermark misses it too it shows once more; no gems move | `AMarkReplayedAfterTheSweep_AddsNothing` |
 | F27 | A send repeated with the same request key but other gems or text | 409 1407, nothing of the call written; the same body is `alreadySent` | `GiftKeyReused_WithOtherGems_Is409`, `SendKeyReused_WithOtherText_Is409` |
 
 Acceptance 1 (F1, F3), 2 (F2), 3 (F4), 5 (F6); 4 not applicable; 6 and 7 not touched.
@@ -412,7 +411,7 @@ Acceptance 1 (F1, F3), 2 (F2), 3 (F4), 5 (F6); 4 not applicable; 6 and 7 not tou
 
 | Metric | Service | Type | Labels |
 |---|---|---|---|
-| `rpg_inbox_facts_total` | Inbox | counter | `type`, `result` = `prompt` \| `added` \| `mail` \| `claimed` \| `duplicate` \| `before_cutover` \| `ignored` \| `parked` |
+| `rpg_inbox_facts_total` | Inbox | counter | `type`, `result` = `prompt` \| `mail` \| `claimed` \| `duplicate` \| `before_cutover` \| `ignored` \| `parked` |
 | `rpg_inbox_fact_delay_seconds` | Inbox | histogram | none (fact `OccurredAt` → committed) |
 | `rpg_inbox_prompts_acked_total`, `rpg_inbox_mail_read_total`, `rpg_inbox_mail_deleted_total` | Inbox | counter | none |
 | `rpg_inbox_reads_total` | Inbox | counter | `endpoint` = `summary` \| `mail`, `result` |
@@ -437,7 +436,7 @@ outage is critical because no run can start), `InboxParked` (any parked row).
 - **UI components:** `test_ui_notice_queue` (order, "1 of N", OK to all past three, `acknowledged`), `test_reward_tile`,
   `test_message_view`, `test_mail_row` (states), and the screens built only from them (a scene check: `InboxScreen`
   inherits `menu_frame`).
-- **Inbox (`tests/Rpg.Inbox.Tests`, new; Testcontainers Postgres + Redpanda):** the mapping table row by row; grouping (I7);
+- **Inbox (`tests/Rpg.Inbox.Tests`, new; Testcontainers Postgres + Redpanda):** the mapping table row by row; one prompt per character (I7);
   F1, F2, F7-F9, F12-F14, F16-F19, F21, F22; the summary (prompts oldest first, ≤ 20; mail waiting counts unread or
   unclaimed; prompts never in the mail list); the mail list (newest first, deleted never, `max`); ack, read, delete.
 - **Economy (`tests/Rpg.EconomyApi.Tests`):** the gift send (held, `GiftSent` in the same transaction, idempotent, cap, roles);
@@ -451,8 +450,8 @@ outage is critical because no run can start), `InboxParked` (any parked row).
   read, unavailable), `test_main_menu` (the Inbox button: "Inbox (n)" and "Inbox" in the theme's button style, offline text), the console commands.
   Built (2026-12-09, confirmed by the user): all of these are functions of one file, `tests/game/test_inbox.gd`, which shares one
   fake server and its helpers; the console's waits are `inbox wait prompts|mail|claimed`.
-- **e2e (`tools/e2e.sh`, `#! inbox`):** `inbox_rewards` (a bot run beats a paid boss: one prompt with the party's gems
-  summed; `inbox ack all` clears it; it never shows in the mail list; a tampered battle adds none), `inbox_gift` (`server gift
+- **e2e (`tools/e2e.sh`, `#! inbox`):** `inbox_rewards` (a bot run beats a paid boss: one prompt per character with its gems
+  (the fixtures' party is one); `inbox ack all` clears it; it never shows in the mail list; a tampered battle adds none), `inbox_gift` (`server gift
   me 50 …`: mail with 50 to claim, the wallet unchanged; `inbox claim all`: the wallet + 50, the mail claimed; claim again:
   nothing more), `inbox_kafka_down` (F4), `inbox_down` (runs, the economy and claims go on; prompts appear after restart).
 - **Window check:** shots of the main menu with "Inbox (n)", a prompt, the mailbox before and after a claim, to

@@ -36,7 +36,7 @@ public sealed class InboxMetrics : IAuthMetrics, IFactConsumerMetrics
     {
         var meter = meterFactory.Create(MeterName);
         _facts = meter.CreateCounter<long>("rpg.inbox_facts",
-            description: "Facts the Inbox consumed, by type and result (prompt | added | mail | claimed | duplicate | before_cutover | ignored | parked).");
+            description: "Facts the Inbox consumed, by type and result (prompt | mail | claimed | duplicate | before_cutover | ignored | parked).");
         _factDelay = meter.CreateHistogram<double>("rpg.inbox_fact_delay", unit: "s",
             description: "From a fact's change (occurred-at) to its prompt or mail committed.",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 300] });
