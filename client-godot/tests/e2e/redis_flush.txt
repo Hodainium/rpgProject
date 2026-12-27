@@ -1,5 +1,7 @@
 # Spec dev-tools E3, scenario 3 (root CLAUDE.md acceptance scenario 4): Redis is flushed mid-run. Runs keeps nothing
 # there (spec read-optimization RS8); the gateway's rate limits and presence start again, and the run goes on unchanged.
+# Presence is counted every second: the default 30 s can be longer than this run, and rpg_players_online would never be set.
+#! env Monitors__Interval=00:00:01
 new fixture.character.knight,fixture.character.medic run=fixture.run.two_floors
 wait run
 server check
