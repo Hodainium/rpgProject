@@ -28,7 +28,7 @@ public sealed class RebuildFromStoreTests(StackFixture stack, TieredKafka kafka)
         var facts = golden.Count + others.Count;
         await Topics.EnsureAsync(kafka.Bootstrap, prefix, economy: true, localRetention: TimeSpan.FromSeconds(1));
         Dictionary<string, List<string>> expected;
-        await using (var live = new AnalyticsFactory(await stack.NewDatabaseAsync(), kafka.Bootstrap, prefix, redis: stack.RedisConnectionString))
+        await using (var live = new AnalyticsFactory(await stack.NewDatabaseAsync(), kafka.Bootstrap, prefix))
         {
             _ = live.Services;
             using (var producer = new ProducerBuilder<byte[], byte[]>(KafkaClients.Producer(Topics.Options(kafka.Bootstrap, prefix), "test-relay")).Build())
@@ -52,7 +52,7 @@ public sealed class RebuildFromStoreTests(StackFixture stack, TieredKafka kafka)
             await admin.DeleteGroupsAsync([.. Groups.Select(g => prefix + g)]);
         }
 
-        await using var rebuilt = new AnalyticsFactory(await stack.NewDatabaseAsync(), kafka.Bootstrap, prefix, redis: stack.RedisConnectionString);
+        await using var rebuilt = new AnalyticsFactory(await stack.NewDatabaseAsync(), kafka.Bootstrap, prefix);
         _ = rebuilt.Services;
         await ReadToTheEndAsync(prefix, facts);
 

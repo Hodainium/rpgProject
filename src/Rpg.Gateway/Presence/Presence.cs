@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Options;
 using Rpg.Contracts.Presence;
-using Rpg.Gateway.Infrastructure;
+using Rpg.Hosting.Redis;
 using Rpg.Gateway.Observability;
 using StackExchange.Redis;
 

@@ -4,13 +4,12 @@ using Rpg.Client;
 using Rpg.Contracts.Analytics;
 using Rpg.Contracts.Runs;
 using Rpg.GameServerApi.Tests.Infrastructure;
-using StackExchange.Redis;
 
 namespace Rpg.Analytics.Tests;
 
 /// <summary>
-/// Spec game-analytics G17, 3.7, F4, 6.3 "Leaderboards" and "Streaks": only verified runs enter; the boards are written on
-/// consume and rebuilt from Postgres on every refresh and on a miss; streaks follow the island rules in any order of facts.
+/// Spec game-analytics G17, 6.3 "Leaderboards" and "Streaks", and read-optimization RS15: only verified runs enter; the boards are the
+/// materialized view agg_leaderboards, current at each refresh; streaks follow the island rules in any order of facts.
 /// </summary>
 [Collection(StackCollection.Name)]
 public sealed class LeaderboardTests(StackFixture stack)
@@ -21,19 +20,22 @@ public sealed class LeaderboardTests(StackFixture stack)
     /// A factory with the consumer off and no topics of its own (the projector is driven directly): the shared broker caps
     /// partitions by memory, and these tests create many factories.
     /// </summary>
-    private async Task<AnalyticsFactory> FactoryAsync(string? redis = null)
+    private async Task<AnalyticsFactory> FactoryAsync()
     {
         var settings = new Dictionary<string, string?> { ["Analytics:ConsumerEnabled"] = "false" };
-        var factory = new AnalyticsFactory(await stack.NewDatabaseAsync(), stack.KafkaBootstrap, $"a{Guid.NewGuid():N}.", settings,
-            redis ?? stack.RedisConnectionString);
+        var factory = new AnalyticsFactory(await stack.NewDatabaseAsync(), stack.KafkaBootstrap, $"a{Guid.NewGuid():N}.", settings);
         await factory.MigrateAsync();
         return factory;
     }
 
-    private static Task ProjectAsync(AnalyticsFactory factory, IEnumerable<StreamFact> facts) =>
-        factory.Projector.ProjectBatchAsync(facts.Select((f, i) => f.Message(i)).ToList(), Ct);
+    /// <summary>Projects the facts and refreshes the views, as the refresher does every 60 s.</summary>
+    private static async Task ProjectAsync(AnalyticsFactory factory, IEnumerable<StreamFact> facts)
+    {
+        await factory.Projector.ProjectBatchAsync(facts.Select((f, i) => f.Message(i)).ToList(), Ct);
+        Assert.True(await factory.RefreshAsync());
+    }
 
-    /// <summary>Each fact in a transaction of its own, as a consumer that receives them one at a time.</summary>
+    /// <summary>Each fact in a transaction of its own, as a consumer that receives them one at a time; then a refresh.</summary>
     private static async Task ProjectOneByOneAsync(AnalyticsFactory factory, IEnumerable<StreamFact> facts)
     {
         var offset = 0;
@@ -41,19 +43,12 @@ public sealed class LeaderboardTests(StackFixture stack)
         {
             await factory.Projector.ProjectBatchAsync([fact.Message(offset++)], Ct);
         }
+
+        Assert.True(await factory.RefreshAsync());
     }
 
     private static AnalyticsClient Player(AnalyticsFactory factory) =>
         new(factory.CreateClient(), TestTokens.Issue("player-" + Guid.NewGuid().ToString("N")).AccessToken);
-
-    private async Task<IDatabase> RedisAsync()
-    {
-        var multiplexer = await ConnectionMultiplexer.ConnectAsync(stack.RedisConnectionString);
-        return multiplexer.GetDatabase();
-    }
-
-    private static string Entries(LeaderboardResponse board) =>
-        string.Join(" ", board.Entries.Select(e => $"{e.Rank}:{e.RunId.ToString()[..4]}={e.Value}"));
 
     // ---- the four boards -------------------------------------------------------------------------------------------------
 
@@ -93,35 +88,51 @@ public sealed class LeaderboardTests(StackFixture stack)
         // A redelivered win counts once (the duplicate is dropped by its id, nothing is touched).
         await factory.Projector.ProjectBatchAsync(
             [runs.Stream.Facts.Single(f => f.RunId == runs.Won.RunId && f.Type == "RunVerified").Message(999)], Ct);
+        Assert.True(await factory.RefreshAsync());
         Assert.Equal(1, Assert.Single((await client.GetLeaderboardAsync(LeaderboardBoards.Clears, ct: Ct)).Entries).Value);
     }
 
-    /// <summary>
-    /// A board that exists is written on consume, before any refresh. A board that does not (never built, flushed, evicted)
-    /// is not created by a write, which would hold the batch's entries only: the next read rebuilds it whole (review fix).
-    /// </summary>
+    /// <summary>RS15: a new result shows at the next refresh, not before it.</summary>
     [Fact]
-    public async Task TheBoardsAreWrittenOnConsume_ABoardThatIsMissingIsRebuiltOnRead()
+    public async Task ANewResult_ShowsAtTheNextRefresh()
     {
         await using var factory = await FactoryAsync();
         var runs = Scenario.Build(player: Guid.NewGuid());
         bool LastVerify(StreamFact f) => f.RunId == runs.Won.RunId && f.Type == "RunVerified";
         await ProjectAsync(factory, runs.Stream.Facts.Where(f => !LastVerify(f)));
-        Assert.True(await factory.RefreshAsync());
-        var redis = await RedisAsync();
-        var key = factory.RedisKeyPrefix + "lb:";
-        Assert.Equal(1, await redis.SortedSetLengthAsync(key + "deepest-floor:all"));
-        Assert.False(await redis.KeyExistsAsync(key + "fewest-moves:all"));   // no verified win yet: empty
-
-        await ProjectAsync(factory, runs.Stream.Facts.Where(LastVerify));
-
-        Assert.Equal(2, await redis.SortedSetLengthAsync(key + "deepest-floor:all"));   // written on consume
-        Assert.False(await redis.KeyExistsAsync(key + "fewest-moves:all"));   // not created by the write
-        Assert.False(await redis.KeyExistsAsync(key + "fewest-moves:all:empty"));   // nor still marked empty
         var client = Player(factory);
+
+        await factory.Projector.ProjectBatchAsync(
+            runs.Stream.Facts.Where(LastVerify).Select((f, i) => f.Message(1000 + i)).ToList(), Ct);
+        Assert.Empty((await client.GetLeaderboardAsync(LeaderboardBoards.FewestMoves, ct: Ct)).Entries);
+
+        Assert.True(await factory.RefreshAsync());
         Assert.Equal(4, Assert.Single((await client.GetLeaderboardAsync(LeaderboardBoards.FewestMoves, ct: Ct)).Entries).Value);
-        Assert.Equal(4, Leaderboards.Value(LeaderboardBoards.FewestMoves, (await redis.SortedSetScoreAsync(key + "fewest-moves:all",
-            $"{runs.Won.Player:D}:{runs.Won.RunId:D}"))!.Value));   // rebuilt by that read
+    }
+
+    /// <summary>The view keeps the best 100 of each board and scope: the worst of 101 is left out, and a full page still answers.</summary>
+    [Fact]
+    public async Task ABoard_KeepsItsBest100()
+    {
+        await using var factory = await FactoryAsync();
+        var stream = new FactStream(DateTimeOffset.UtcNow.AddHours(-3));
+        var worst = Won(stream, Guid.NewGuid(), "warrior", moves: 2);
+        for (var i = 0; i < Leaderboards.Size; i++)
+        {
+            Won(stream, Guid.NewGuid(), "warrior");
+        }
+
+        await ProjectAsync(factory, stream.Facts);
+
+        foreach (var scope in new[] { "all", "warrior" })
+        {
+            var board = await Player(factory).GetLeaderboardAsync(LeaderboardBoards.FewestMoves, scope, Leaderboards.Size, Ct);
+            Assert.Equal(Enumerable.Range(1, Leaderboards.Size), board.Entries.Select(e => e.Rank));
+            Assert.DoesNotContain(board.Entries, e => e.RunId == worst.RunId);
+        }
+
+        Assert.Equal(Leaderboards.Size * 8L,   // four boards, two scopes
+            await ViewSnapshot.CountAsync(factory.Data, "SELECT count(*) FROM agg_leaderboards"));
     }
 
     [Fact]
@@ -137,16 +148,14 @@ public sealed class LeaderboardTests(StackFixture stack)
     }
 
     /// <summary>
-    /// Every board, the LT ones (fewest-moves) and the GT ones (deepest-floor, clears, streak): a tie goes to the entry achieved
-    /// earlier, from Redis and from Postgres alike.
+    /// Every board, lower is better (fewest-moves) or higher (deepest-floor, clears, streak): a tie goes to the entry achieved
+    /// earlier.
     /// </summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Ties_GoToTheEarlierVerifiedRun(bool redisUp)
+    [Fact]
+    public async Task Ties_GoToTheEarlierVerifiedRun()
     {
-        await using var factory = await FactoryAsync(redisUp ? null : StackFixture.Unreachable.Redis);
-        // Player ids chosen so that the member order alone would put the later run first.
+        await using var factory = await FactoryAsync();
+        // Player ids chosen so that their order alone would put the later run first.
         var early = Guid.Parse("ffffffff-0000-4000-8000-000000000001");
         var late = Guid.Parse("00000000-0000-4000-8000-000000000002");
         var stream = new FactStream(DateTimeOffset.UtcNow.AddHours(-3));
@@ -170,15 +179,12 @@ public sealed class LeaderboardTests(StackFixture stack)
     }
 
     /// <summary>
-    /// Entries of the same value achieved in the same second share a Redis score: Redis orders them by member and Postgres by
-    /// the same keys, so the lower player id ranks first on both paths, whatever the microseconds say.
+    /// Entries of the same value achieved in the same second: the lower player id ranks first, whatever the microseconds say.
     /// </summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ATieInTheSameSecond_GoesToTheLowerPlayerId_WhetherRedisIsUpOrDown(bool redisUp)
+    [Fact]
+    public async Task ATieInTheSameSecond_GoesToTheLowerPlayerId()
     {
-        await using var factory = await FactoryAsync(redisUp ? null : StackFixture.Unreachable.Redis);
+        await using var factory = await FactoryAsync();
         var low = Guid.Parse("00000000-0000-4000-8000-00000000000a");
         var high = Guid.Parse("ffffffff-0000-4000-8000-00000000000b");
         var stream = new FactStream(DateTimeOffset.UtcNow.AddHours(-3));
@@ -197,7 +203,7 @@ public sealed class LeaderboardTests(StackFixture stack)
             await command.ExecuteNonQueryAsync(Ct);
         }
 
-        Assert.True(await factory.RefreshAsync());   // rebuilds the boards from Postgres
+        Assert.True(await factory.RefreshAsync());
         var client = Player(factory);
         foreach (var board in LeaderboardBoards.All)
         {
@@ -220,63 +226,6 @@ public sealed class LeaderboardTests(StackFixture stack)
         Assert.Equal([2L, 5L, 7L], (await client.GetLeaderboardAsync(LeaderboardBoards.FewestMoves, ct: Ct)).Entries.Select(e => e.Value));
         var clears = (await client.GetLeaderboardAsync(LeaderboardBoards.Clears, ct: Ct)).Entries;
         Assert.Equal([(a, 2L), (b, 1L)], clears.Select(e => (e.PlayerId, e.Value)));
-    }
-
-    // ---- F4: rebuilt from Postgres ---------------------------------------------------------------------------------------
-
-    [Fact]
-    public async Task RedisFlushed_TheBoardsRebuildIdentical_AndAWrongEntryIsCorrectedByTheNextRefresh()
-    {
-        await using var factory = await FactoryAsync();
-        var runs = Scenario.Build(player: Guid.NewGuid());
-        await ProjectAsync(factory, runs.Stream.Facts);
-        Assert.True(await factory.RefreshAsync());
-        var client = Player(factory);
-        var scopes = new[] { "all", "warrior", "cleric", "rogue" };
-
-        async Task<string> AllBoardsAsync()
-        {
-            var parts = new List<string>();
-            foreach (var board in LeaderboardBoards.All)
-            {
-                foreach (var scope in scopes)
-                {
-                    var response = await client.GetLeaderboardAsync(board, scope, ct: Ct);
-                    parts.Add($"{board}/{scope}: " + string.Join(" ", response.Entries));
-                }
-            }
-
-            return string.Join("\n", parts);
-        }
-
-        var before = await AllBoardsAsync();
-        var redis = await RedisAsync();
-        var server = redis.Multiplexer.GetServers().Single();
-        var keys = server.Keys(pattern: factory.RedisKeyPrefix + "lb:*").ToArray();
-        Assert.NotEmpty(keys);
-        await redis.KeyDeleteAsync(keys);
-
-        Assert.Equal(before, await AllBoardsAsync());   // each read misses, rebuilds from Postgres and serves
-
-        // A wrong entry (a stranger on top) and a missing one: both corrected by the next refresh.
-        var key = factory.RedisKeyPrefix + "lb:deepest-floor:all";
-        await redis.SortedSetAddAsync(key, $"{Guid.NewGuid():D}:{Guid.NewGuid():D}", 99);
-        await redis.SortedSetRemoveAsync(key, $"{runs.Lost.Player:D}:{runs.Lost.RunId:D}");
-        Assert.True(await factory.RefreshAsync());
-        Assert.Equal(before, await AllBoardsAsync());
-    }
-
-    [Fact]
-    public async Task RedisDown_TheBoardsAreServedFromPostgres_AndProjectionGoesOn()
-    {
-        await using var factory = await FactoryAsync(redis: StackFixture.Unreachable.Redis);
-        var runs = Scenario.Build(player: Guid.NewGuid());
-        await ProjectAsync(factory, runs.Stream.Facts);   // the board writes are skipped and counted, never a failure
-        Assert.True(await factory.RefreshAsync());
-
-        var client = Player(factory);
-        Assert.Equal(4, Assert.Single((await client.GetLeaderboardAsync(LeaderboardBoards.FewestMoves, ct: Ct)).Entries).Value);
-        Assert.Equal(2, (await client.GetLeaderboardAsync(LeaderboardBoards.DeepestFloor, ct: Ct)).Entries.Count);
     }
 
     // ---- streaks (G17) ---------------------------------------------------------------------------------------------------
@@ -388,7 +337,7 @@ public sealed class LeaderboardTests(StackFixture stack)
         }
 
         await ProjectOneByOneAsync(factory, stream.Facts.Skip(resolved));
-        Assert.Equal(after, await StreakAsync(factory, player));   // on consume: the board follows without a refresh
+        Assert.Equal(after, await StreakAsync(factory, player));
     }
 
     [Fact]
@@ -462,7 +411,7 @@ public sealed class LeaderboardTests(StackFixture stack)
     [InlineData("leaderboards/fastest", HttpStatusCode.NotFound)]
     [InlineData("leaderboards/streak?scope=a%20b", HttpStatusCode.BadRequest)]
     [InlineData("leaderboards/clears?limit=0", HttpStatusCode.BadRequest)]
-    [InlineData("leaderboards/clears?limit=101", HttpStatusCode.BadRequest)]   // above Analytics:LeaderboardSize
+    [InlineData("leaderboards/clears?limit=101", HttpStatusCode.BadRequest)]   // above Leaderboards.Size
     [InlineData("leaderboards/clears?limit=100", HttpStatusCode.OK)]
     [InlineData("leaderboards/clears?scope=warrior&limit=10", HttpStatusCode.OK)]
     [InlineData("leaderboards/clears?scope=bard", HttpStatusCode.BadRequest)]   // a character nobody played
@@ -482,25 +431,5 @@ public sealed class LeaderboardTests(StackFixture stack)
         {
             Assert.Equal(expected, response.StatusCode);
         }
-    }
-
-    [Fact]
-    public void Scores_EncodeTheValue_AndBreakTiesByTime()
-    {
-        var early = new DateTimeOffset(2026, 12, 6, 10, 0, 0, TimeSpan.Zero);
-        var late = early.AddSeconds(1);
-        foreach (var value in new long[] { 0, 1, 25, 99_999 })
-        {
-            foreach (var board in LeaderboardBoards.All)
-            {
-                Assert.Equal(value, Leaderboards.Value(board, Leaderboards.Score(board, value, early)));
-                Assert.Equal(value, Leaderboards.Value(board, Leaderboards.Score(board, value, late)));
-                // Lower is better on every board: the earlier entry of a tie scores lower.
-                Assert.True(Leaderboards.Score(board, value, early) < Leaderboards.Score(board, value, late));
-            }
-        }
-
-        Assert.True(Leaderboards.Score(LeaderboardBoards.Clears, 2, late) < Leaderboards.Score(LeaderboardBoards.Clears, 1, early));
-        Assert.True(Leaderboards.Score(LeaderboardBoards.FewestMoves, 1, late) < Leaderboards.Score(LeaderboardBoards.FewestMoves, 2, early));
     }
 }

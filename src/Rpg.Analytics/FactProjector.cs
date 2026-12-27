@@ -13,8 +13,7 @@ namespace Rpg.Analytics;
 /// end columns follow the status precedence (G19). Whether an action is live or verified is derived by the views (0002).
 /// The handler of analytics' <see cref="FactConsumerHost{THandler}"/> (spec economy-split E14).
 /// </summary>
-public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigrations migrations, Leaderboards leaderboards)
-    : IFactHandler
+public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigrations migrations) : IFactHandler
 {
     /// <summary>
     /// Tests only: called before each message is projected, inside its transaction; an exception it throws fails the
@@ -23,8 +22,7 @@ public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigratio
     public Func<FactMessage, Exception?>? FailureHook { get; set; }
 
     /// <summary>
-    /// Projects a batch in one transaction (G8). Returns each message's result, in order. Throws as a whole. After the commit
-    /// the boards the batch touched are written to Redis, best effort (G17; spec 2.1: before the offsets are committed).
+    /// Projects a batch in one transaction (G8). Returns each message's result, in order. Throws as a whole.
     /// </summary>
     Task<IReadOnlyList<string>> IFactHandler.HandleBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct) =>
         ProjectBatchAsync(batch, ct);
@@ -33,14 +31,10 @@ public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigratio
     Task<IReadOnlyList<string>> IFactHandler.HandleBatchAsync(IReadOnlyList<FactMessage> batch, IFactWatermark watermark,
         CancellationToken ct) => ProjectBatchAsync(batch, ct, watermark);
 
-    /// <summary>The redrive (G8): one message in the caller's transaction; its boards are written after the commit (G17).</summary>
+    /// <summary>The redrive (G8): one message in the caller's transaction.</summary>
     async Task<FactHandled> IFactHandler.HandleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        FactMessage message, CancellationToken ct)
-    {
-        var touches = new LeaderboardTouches();
-        var result = await ProjectAsync(connection, transaction, message, ct, touches);
-        return new FactHandled(result, (c, token) => leaderboards.WriteTouchesAsync(c, touches, token));
-    }
+        FactMessage message, CancellationToken ct) =>
+        new(await ProjectAsync(connection, transaction, message, ct));
 
     /// <param name="watermark">The group's (spec data-retention DR6); none for a direct call (tests).</param>
     public async Task<IReadOnlyList<string>> ProjectBatchAsync(IReadOnlyList<FactMessage> batch, CancellationToken ct,
@@ -51,25 +45,22 @@ public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigratio
         await using var transaction = await connection.BeginTransactionAsync(ct);
         var gate = await (watermark ?? NoFactWatermark.Instance).BeginAsync(connection, transaction, batch, ct);
         var results = new List<string>(batch.Count);
-        var touches = new LeaderboardTouches();
         foreach (var message in batch)
         {
-            results.Add(gate.Applied(message) ? FactResults.Duplicate : await ProjectAsync(connection, transaction, message, ct, touches));
+            results.Add(gate.Applied(message) ? FactResults.Duplicate : await ProjectAsync(connection, transaction, message, ct));
         }
 
         await gate.AdvanceAsync(ct);
         await transaction.CommitAsync(ct);
-        await leaderboards.WriteTouchesAsync(connection, touches, ct);
         return results;
     }
 
     /// <summary>
     /// Projects one message inside the caller's transaction: <c>processed</c>, <c>duplicate</c> (its event id is already
-    /// processed), <c>ignored</c> (a type this consumer does not know, F13) or <c>unused</c> (<c>ActionVerified</c>, G8). A
-    /// processed run fact is added to <paramref name="touches"/> for the boards (G17).
+    /// processed), <c>ignored</c> (a type this consumer does not know, F13) or <c>unused</c> (<c>ActionVerified</c>, G8).
     /// </summary>
     public async Task<string> ProjectAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, FactMessage message,
-        CancellationToken ct, LeaderboardTouches? touches = null)
+        CancellationToken ct)
     {
         if (FailureHook?.Invoke(message) is { } injected)
         {
@@ -115,36 +106,7 @@ public sealed class FactProjector(NpgsqlDataSource dataSource, AnalyticsMigratio
             await batch.ExecuteNonQueryAsync(ct);
         }
 
-        Touch(touches, fact);
         return FactResults.Processed;
-    }
-
-    /// <summary>
-    /// G17: a RunVerified puts the run on the per-run boards and, when Won, recomputes the player's clears; any RunStarted,
-    /// RunEnded or RunVerified recomputes the player's streak.
-    /// </summary>
-    private static void Touch(LeaderboardTouches? touches, Fact fact)
-    {
-        if (touches is null)
-        {
-            return;
-        }
-
-        switch (fact.Payload)
-        {
-            case RunVerified verified:
-                touches.Verified.Add((fact.PlayerId, fact.RunId, verified));
-                touches.StreakPlayers.Add(fact.PlayerId);
-                if (verified.Status == RunStatus.Won)
-                {
-                    touches.ClearsPlayers.Add(fact.PlayerId);
-                }
-
-                break;
-            case RunStarted or RunEnded:
-                touches.StreakPlayers.Add(fact.PlayerId);
-                break;
-        }
     }
 
     /// <summary>A fact read from its envelope: the common fields and the payload.</summary>

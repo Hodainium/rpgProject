@@ -27,10 +27,9 @@ builder.Services.AddHostedService<StartupMigration<AnalyticsMigrations>>();
 builder.Services.AddOptions<KafkaOptions>().BindConfiguration(KafkaOptions.Section);
 builder.Services.AddOptions<AnalyticsOptions>().BindConfiguration(AnalyticsOptions.Section)
     .Validate(o => o.MaxAttempts >= 1 && o.MaxBatch >= 1 && o.RefreshInterval > TimeSpan.Zero && o.FastGapMs >= 0
-                   && o.LeaderboardSize >= 1 && o.LeaderboardTtl > TimeSpan.Zero && !string.IsNullOrEmpty(o.RedisKeyPrefix)
                    && o.NowSnapshotTtl >= TimeSpan.Zero && o.ActiveWindow > TimeSpan.Zero && o.RunInProgressWindow > TimeSpan.Zero
                    && o.RollbackWindow > TimeSpan.Zero,
-        "Analytics: MaxAttempts, MaxBatch and LeaderboardSize at least 1, RefreshInterval and LeaderboardTtl positive, FastGapMs not negative, RedisKeyPrefix set, NowSnapshotTtl not negative, the /now windows positive.")
+        "Analytics: MaxAttempts and MaxBatch at least 1, RefreshInterval positive, FastGapMs not negative, NowSnapshotTtl not negative, the /now windows positive.")
     .Validate(o => o.Dashboard.Problem() is null, "Analytics:Dashboard: Authority and GrafanaUrl absolute http(s) URLs (or empty), ClientId set.")
     .ValidateOnStart();
 
@@ -38,9 +37,6 @@ builder.Services.AddSingleton<AnalyticsMetrics>();
 builder.Services.AddSingleton<IAuthMetrics>(sp => sp.GetRequiredService<AnalyticsMetrics>());
 builder.Services.AddPlayerAuth();
 
-// G9, G17: Redis holds the leaderboards only, and never decides (F4): it degrades readiness, never fails it.
-builder.Services.AddSingleton<AnalyticsRedis>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<AnalyticsRedis>());
 builder.Services.AddSingleton<Leaderboards>();
 builder.Services.AddSingleton<NowSnapshots>();   // spec live-dashboard L7, F10: one snapshot per process at most every 5 s
 builder.Services.AddSingleton<LiveFeed>();
@@ -88,13 +84,12 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<AnalyticsMonitor>(
 // Spec data-retention DR5, DR9: Analytics' data never expires; only its processed-event rows do, on the shared retention job.
 builder.Services.AddAnalyticsRetention();
 
-// Readiness: Postgres and Kafka are required (without them nothing is projected or served); Redis only degrades it (the
-// leaderboards are then served from Postgres).
+// Readiness: Postgres and Kafka are required (without them nothing is projected or served). No Redis (spec
+// read-optimization RS15).
 string[] ready = [AnalyticsHealth.ReadyTag];
 builder.Services.AddHealthChecks()
     .AddCheck<AnalyticsPostgresCheck>("postgres", HealthStatus.Unhealthy, ready, TimeSpan.FromSeconds(3))
-    .AddCheck<AnalyticsKafkaCheck>("kafka", HealthStatus.Unhealthy, ready)
-    .AddCheck<AnalyticsRedisCheck>("redis", HealthStatus.Degraded, ready);
+    .AddCheck<AnalyticsKafkaCheck>("kafka", HealthStatus.Unhealthy, ready);
 
 // Spec observability: the shared setup (trace ids in logs, exemplars, OTLP to Tempo when configured) plus this service's own.
 builder.AddRpgTelemetry("rpg-analytics",

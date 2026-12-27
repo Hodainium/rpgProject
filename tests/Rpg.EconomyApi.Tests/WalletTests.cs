@@ -3,6 +3,7 @@ using Npgsql;
 using Rpg.Client;
 using Rpg.EconomyApi.Tests.Infrastructure;
 using Rpg.GameServerApi.Tests.Infrastructure;
+using Rpg.Hosting.Redis;
 
 namespace Rpg.EconomyApi.Tests;
 
@@ -58,7 +59,7 @@ public class WalletTests(StackFixture stack)
 
         Assert.Equal((10L, 1L), (first.Gems, first.AccountVersion));
         Assert.Equal((15L, 2L), (second.Gems, second.AccountVersion));
-        var redis = factory.Services.GetRequiredService<EconomyRedis>().Database!;
+        var redis = factory.Services.GetRequiredService<RedisConnection>().DatabaseIfConnected!;
         Assert.False(await redis.KeyExistsAsync($"economy:wallet:{player:D}"));
     }
 

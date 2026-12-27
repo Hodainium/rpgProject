@@ -881,3 +881,60 @@ tests:
       exp_annotations:
         summary: "economy.facts has lost its first facts"
         description: "The first readable offset of a partition of economy.facts is 7, not 0: Kafka deleted facts, in S3 as well. At once: kafka-configs.sh --alter --entity-type topics --entity-name economy.facts --add-config retention.ms=-1,retention.bytes=-1 (in the kafka container), then look for who set a retention or ran kafka-delete-records. What is gone is gone; Analytics keeps what it projected, so do not rebuild it (tools/analytics_rebuild.sh refuses)."
+# Spec read-optimization 5: RedisDown fires for the one instance that is down, after 5 minutes, and resolves.
+- interval: 1m
+  input_series:
+  - series: redis_up{job="redis",service="gateway",instance="redis://gateway-redis:6379"}
+    values: 1x20
+  - series: up{job="redis",service="gateway",instance="redis://gateway-redis:6379"}
+    values: 1x20
+  - series: redis_up{job="redis",service="economy",instance="redis://economy-redis:6379"}
+    values: 1 1 0x8 1x10
+  - series: up{job="redis",service="economy",instance="redis://economy-redis:6379"}
+    values: 1x20
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: RedisDown
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: RedisDown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        service: economy
+      exp_annotations:
+        summary: The Redis of economy is down
+        description: "Nothing is lost and no player is refused (spec read-optimization F2). gateway: rate limits let every request through, and presence (players online, in a battle) stands still. economy: the card and pack catalogs are read from Postgres on every request. The other services notice nothing. Check the container <service>-redis; if both fire, check redis-exporter first (the alert also fires when the exporter itself is down)."
+  - eval_time: 12m
+    alertname: RedisDown
+    exp_alerts: []
+# The exporter itself down: no redis_up at all, and both services' alerts fire.
+- interval: 1m
+  input_series:
+  - series: redis_up{job="redis",service="gateway",instance="redis://gateway-redis:6379"}
+    values: 1 1 stale
+  - series: redis_up{job="redis",service="economy",instance="redis://economy-redis:6379"}
+    values: 1 1 stale
+  - series: up{job="redis",service="gateway",instance="redis://gateway-redis:6379"}
+    values: 1 1 0x10
+  - series: up{job="redis",service="economy",instance="redis://economy-redis:6379"}
+    values: 1 1 0x10
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: RedisDown
+    exp_alerts: []
+  - eval_time: 9m
+    alertname: RedisDown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        service: gateway
+      exp_annotations:
+        summary: The Redis of gateway is down
+        description: "Nothing is lost and no player is refused (spec read-optimization F2). gateway: rate limits let every request through, and presence (players online, in a battle) stands still. economy: the card and pack catalogs are read from Postgres on every request. The other services notice nothing. Check the container <service>-redis; if both fire, check redis-exporter first (the alert also fires when the exporter itself is down)."
+    - exp_labels:
+        severity: warning
+        service: economy
+      exp_annotations:
+        summary: The Redis of economy is down
+        description: "Nothing is lost and no player is refused (spec read-optimization F2). gateway: rate limits let every request through, and presence (players online, in a battle) stands still. economy: the card and pack catalogs are read from Postgres on every request. The other services notice nothing. Check the container <service>-redis; if both fire, check redis-exporter first (the alert also fires when the exporter itself is down)."

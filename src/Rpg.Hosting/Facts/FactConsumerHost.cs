@@ -35,7 +35,7 @@ public interface IFactHandler
 
     /// <summary>
     /// Handles one message inside the caller's transaction (the redrive). <see cref="FactHandled.AfterCommit"/>, when set, runs
-    /// once the caller has committed (best-effort side effects, such as analytics' leaderboards in Redis).
+    /// once the caller has committed (best-effort side effects, such as a service's metrics).
     /// </summary>
     Task<FactHandled> HandleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, FactMessage message,
         CancellationToken ct);

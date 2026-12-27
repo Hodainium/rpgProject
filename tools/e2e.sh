@@ -4,7 +4,7 @@
 # scenario's port (5100 + index); Runs listens on 5700 + index, where the internal callers (Economy, the worker) reach it.
 #   tools/e2e.sh [scenario ...] [--keep] [-j N]      (default: every client-godot/tests/e2e/*.txt, N = 4)
 #   tools/e2e.sh --check                             (no Docker: lists and validates the scenarios, finds the tools)
-# Per scenario: a fresh Postgres database e2e_<stamp>_<scenario>, Redis index 1-15, a server on its own port
+# Per scenario: a fresh Postgres database e2e_<stamp>_<scenario>, index 1-15 of the gateway's and of Economy's Redis, a server on its own port
 # (Development; the test seed secret; players are accounts of the local Keycloak's test realm rpg-test, spec player-auth A6;
 # only the live ruleset version
 # accepted; plus the scenario's "#! env K=V" lines) and a Kafka topic prefix and consumer groups of its own
@@ -35,7 +35,7 @@
 # against the scenario's Analytics over HTTP, signed in as the dashboard is (PKCE at the rpg-dashboard client, as the scenario's
 # player, whose ops-admin role reads every dashboard route): tools/e2e_analytics_http.py, each line retried for 90 s.
 # Spec economy-split PR 4b: every scenario also runs Rpg.EconomyApi (its own database e2e_<stamp>_<scenario> on economy-postgres,
-# port 5400 + index, the scenario's topic prefix and Redis index; the seed reward rules, and with "#! cards" the demo catalog);
+# port 5400 + index, the scenario's topic prefix and its index of economy-redis; the seed reward rules, and with "#! cards" the demo catalog);
 # the gateway routes the economy paths to it and Runs asks it at every run start. "#! env K=V" lines go to Runs, Economy and the
 # gateway (settlement and monitor settings are Economy's too; rate limits and presence the gateway's). Its .economy-sql lines (selects against Economy's database, retried like .sql) and
 # .economy-metrics lines (regexes against Economy's /metrics) are checked after the script; `e2e economy-stop` and
@@ -173,7 +173,6 @@ rebuild_case() {  # <folder> <says> <databases after> <changes, a pattern> [NAME
 			*kafka-consumer-groups*--reset-offsets*) note "reset" ;;
 			*kafka-consumer-groups*"--group selfcheck.rpg-analytics") echo "selfcheck.rpg-analytics selfcheck.run.facts 0 ${STUB_AT:-20} 20 0" ;;
 			*kafka-consumer-groups*) echo "GroupIdNotFoundException" ;;
-			*redis-cli*) note boards; echo 0 ;;
 			*"FROM pg_database WHERE datname IN "*) paste -sd ' ' "$STUB/dbs" ;;
 			*"FROM pg_database WHERE datname = "*) all=${all//\'/}; grep -cx "$(name 'datname =')" "$STUB/dbs" || true ;;
 			*"ALTER DATABASE"*) from=$(name "ALTER DATABASE") to=$(name "RENAME TO")
@@ -211,7 +210,7 @@ check_rebuild() {
 	local dir n=0 found
 	dir=$(mktemp -d)
 	local db=rpg_analytics_selfcheck old=rpg_analytics_selfcheck_previous
-	local begin="stop reset rename $db create boards start" back="stop reset drop $db rename $old boards start"
+	local begin="stop reset rename $db create start" back="stop reset drop $db rename $old start"
 	local finite="retention.ms"; finite+="=5"; local sized=${finite/ms/bytes}   # in two parts: FactRetentionTests lets no script give a fact topic an end
 	try() { n=$((n + 1)); rebuild_case "$dir/$n" "$@" > "$dir/$n.out" 2>&1 & }
 	# Refused, and nothing touched.
@@ -257,10 +256,10 @@ fi
 # --- Infra and shared builds -----------------------------------------------------------------------------------------
 [[ -f $root/infra/.env ]] || { echo "e2e.sh: infra/.env missing (copy infra/.env.example)"; exit 1; }
 { _xtrace=$-; set +x; } 2> /dev/null; set -a; source <(tr -d '\r' < "$root/infra/.env"); set +a; [[ $_xtrace == *x* ]] && set -x   # never traced: infra/.env holds secrets
-for service in postgres redis kafka; do
+for service in postgres gateway-redis economy-redis kafka; do
 	case $service in
 		postgres) probe=(pg_isready -U "$POSTGRES_USER") ;;
-		redis) probe=(redis-cli ping) ;;
+		*-redis) probe=(redis-cli ping) ;;
 		# as the compose healthcheck (spec apache-kafka AK2: the CLI without the broker's JVM flags)
 		kafka) probe=(env KAFKA_OPTS= KAFKA_HEAP_OPTS=-Xmx256m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092) ;;
 	esac
@@ -272,7 +271,14 @@ done
 	|| { echo "e2e.sh: keycloak is not running or not healthy yet: tools/dev_stack.sh start"; exit 1; }
 # stdin from /dev/null: `docker compose exec` reads stdin and would swallow the rest of a file being read in a loop.
 psql() { "${compose[@]}" exec -T postgres psql -U "$POSTGRES_USER" -v ON_ERROR_STOP=1 -tA "$@" < /dev/null; }
-redis() { "${compose[@]}" exec -T redis redis-cli "$@" < /dev/null; }
+# Spec read-optimization RS1: the gateway and Economy each have a Redis of their own; a scenario has the same index on both.
+flush_redis() {  # <index>: 1 when either was not flushed
+	local service failed=0
+	for service in gateway-redis economy-redis; do
+		[[ $("${compose[@]}" exec -T "$service" redis-cli -n "$1" FLUSHDB < /dev/null 2> /dev/null | tr -d '\r') == OK ]] || failed=1
+	done
+	return $failed
+}
 stamp=$(date +%Y%m%d_%H%M%S)
 out="$root/build/e2e/$stamp"
 mkdir -p "$out"
@@ -419,7 +425,7 @@ run_scenario() {  # <name> <index 1-15>
 		Economy__ClientSecret=rpg-runs-secret-not-for-production)
 	# Spec api-gateway: the scenario's gateway in front of its own Runs, Economy, Inbox and Challenges ports, never Development's
 	# :5300/:5400/:5500/:5600 (dev services may run there); without "#! inbox" or "#! challenges" nothing listens on their port,
-	# so their paths answer 503 1501. The scenario's Redis index (rate limits, presence).
+	# so their paths answer 503 1501. The scenario's index of gateway-redis (rate limits, presence).
 	local -a gateway_env=(ASPNETCORE_ENVIRONMENT=Development "ASPNETCORE_URLS=http://127.0.0.1:$port"
 		"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false,defaultDatabase=$index"
 		"Auth__Authority=$authority" Auth__RequireHttpsMetadata=false
@@ -430,7 +436,7 @@ run_scenario() {  # <name> <index 1-15>
 	# Spec economy-split PR 4b: the Economy service of the scenario (its own database; the server for its orphan check).
 	local -a economy_env=(ASPNETCORE_ENVIRONMENT=Development "Urls=http://127.0.0.1:$eport"
 		"ConnectionStrings__Economy=Host=127.0.0.1;Port=5434;Database=$db;Username=economy;Password=$ECONOMY_POSTGRES_PASSWORD"
-		"ConnectionStrings__Redis=127.0.0.1:6379,abortConnect=false,defaultDatabase=$index"
+		"ConnectionStrings__Redis=127.0.0.1:6380,abortConnect=false,defaultDatabase=$index"
 		Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2 Kafka__VerdictPartitions=4
 		Kafka__FactPartitions=2 Kafka__FactDeadLetterPartitions=1
 		"Auth__Authority=$authority" Auth__RequireHttpsMetadata=false
@@ -467,7 +473,7 @@ run_scenario() {  # <name> <index 1-15>
 		(cd "$analytics_dir" && exec env ASPNETCORE_ENVIRONMENT=Development "Urls=http://127.0.0.1:$aport" \
 			"ConnectionStrings__Analytics=Host=127.0.0.1;Port=5433;Database=$db;Username=analytics;Password=$ANALYTICS_POSTGRES_PASSWORD" \
 			Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" "Auth__Authority=$authority" Auth__RequireHttpsMetadata=false \
-			Analytics__RefreshInterval=00:00:02 Analytics__MonitorInterval=00:00:02 			"Analytics__RedisKeyPrefix=${prefix}analytics:" \
+			Analytics__RefreshInterval=00:00:02 Analytics__MonitorInterval=00:00:02 \
 			dotnet Rpg.Analytics.dll >> "$dir/analytics.log" 2>&1) &
 		echo $! > "$analytics_pid_file"
 		local tries
@@ -661,7 +667,7 @@ run_scenario() {  # <name> <index 1-15>
 							[[ $(psql -d "$db" -c "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname = 'runs' AND l.mode = 'ShareRowExclusiveLock' AND l.granted AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())" 2> /dev/null | tr -d '\r') == 1 ]] && { answer=ok; break; }
 							sleep 0.2
 						done ;;
-					redis-flush) redis -n "$index" FLUSHDB > /dev/null || answer="flush failed" ;;
+					redis-flush) flush_redis "$index" || answer="flush failed" ;;
 					worker-start)
 						if (( kill_first && ! killed_first )); then start_worker_kill_first || answer="no job came to the worker to interrupt"
 						else start_worker || answer="worker not ready"; fi ;;
@@ -745,7 +751,7 @@ run_scenario() {  # <name> <index 1-15>
 		# A failed setup still falls through to the cleanup below (the database may exist already).
 		# The topics are created by the server and the worker at startup (auto-create is off on the broker).
 		if ! psql -c "CREATE DATABASE $db" > /dev/null || ! epsql -d rpg_economy -c "CREATE DATABASE $db" > /dev/null \
-			|| ! redis -n "$index" FLUSHDB > /dev/null; then
+			|| ! flush_redis "$index"; then
 			echo "setup failed (database or Redis)" > "$result"
 		elif ! start_server; then   # first: it creates the scenario's topics, which Economy's consumers then find at once
 			echo "server never ready: $(tail -40 "$dir/server.log" | tr '\n' ' ')" > "$result"
@@ -977,7 +983,7 @@ run_scenario() {  # <name> <index 1-15>
 			keycloak_healthy 120
 		fi
 		if (( ! keep )); then psql -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" > /dev/null 2>&1; fi
-		redis -n "$index" FLUSHDB > /dev/null 2>&1
+		flush_redis "$index" || echo "[e2e] Redis index $index was not flushed" >> "$dir/control.log"
 		# This scenario's topics and groups only: [.] so the dots are literal (card_pack. must never match card_pack_bloodmoon.).
 		kafka_cli kafka-topics --delete --if-exists --topic "^${prefix//./[.]}.*" > /dev/null 2>&1
 		# A killed static member stays in its group until the session timeout (10 s): retry the delete past it.

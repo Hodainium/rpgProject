@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The whole local backend for playing the game in server mode, started and stopped in one command:
-#   docker infra (Postgres, Redis, Kafka and its S3 store, SeaweedFS on :8333)  +  Rpg.Gateway on :5000 (the URL the game uses; spec api-gateway)
+#   docker infra (Postgres, the gateway's Redis, Kafka and its S3 store, SeaweedFS on :8333)  +  Rpg.Gateway on :5000 (the URL the game uses; spec api-gateway)
 #   +  Rpg.GameServerApi (Runs) on :5600  +  the verifier worker on :5100
 #   +  Rpg.Analytics on :5200 with its own Postgres (analytics-postgres on :5433; spec game-analytics)
-#   +  Rpg.EconomyApi on :5400 with its own Postgres (economy-postgres on :5434; spec economy-split: always, the API needs it)
+#   +  Rpg.EconomyApi on :5400 with its own Postgres (economy-postgres on :5434) and Redis (economy-redis on :6380; spec economy-split: always, the API needs it)
 #   +  Rpg.Inbox on :5500 with its own Postgres (inbox-postgres on :5436; spec player-inbox: without it the inbox paths answer 503)
 #   +  Rpg.Challenges on :5300 with its own Postgres (challenges-postgres on :5435; spec challenges: without it its paths answer 503)
 # The fact topics keep every fact: 30 days on the broker's disk, the rest in the S3 store (spec tiered-storage).
@@ -161,8 +161,8 @@ infra_up() {
 	"${compose[@]}" up -d --remove-orphans kafka >> "$state/docker.log" 2>&1 || die "kafka did not start, see $state/docker.log"
 	wait_healthy kafka
 	"$root/tools/fact_topics.sh" keep || say "WARNING: a fact topic may delete facts (above)"
-	"${compose[@]}" up -d --remove-orphans postgres redis kafka keycloak-postgres keycloak mailpit >> "$state/docker.log" 2>&1 || die "docker compose up failed, see $state/docker.log"
-	for service in postgres redis; do wait_healthy "$service"; done
+	"${compose[@]}" up -d --remove-orphans postgres gateway-redis kafka keycloak-postgres keycloak mailpit >> "$state/docker.log" 2>&1 || die "docker compose up failed, see $state/docker.log"
+	for service in postgres gateway-redis; do wait_healthy "$service"; done
 	# Spec tiered-storage: the fact topics this stack's services create are tiered. Without the store or its bucket nothing is lost (F1):
 	# the facts stay on the broker's disk until it can upload them, so the stack goes on.
 	export "Kafka__FactLocalRetention=${Kafka__FactLocalRetention:-30.00:00:00}"
@@ -170,10 +170,10 @@ infra_up() {
 		|| say "WARNING: the S3 store or its bucket is not there, the facts stay on the broker's disk until it is: see $state/docker.log"
 	# Keycloak (spec player-auth) imports its realms on a first start: give it up to three minutes.
 	for service in keycloak-postgres keycloak; do wait_healthy "$service"; done
-	# Spec economy-split E1: the Economy service's own Postgres (profile economy). Required: the API forwards the card, pack and
+	# Spec economy-split E1, read-optimization RS1: the Economy service's own Postgres and Redis (profile economy). Required: the API forwards the card, pack and
 	# wallet paths to Economy and asks it at every run start.
 	[[ -n ${ECONOMY_POSTGRES_PASSWORD:-} ]] || die "ECONOMY_POSTGRES_PASSWORD is not in infra/.env (see .env.example): Economy needs it"
-	"${compose[@]}" --profile economy up -d economy-postgres >> "$state/docker.log" 2>&1 || die "economy-postgres did not start, see $state/docker.log"
+	"${compose[@]}" --profile economy up -d economy-postgres economy-redis >> "$state/docker.log" 2>&1 || die "economy-postgres or economy-redis did not start, see $state/docker.log"
 	for tries in $(seq 1 60); do
 		status=$(docker inspect -f '{{.State.Health.Status}}' rpg-economy-postgres-1 2> /dev/null | tr -d '\r')
 		[[ $status == healthy ]] && break
@@ -357,7 +357,7 @@ start_analytics() {
 	(
 		export ASPNETCORE_ENVIRONMENT=Development "Urls=$analytics_url" "Auth__Authority=$issuer" \
 			"ConnectionStrings__Analytics=Host=127.0.0.1;Port=5433;Database=$analytics_db;Username=analytics;Password=$ANALYTICS_POSTGRES_PASSWORD" \
-			${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} ${DEV_STACK_DB:+"Analytics__RedisKeyPrefix=$DEV_STACK_DB.analytics:"}
+			${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."}
 		# Spec live-dashboard L3: the site from disk (no restart for a rebuild); without --dashboard, none (the API as before).
 		(( dashboard )) && export "Analytics__DashboardPath=$(win "$dashboard_dist")"
 		spawn analytics "$analytics_dir" dotnet Rpg.Analytics.dll
@@ -404,7 +404,7 @@ start_economy() {
 			-c "CREATE DATABASE $economy_db" < /dev/null > /dev/null || die "could not create the database $economy_db"
 	fi
 	: > "$state/economy.log"
-	# Its own database (economy-postgres); the same broker, Redis and Keycloak realm as the server; DEV_STACK_DB's topic prefix;
+	# Its own database (economy-postgres) and Redis (:6380, Development's settings); the same broker and Keycloak realm as the server; DEV_STACK_DB's topic prefix;
 	# the demo's catalog, card economy and reward rules; Runs (for the orphan check) with rpg-economy's token.
 	(
 		export ASPNETCORE_ENVIRONMENT=Development "Urls=$economy_url" \
@@ -611,7 +611,7 @@ do_status() {
 		echo "challenges $challenges_url  DOWN"
 	fi
 	if docker info > /dev/null 2>&1; then
-		for service in postgres redis kafka keycloak-postgres keycloak analytics-postgres economy-postgres inbox-postgres challenges-postgres seaweedfs; do
+		for service in postgres gateway-redis kafka keycloak-postgres keycloak analytics-postgres economy-postgres economy-redis inbox-postgres challenges-postgres seaweedfs; do
 			echo "docker   $service  $(docker inspect -f '{{.State.Status}} / {{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '\r' || echo missing)"
 		done
 	else

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Npgsql;
 using Rpg.Contracts.Serialization;
+using Rpg.Hosting.Redis;
 
 namespace Rpg.EconomyApi;
 
@@ -35,13 +36,13 @@ public sealed class CatalogSeededCheck(CardSeedState state) : IHealthCheck
 }
 
 /// <summary>Redis answers. Only caches live there (E17, F22), so this degrades readiness and never fails it.</summary>
-public sealed class EconomyRedisCheck(EconomyRedis redis) : IHealthCheck
+public sealed class EconomyRedisCheck(RedisConnection redis) : IHealthCheck
 {
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
     {
-        if (redis.Database is not { } db)
+        if (redis.DatabaseIfConnected is not { } db)
         {
-            return HealthCheckResult.Degraded("Redis is not connected: the catalog and wallets are read from Postgres");
+            return HealthCheckResult.Degraded("Redis is not connected: the catalogs are read from Postgres");
         }
 
         try
@@ -49,7 +50,7 @@ public sealed class EconomyRedisCheck(EconomyRedis redis) : IHealthCheck
             await db.PingAsync();
             return HealthCheckResult.Healthy();
         }
-        catch (Exception ex) when (EconomyRedis.IsError(ex))
+        catch (Exception ex) when (RedisConnection.IsError(ex))
         {
             return HealthCheckResult.Degraded($"Redis does not answer: {ex.Message}");
         }

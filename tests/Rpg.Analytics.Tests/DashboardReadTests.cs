@@ -237,22 +237,6 @@ public sealed class DashboardReadTests(StackFixture stack)
         Assert.Contains("1304", await refused.Content.ReadAsStringAsync(Ct));
     }
 
-    /// <summary>F5 (acceptance scenario 4): /now and /feed read only Postgres, so they answer with Redis unreachable.</summary>
-    [Fact]
-    public async Task Now_and_feed_need_no_redis()
-    {
-        await using var factory = await NewAsync(new Dictionary<string, string?>
-        {
-            ["ConnectionStrings:Redis"] = StackFixture.Unreachable.Redis,
-        });
-        var stream = new FactStream(DateTimeOffset.UtcNow.AddMinutes(-2));
-        stream.Start(Guid.NewGuid(), ["warrior"]).Act(RunActionTypes.StartRun, 0);
-        await ProjectAsync(factory, stream.Facts);
-
-        Assert.Equal(1, (await NowAsync(factory)).ActivePlayers);
-        Assert.Single((await FeedAsync(factory)).Items);
-    }
-
     /// <summary>3.3: every /now and /feed query reads through an index (with sequential scans priced out, none is left).</summary>
     [Fact]
     public async Task Now_and_feed_use_indexes()
@@ -530,6 +514,7 @@ public sealed class DashboardReadTests(StackFixture stack)
         var economy = new EconomyStream(DateTimeOffset.UtcNow.AddHours(-3));
         economy.Session(player, name: "vlad");
         await ProjectAsync(factory, [.. runs.Stream.Facts, .. economy.Facts]);
+        Assert.True(await factory.RefreshAsync());   // the boards are a view (spec read-optimization RS15)
 
         using var ops = factory.ClientWith(PlayerAuth.OpsAdminRole);
         var board = (await ops.GetFromJsonAsync<LeaderboardResponse>("/api/v1/analytics/leaderboards/fewest-moves", RpgJson.Options, Ct))!;

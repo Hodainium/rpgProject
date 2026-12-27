@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # Spec game-analytics 2.5, tiered-storage 10: rebuild the Analytics service's data from the fact topics, and keep the old data until
-# the new is shown to be whole. Every projection, view and board is derived from the facts of the three run topics and, since spec
+# the new is shown to be whole. Every projection and view (the leaderboards too) is derived from the facts of the three run topics and, since spec
 # analytics-economy (4k), economy.facts and challenge.facts, which keep every fact (the older ones in S3, spec tiered-storage):
 #   1. stop Rpg.Analytics (the dev_stack.sh process, or the compose container of profile analytics) and note where the topics end,
 #   2. reset its consumer groups to the earliest offsets (<prefix>rpg-analytics, <prefix>rpg-analytics-economy and
 #      <prefix>rpg-analytics-challenges; every group replays),
 #   3. rename its database (rpg_analytics; DEV_STACK_DB=<name>: rpg_analytics_<name>) to <database>_previous and create an empty one,
-#   4. delete its leaderboard keys (<prefix>analytics:lb:*), so no board outlives the data it came from,
-#   5. start it again the way it ran, and wait until it has read every topic up to the end noted in 1,
-#   6. compare: every row of the old database must be in the new one, with no column emptied (RB3; not the values: new facts change
+#   4. start it again the way it ran, and wait until it has read every topic up to the end noted in 1,
+#   5. compare: every row of the old database must be in the new one, with no column emptied (RB3; not the values: new facts change
 #      them). Then the old database is dropped. If anything is missing it is put back instead, and the script fails.
 #
 #   tools/analytics_rebuild.sh [--yes] [--accept-differences]      (DEV_STACK_DB as in tools/dev_stack.sh)
@@ -52,10 +51,9 @@ database="rpg_analytics${DEV_STACK_DB:+_$DEV_STACK_DB}"
 previous="${database}_previous"
 # Kafka:TopicPrefix + Analytics:ConsumerGroup, and the economy and challenge groups (AnalyticsConsumers, spec analytics-economy)
 groups=("${prefix}rpg-analytics" "${prefix}rpg-analytics-economy" "${prefix}rpg-analytics-challenges")
-keys="${prefix}analytics:lb:*"          # Analytics:RedisKeyPrefix + lb:
 
 docker info > /dev/null 2>&1 || die "docker is not running"
-for service in analytics-postgres kafka redis; do
+for service in analytics-postgres kafka; do
 	[[ $(docker inspect -f '{{.State.Health.Status}}' "rpg-$service-1" 2> /dev/null | tr -d '\r') == healthy ]] \
 		|| die "$service is not running and healthy: start the stack first (tools/dev_stack.sh start)"
 done
@@ -145,11 +143,6 @@ reset_groups() {  # From the first offset of every topic, for every group. It fa
 		say "reset the group $group to the start"
 	done
 }
-delete_boards() {  # and their empty markers
-	local deleted
-	deleted=$("${compose[@]}" exec -T redis sh -c "redis-cli --scan --pattern '$keys' | xargs -r redis-cli del | awk '{n += \$1} END {print n + 0}'" < /dev/null | tr -d '\r')
-	say "deleted ${deleted:-0} leaderboard keys ($keys)"
-}
 
 # The old database back in its place (10.2). The groups go to the start again: they are past facts that only the new database saw, and
 # the old one's watermark skips what it has (spec data-retention DR6). Every step can be repeated: $previous goes only with the rename.
@@ -169,7 +162,6 @@ put_back() {
 	pg postgres -c "DROP DATABASE IF EXISTS $database WITH (FORCE)" > /dev/null || die "could not drop the unfinished $database; $again"
 	rename_database "$previous" "$database" || die "could not rename it; $again"
 	say "put the old database back as $database"
-	delete_boards
 	start_analytics || die "the old database is back, but analytics did not start: tools/dev_stack.sh start"
 }
 give_up() {  # <why>
@@ -346,7 +338,6 @@ say "kept the old database as $previous (if this is cut off: run this script aga
 pg postgres -c "CREATE DATABASE $database" > /dev/null || give_up "could not create a new $database"
 
 # 4, 5. The service migrates the new database on start.
-delete_boards
 start_analytics || give_up "analytics did not start"
 say "analytics replays every fact into $database"
 caught_up "$ends"

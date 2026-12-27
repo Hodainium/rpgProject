@@ -2,7 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Rpg.Contracts.Serialization;
-using Rpg.Gateway.Infrastructure;
+using Rpg.Hosting.Redis;
 
 namespace Rpg.Gateway.Health;
 

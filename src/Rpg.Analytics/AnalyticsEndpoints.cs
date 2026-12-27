@@ -21,9 +21,9 @@ public static class AnalyticsEndpoints
 
     public static void MapAnalyticsEndpoints(this WebApplication app)
     {
-        // G13, G17: any signed-in player. Ranked by Redis (rebuilt from Postgres on a miss), details from Postgres.
+        // G13, G17: any signed-in player. Read from agg_leaderboards (spec read-optimization RS15).
         app.MapGet("/api/v1/analytics/leaderboards/{board}", async (string board, string? scope, int? limit,
-            Leaderboards leaderboards, IOptions<AnalyticsOptions> options, CancellationToken ct) =>
+            Leaderboards leaderboards, CancellationToken ct) =>
         {
             if (!LeaderboardBoards.All.Contains(board))
             {
@@ -31,10 +31,9 @@ public static class AnalyticsEndpoints
                     detail: $"board is one of {string.Join(", ", LeaderboardBoards.All)}.");
             }
 
-            var size = options.Value.LeaderboardSize;
-            if ((limit ?? Math.Min(DefaultLimit, size)) is not (>= 1 and var rows) || rows > size)
+            if ((limit ?? DefaultLimit) is not (>= 1 and <= Leaderboards.Size and var rows))
             {
-                return BadRequest($"limit is 1-{size} (what a board holds).");
+                return BadRequest($"limit is 1-{Leaderboards.Size} (what a board holds).");
             }
 
             var where = scope ?? LeaderboardBoards.AllScope;

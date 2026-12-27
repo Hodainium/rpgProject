@@ -8,6 +8,7 @@ using Rpg.Contracts.Internal;
 using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
 using Rpg.GameServerApi.Tests;
+using Rpg.Hosting.Redis;
 
 namespace Rpg.EconomyApi.Tests.Infrastructure;
 
@@ -81,8 +82,8 @@ public static class RunCalls
     /// <summary>Waits until Economy's Redis connection is up (it connects in the background; the API suite waited on readiness).</summary>
     public static Task RedisConnectedAsync(this EconomyFactory factory)
     {
-        var redis = factory.Services.GetRequiredService<EconomyRedis>();
-        return Eventually.TrueAsync(() => Task.FromResult(redis.Database is not null), "Redis is connected");
+        var redis = factory.Services.GetRequiredService<RedisConnection>();
+        return Eventually.TrueAsync(() => Task.FromResult(redis.DatabaseIfConnected is not null), "Redis is connected");
     }
 
     /// <summary>Gauges appear after their first observation, counters after the first scrape; polls briefly (the API suite's).</summary>

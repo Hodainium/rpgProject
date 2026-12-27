@@ -25,7 +25,6 @@ public sealed class AnalyticsMetrics : IAuthMetrics, IFactConsumerMetrics
     private readonly Counter<long> _authRejected;
     private readonly Counter<long> _authForbidden;
     private readonly Counter<long> _dlqFailures;
-    private readonly Counter<long> _redisErrors;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _lag = new(StringComparer.Ordinal);
 
     /// <summary>Rows per parked table (spec analytics-economy AE3: the gauge is their sum); empty until the monitor's first read.</summary>
@@ -74,8 +73,6 @@ public sealed class AnalyticsMetrics : IAuthMetrics, IFactConsumerMetrics
         _authForbidden = meter.CreateCounter<long>("rpg.auth_forbidden", description: "Requests refused 403 (1302), by role.");
         _dlqFailures = meter.CreateCounter<long>("rpg.analytics_dlq_failures",
             description: "Parked events whose copy on analytics.dlq could not be produced (parked_events still holds them).");
-        _redisErrors = meter.CreateCounter<long>("rpg.analytics_redis_errors",
-            description: "Leaderboard calls to Redis that failed or were skipped while it was unavailable, by op (write, rebuild, read).");
         meter.CreateObservableGauge("rpg.analytics_consumer_lag",
             () => _lag.Select(kv => new Measurement<long>(kv.Value, new KeyValuePair<string, object?>("topic", kv.Key))),
             description: "End offset minus the group's committed offset, summed over the topic's partitions.");
@@ -122,9 +119,6 @@ public sealed class AnalyticsMetrics : IAuthMetrics, IFactConsumerMetrics
     public void FeedRead(TimeSpan elapsed) => _feedDuration.Record(elapsed.TotalSeconds);
 
     public void DlqFailure() => _dlqFailures.Add(1);
-
-    /// <param name="op">write | rebuild | read (G17, F4).</param>
-    public void RedisError(string op) => _redisErrors.Add(1, new KeyValuePair<string, object?>("op", op));
 
     public void SetLag(string topic, long messages) => _lag[topic] = messages;
 

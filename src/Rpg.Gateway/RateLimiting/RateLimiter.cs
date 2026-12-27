@@ -1,7 +1,7 @@
 using System.Globalization;
 using Microsoft.Extensions.Options;
 using Rpg.Contracts.Api.V1;
-using Rpg.Gateway.Infrastructure;
+using Rpg.Hosting.Redis;
 using Rpg.Gateway.Observability;
 using StackExchange.Redis;
 

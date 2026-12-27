@@ -6,12 +6,12 @@ using OpenTelemetry.Trace;
 using Rpg.Contracts.Auth;
 using Rpg.Contracts.Serialization;
 using Rpg.Gateway.Health;
-using Rpg.Gateway.Infrastructure;
 using Rpg.Gateway.Observability;
 using Rpg.Gateway.Presence;
 using Rpg.Gateway.RateLimiting;
 using Rpg.Gateway.Routing;
 using Rpg.Gateway.Unavailable;
+using Rpg.Hosting.Redis;
 using Rpg.Hosting.Telemetry;
 using Yarp.ReverseProxy.Forwarder;
 
@@ -38,8 +38,7 @@ builder.WebHost.ConfigureKestrel((context, kestrel) => kestrel.Limits.MaxRequest
     context.Configuration.GetValue<long?>($"{GatewayOptions.Section}:{nameof(GatewayOptions.MaxRequestBodyBytes)}")
     ?? new GatewayOptions().MaxRequestBodyBytes);
 
-builder.Services.AddSingleton<RedisConnection>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<RedisConnection>());
+builder.Services.AddRedisConnection("rpg-gateway");   // its own instance (spec read-optimization RS1): rate limits and presence, both hints
 builder.Services.AddSingleton<GatewayMetrics>();
 
 // GW3: the same realm settings and checks as every service (spec player-auth); the gateway checks no role.
