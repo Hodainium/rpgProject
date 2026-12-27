@@ -12,6 +12,9 @@ public sealed class CatalogDemotionException(string cardId, string reason)
 /// <summary>The pool a run is started with (spec card-collection 2.5).</summary>
 public sealed record RunPool(IReadOnlyList<string> UnlockedCharacterIds, IReadOnlyList<string> CardPool);
 
+/// <summary>What every player reads the same (spec read-optimization 2.4): the cards, the packs on sale, and their revision.</summary>
+public sealed record CatalogSnapshot(long Revision, CatalogResponse Cards, PackListResponse Packs);
+
 /// <summary>
 /// The card catalog and the account's cards (spec card-collection 2). The one module that reads and writes <c>cards</c>,
 /// <c>card_holdings</c>, <c>card_ledger</c>, <c>pack_*</c>, <c>card_rates</c> and the dust side of the wallet. Every account
@@ -92,6 +95,7 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema
         await ExecAsync(connection, transaction,
             "UPDATE cards SET retired = true, catalog_version = $2 WHERE NOT (card_id = ANY($1)) AND NOT retired", ct,
             new NpgsqlParameter { Value = file.Cards.Select(c => c.Id).ToArray() }, version);
+        await RaiseRevisionAsync(connection, transaction, ct);
         await transaction.CommitAsync(ct);
         return (version, true);
     }
@@ -163,14 +167,42 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema
 
     // ---- reads (2.6) -----------------------------------------------------------------------------------------------
 
-    public async Task<CatalogResponse> GetCatalogAsync(CancellationToken ct)
+    /// <summary>
+    /// Spec read-optimization 2.4: the card catalog and the packs on sale with the revision they belong to, in one snapshot: a publish
+    /// that commits in between shows in all three or in none.
+    /// </summary>
+    public async Task<CatalogSnapshot> ReadCatalogsAsync(CancellationToken ct)
     {
         await using var connection = await dataSource.OpenConnectionAsync(ct);
-        var rates = await LatestRatesAsync(connection, null, ct);
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        long revision;
+        await using (var select = Cmd(connection, transaction, RevisionSql))
+        {
+            revision = (long)(await select.ExecuteScalarAsync(ct))!;
+        }
+
+        var snapshot = new CatalogSnapshot(revision, await ReadCardsAsync(connection, transaction, ct),
+            await ReadPacksAsync(connection, transaction, ct));
+        await transaction.CommitAsync(ct);
+        return snapshot;
+    }
+
+    /// <summary>The newest committed catalog revision.</summary>
+    public async Task<long> CatalogRevisionAsync(CancellationToken ct)
+    {
+        await using var command = dataSource.CreateCommand(RevisionSql);
+        return (long)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    private const string RevisionSql = "SELECT revision FROM catalog_revision WHERE id = 1";
+
+    private static async Task<CatalogResponse> ReadCardsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken ct)
+    {
+        var rates = await LatestRatesAsync(connection, transaction, ct);
         var version = 0;
         var hash = "";
         await using (var latest = new NpgsqlCommand(
-            "SELECT catalog_version, catalog_hash FROM catalog_versions ORDER BY catalog_version DESC LIMIT 1", connection))
+            "SELECT catalog_version, catalog_hash FROM catalog_versions ORDER BY catalog_version DESC LIMIT 1", connection, transaction))
         await using (var reader = await latest.ExecuteReaderAsync(ct))
         {
             if (await reader.ReadAsync(ct))
@@ -182,7 +214,7 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema
 
         var cards = new List<CardDto>();
         await using (var select = new NpgsqlCommand(
-            "SELECT card_id, kind, rarity, set_id, core, pools, retired FROM cards ORDER BY card_id COLLATE \"C\"", connection))
+            "SELECT card_id, kind, rarity, set_id, core, pools, retired FROM cards ORDER BY card_id COLLATE \"C\"", connection, transaction))
         await using (var reader = await select.ExecuteReaderAsync(ct))
         {
             while (await reader.ReadAsync(ct))
@@ -197,13 +229,12 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema
         return new CatalogResponse(version, hash, cards);
     }
 
-    public async Task<PackListResponse> ListPacksAsync(CancellationToken ct)
+    private static async Task<PackListResponse> ReadPacksAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken ct)
     {
-        await using var connection = await dataSource.OpenConnectionAsync(ct);
         var packs = new List<PackTypeDto>();
-        foreach (var pack in (await CardSql.LatestPacksAsync(connection, null, ct)).Where(p => !p.Retired).OrderBy(p => p.PackId, StringComparer.Ordinal))
+        foreach (var pack in (await CardSql.LatestPacksAsync(connection, transaction, ct)).Where(p => !p.Retired).OrderBy(p => p.PackId, StringComparer.Ordinal))
         {
-            var eligible = await EligibleAsync(connection, null, pack.SetIds, ct);
+            var eligible = await EligibleAsync(connection, transaction, pack.SetIds, ct);
             packs.Add(new PackTypeDto(pack.PackId, pack.Name, pack.Version, pack.PriceGems, pack.CardCount, pack.Odds, pack.SetIds,
                 [.. eligible.Values.SelectMany(v => v).Order(StringComparer.Ordinal)], pack.Pity, pack.FirstGuarantees, pack.MinRarity));
         }

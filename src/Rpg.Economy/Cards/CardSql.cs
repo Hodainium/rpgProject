@@ -39,6 +39,13 @@ internal static class CardSql
         return await command.ExecuteNonQueryAsync(ct);
     }
 
+    /// <summary>
+    /// Spec read-optimization 2.4: raises the catalog's revision, in the transaction of every catalog, rate and pack type write. Call it
+    /// last, just before the commit: its row lock is what puts publishes in order, so a higher revision always holds the later state.
+    /// </summary>
+    public static Task RaiseRevisionAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken ct) =>
+        ExecAsync(connection, transaction, "UPDATE catalog_revision SET revision = revision + 1 WHERE id = 1", ct);
+
     /// <summary>The one lock every account action and the run start take, first (spec card-collection 3.3).</summary>
     public static Task LockAccountAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId, CancellationToken ct) =>
         ExecAsync(connection, transaction, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ct, "acct:" + playerId.ToString("D"));

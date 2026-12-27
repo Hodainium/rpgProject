@@ -39,6 +39,7 @@ public sealed partial class CardStore
             effectiveFrom = new DateTimeOffset(DateTime.SpecifyKind((DateTime)(await insert.ExecuteScalarAsync(ct))!, DateTimeKind.Utc));
         }
 
+        await RaiseRevisionAsync(connection, transaction, ct);
         await transaction.CommitAsync(ct);
         return CardResult<CardRate>.Ok(new CardRate(request.Rarity, request.DustValue, request.CraftCost, version, effectiveFrom, adminName));
     }
@@ -106,6 +107,7 @@ public sealed partial class CardStore
             effectiveFrom = new DateTimeOffset(DateTime.SpecifyKind((DateTime)(await insert.ExecuteScalarAsync(ct))!, DateTimeKind.Utc));
         }
 
+        await RaiseRevisionAsync(connection, transaction, ct);
         await transaction.CommitAsync(ct);
         return CardResult<PackType>.Ok(new PackType(request.PackId, request.Name, version, request.PriceGems, request.CardCount,
             request.OddsPer10000, distinctSets, request.Retired, pity, first, request.MinRarityPerPack, effectiveFrom, adminName, refunding));

@@ -53,10 +53,12 @@ public static class SpikeScrape
         yield return new("rpg_stairs_gate", $"{Api},result=\"blocked\"", i => 0.05 * Load(i) * Load(i));
         foreach (var service in new[] { "gateway", "economy" })   // one Redis per service (spec read-optimization RS12)
         {
-            yield return new("redis_keyspace_hits", $"job=\"redis\",service=\"{service}\"", i => 50 * Load(i));
-            yield return new("redis_keyspace_misses", $"job=\"redis\",service=\"{service}\"", i => 2 * Load(i));
             yield return new("redis_evicted_keys", $"job=\"redis\",service=\"{service}\"", _ => 0);
         }
+
+        // Spec read-optimization 5: the catalogs' cache.
+        yield return new("rpg_cache_requests", "job=\"rpg-economy\",cache=\"card_catalog\",result=\"hit\"", i => 50 * Load(i));
+        yield return new("rpg_cache_requests", "job=\"rpg-economy\",cache=\"card_catalog\",result=\"miss\"", _ => 0.01);
 
         // Spec apache-kafka 5: the broker's JMX exporter (job kafka).
         yield return new("kafka_server_brokertopicmetrics_bytesin", "job=\"kafka\",topic=\"verify.steps\"", i => 1000 * Load(i));

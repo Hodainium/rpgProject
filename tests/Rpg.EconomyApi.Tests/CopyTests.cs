@@ -79,6 +79,8 @@ public class CopyTests(StackFixture stack)
     /// <summary>Two players with packs bought and opened, a reward, a pending row (0021's), a processed fact and an Active run.</summary>
     private static async Task<(Guid Playing, Guid Idle, Guid RunId)> FillAsync(NpgsqlDataSource runs)
     {
+        // Today's store fills the old database, and it raises a revision that never existed there (spec read-optimization 2.4).
+        await ExecAsync(runs, "CREATE TABLE IF NOT EXISTS catalog_revision (id int PRIMARY KEY, revision bigint NOT NULL)");
         var store = new CardStore(runs);
         var now = DateTimeOffset.UtcNow;
         await store.SeedCatalogAsync(Catalog(), now, Ct);

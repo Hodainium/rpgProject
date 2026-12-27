@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Rpg.Hosting.Outbox;
+using Rpg.Hosting.Redis;
 
 namespace Rpg.EconomyApi;
 
@@ -16,7 +17,6 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
     public const string MeterName = "Rpg.EconomyApi";
 
     private readonly ConcurrentDictionary<string, HealthStatus> _dependencyHealth = new();
-    private readonly Counter<long> _cacheErrors;
     private readonly Counter<long> _authRejected;
     private readonly Counter<long> _authForbidden;
     private readonly Counter<long> _ruleChanges;
@@ -37,7 +37,6 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
     private readonly Counter<long> _accountReplays;
     private readonly Counter<long> _accountSessions;
     private readonly Histogram<double> _cardActionDuration;
-    private readonly Counter<long> _cardCatalogReads;
     private readonly Counter<long> _cardRuleChanges;
     private readonly Counter<long> _rewardRuleLookups;
     private readonly Counter<long> _completionMarks;
@@ -57,6 +56,9 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
     private volatile OutboxCounts? _outbox;   // one reference: never read half written
     private long _runLocks = -1;
 
+    /// <summary>The catalogs' cache reads and writes (spec read-optimization 5).</summary>
+    public CacheMetrics Cache { get; }
+
     public EconomyMetrics(IMeterFactory meterFactory)
     {
         var meter = meterFactory.Create(MeterName);
@@ -65,7 +67,7 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
                 kv.Value switch { HealthStatus.Healthy => 1.0, HealthStatus.Degraded => 0.5, _ => 0.0 },
                 new KeyValuePair<string, object?>("dependency", kv.Key))),
             description: "1 healthy, 0.5 degraded, 0 unhealthy. Updated by the health-check publisher.");
-        _cacheErrors = meter.CreateCounter<long>("rpg.cache_errors", description: "Redis operations that failed and were treated as a miss, by operation.");
+        Cache = new CacheMetrics(meter, Catalogs.CardsCache, Catalogs.PacksCache);
         _authRejected = meter.CreateCounter<long>("rpg.auth_rejected", description: "Requests refused 401, by reason (spec player-auth 5).");
         _authForbidden = meter.CreateCounter<long>("rpg.auth_forbidden", description: "Requests refused 403 by the role they lacked.");
         _ruleChanges = meter.CreateCounter<long>("rpg.reward_rule_changes", description: "Reward-rule admin writes, by result.");
@@ -90,7 +92,6 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
             description: "Account sessions started (spec account-session: each login fences the older ones).");
         _cardActionDuration = meter.CreateHistogram<double>("rpg.account_action_duration", unit: "s",
             description: "The whole transaction of one account action.");
-        _cardCatalogReads = meter.CreateCounter<long>("rpg.card_catalog_reads", description: "Catalog reads by where the answer came from.");
         _cardRuleChanges = meter.CreateCounter<long>("rpg.card_rule_changes", description: "Pack-type and card-rate admin writes, by kind.");
         _rewardRuleLookups = meter.CreateCounter<long>("rpg.reward_rule_lookups",
             description: "Reward-rule lookups of the payouts, by result (found | missing | retired | expired).");
@@ -266,9 +267,6 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
 
     public void SetDependencyHealth(string dependency, HealthStatus status) => _dependencyHealth[dependency] = status;
 
-    /// <summary>operation: get | set | delete.</summary>
-    public void CacheError(string operation) => _cacheErrors.Add(1, new KeyValuePair<string, object?>("operation", operation));
-
     public void AuthRejected(string reason) => _authRejected.Add(1, new KeyValuePair<string, object?>("reason", reason));
 
     public void AuthForbidden(string role) => _authForbidden.Add(1, new KeyValuePair<string, object?>("role", role));
@@ -335,8 +333,6 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
 
     public void CardActionDuration(string action, TimeSpan duration) => _cardActionDuration.Record(duration.TotalSeconds,
         new KeyValuePair<string, object?>("action", action));
-
-    public void CardCatalogRead(string source) => _cardCatalogReads.Add(1, new KeyValuePair<string, object?>("source", source));
 
     public void CardRuleChange(string kind) => _cardRuleChanges.Add(1, new KeyValuePair<string, object?>("kind", kind));
 

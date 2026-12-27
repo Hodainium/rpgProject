@@ -31,29 +31,6 @@ public sealed class RedisConnection(IConfiguration configuration, string clientN
     /// <summary>The database, or <see cref="NotConnectedException"/> while the first connect hasn't returned.</summary>
     public IDatabase Database() => (Multiplexer ?? throw new NotConnectedException()).GetDatabase();
 
-    /// <summary>
-    /// For an invalidation, which must not be dropped only because the connection is still being made: waits for the first
-    /// connect (at most its 2 s timeout) and returns the database even while reconnecting (the command queues, then times out
-    /// at 1 s). Null when Redis was never reached. Only Economy's <c>CatalogCache</c> uses it; both go with spec read-optimization
-    /// PR 4.
-    /// </summary>
-    public async Task<IDatabase?> DatabaseForWriteAsync()
-    {
-        if (_connecting is not { } connecting)
-        {
-            return null;
-        }
-
-        try
-        {
-            return (await connecting).GetDatabase();
-        }
-        catch (Exception ex) when (IsError(ex) || ex is OperationCanceledException)
-        {
-            return null;
-        }
-    }
-
     /// <summary>Errors that mean "Redis is unavailable": counted, never a failure of the caller.</summary>
     public static bool IsError(Exception ex) =>
         ex is RedisException or NotConnectedException or TimeoutException or ObjectDisposedException;

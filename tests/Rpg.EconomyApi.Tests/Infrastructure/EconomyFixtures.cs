@@ -64,6 +64,7 @@ public static class EconomyFixtures
         await factory.MigrateAsync();
         await store.SeedCatalogAsync(Catalog(), DateTimeOffset.UtcNow, Ct);
         await store.SeedEconomyAsync(EconomySeed(), 100_000, 100_000, DateTimeOffset.UtcNow, Ct);
+        await factory.Services.GetRequiredService<Catalogs>().RefreshAsync();   // as the seeder does
     }
 
     /// <summary>Sets a player's gems and dust straight in Economy's tables.</summary>

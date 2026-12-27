@@ -42,7 +42,7 @@ Each character has the full level rhythm of `level-cap` (2.3 there: similar, not
 - **Postgres:** catalog and pack-type rows through the seeders; buys, opens, dust and craft as today
   (`pack_inventory`, `pack_ledger`, `card_ledger`, the outbox events `PackPurchased`, `PackOpened`, ...).
 - **Redis:** `catalog:cards` and `catalog:packs` refresh by their TTL (1 h); the deploy notes say to delete both keys
-  after seeding so the new pack shows at once.
+  after seeding so the new pack shows at once. *(Since `read-optimization` PR 4 seeding overwrites them; nothing to delete.)*
 - **Redpanda / RabbitMQ:** the existing card events, now also with the new pack id; no new topic.
 - **Prometheus:** existing pack metrics carry `{pack}` (a bounded label: one per pack type, two now); no new metric.
 - **Verification:** the new characters' moves and the new hooks are combat code and content in the ruleset; runs with

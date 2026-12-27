@@ -807,8 +807,8 @@
     {
       "id": 25,
       "type": "timeseries",
-      "title": "Card catalog reads by source (per second)",
-      "description": "Where the catalog answers came from (Redis or Postgres).",
+      "title": "Catalog cache: hit ratio, and writes per hit",
+      "description": "The card catalog and the pack list in Redis (spec read-optimization 5): hits over all reads, and how many writes each hit costs (right axis). Both lists have no TTL, so the ratio stays at 1 unless Redis was flushed or is away.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -817,16 +817,38 @@
       },
       "targets": [
         {
+          "refId": "A",
+          "expr": "sum by (cache) (rate(rpg_cache_requests_total{job=\"rpg-economy\",result=\"hit\"}[5m])) / sum by (cache) (rate(rpg_cache_requests_total{job=\"rpg-economy\"}[5m]))",
+          "legendFormat": "{{cache}} hit ratio"
+        },
+        {
           "refId": "B",
-          "expr": "sum by (source) (rate(rpg_card_catalog_reads_total[1m]))",
-          "legendFormat": "catalog from {{source}}"
+          "expr": "sum by (cache) (rate(rpg_cache_writes_total{job=\"rpg-economy\"}[5m])) / sum by (cache) (rate(rpg_cache_requests_total{job=\"rpg-economy\",result=\"hit\"}[5m]))",
+          "legendFormat": "{{cache}} writes per hit"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "percentunit"
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*writes.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -980,7 +1002,7 @@
       "id": 30,
       "type": "timeseries",
       "title": "Health and Redis errors",
-      "description": "Economy's health checks (1 healthy, 0.5 degraded, 0 unhealthy) and its Redis operations treated as a miss.",
+      "description": "Economy's health checks (1 healthy, 0.5 degraded, 0 unhealthy) and its catalog cache's failed reads and writes per minute. A failed write is repeated every 5 s: until then the players may see the previous catalog.",
       "gridPos": {
         "h": 8,
         "w": 24,
@@ -995,8 +1017,13 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (operation) (rate(rpg_cache_errors_total{job=\"rpg-economy\"}[5m])) * 60",
-          "legendFormat": "Redis error {{operation}} / min"
+          "expr": "sum by (cache) (rate(rpg_cache_requests_total{job=\"rpg-economy\",result=\"error\"}[5m])) * 60",
+          "legendFormat": "{{cache}} read errors / min"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (cache) (rate(rpg_cache_writes_total{job=\"rpg-economy\",result=\"error\"}[5m])) * 60",
+          "legendFormat": "{{cache}} write errors / min"
         }
       ],
       "fieldConfig": {

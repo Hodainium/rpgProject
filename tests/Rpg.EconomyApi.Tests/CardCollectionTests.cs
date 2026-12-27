@@ -160,30 +160,6 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM catalog_versions"));
     }
 
-    /// <summary>
-    /// Review fix: a reader that read the catalog before an admin's change cannot cache it after the change (the writer bumps
-    /// the generation the refill is conditional on); and the keys are per database, so another database's catalog is never served.
-    /// </summary>
-    [Fact]
-    public async Task Catalog_ARefillAfterAWrite_CachesNothing_AndEachDatabaseHasItsOwnKeys()
-    {
-        await using var factory = await FactoryAsync();
-        await using var other = await FactoryAsync();
-        var cache = factory.Services.GetRequiredService<CatalogCache>();
-        var otherCache = other.Services.GetRequiredService<CatalogCache>();
-        var stale = new PackListResponse([]);
-
-        var generation = await cache.GenerationAsync();                 // a reader starts, reads the old catalog...
-        await cache.InvalidateAsync(CatalogCache.PacksKey);             // ...an admin's change commits
-        await cache.SetAsync(CatalogCache.PacksKey, stale, generation);
-
-        Assert.Null(await cache.GetAsync<PackListResponse>(CatalogCache.PacksKey));
-        await cache.SetAsync(CatalogCache.PacksKey, stale, await cache.GenerationAsync());
-        Assert.NotNull(await cache.GetAsync<PackListResponse>(CatalogCache.PacksKey));          // a fresh refill caches
-        Assert.Null(await otherCache.GetAsync<PackListResponse>(CatalogCache.PacksKey));        // not another database's
-        Assert.NotEqual(cache.Scoped(CatalogCache.PacksKey), otherCache.Scoped(CatalogCache.PacksKey));
-    }
-
     [Fact]
     public async Task Catalog_WithRedisUnreachable_StillReadsFromPostgres_AndPacksStillOpen()
     {
@@ -1186,7 +1162,7 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Equal(2L, await CountAsync(factory, "SELECT count(*) FROM catalog_versions"));
         Assert.Equal(1L, await CountAsync(factory, $"SELECT count(*) FROM pack_types WHERE pack_id = '{StarterPack}'"));
 
-        await factory.Services.GetRequiredService<CatalogCache>().InvalidateAsync(CatalogCache.CardsKey, CatalogCache.PacksKey);
+        await factory.Services.GetRequiredService<Catalogs>().RefreshAsync();
         var (client, player) = await PlayerAsync(factory, Name());
         await GrantAsync(factory, player, gems: 1000);
         var opened = await BuyAndOpenAsync(client);
