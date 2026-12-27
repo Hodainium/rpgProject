@@ -198,16 +198,20 @@ public sealed class GameServerClient(HttpClient http, string? accessToken = null
 
     // ---- Inbox (spec player-inbox, slice 4e) -------------------------------------------------------------------------
 
-    /// <summary>GET /api/v1/inbox/summary: the waiting prompts (oldest first, at most 20) and the mail counts (503 1501: Inbox down).</summary>
+    /// <summary>GET /api/v1/inbox/summary: how many mails and prompts wait, and the inbox's version (503 1501: Inbox down).</summary>
     public Task<InboxSummaryResponse> GetInboxSummaryAsync(CancellationToken ct = default) =>
         RequiredAsync<InboxSummaryResponse>(HttpMethod.Get, "api/v1/inbox/summary", null, ct);
+
+    /// <summary>GET /api/v1/inbox/prompts: the waiting prompts, oldest first, at most 100.</summary>
+    public Task<InboxPromptsResponse> GetInboxPromptsAsync(CancellationToken ct = default) =>
+        RequiredAsync<InboxPromptsResponse>(HttpMethod.Get, "api/v1/inbox/prompts", null, ct);
 
     /// <summary>GET /api/v1/inbox/mail?limit=&amp;before=: a page of mail, newest first (the next page: its <c>NextBefore</c>).</summary>
     public Task<InboxMailResponse> GetInboxMailAsync(int limit = 100, long? before = null, CancellationToken ct = default) =>
         RequiredAsync<InboxMailResponse>(HttpMethod.Get,
             before is { } cursor ? $"api/v1/inbox/mail?limit={limit}&before={cursor}" : $"api/v1/inbox/mail?limit={limit}", null, ct);
 
-    /// <summary>POST /api/v1/inbox/prompts/ack (204): the prompts, at the versions shown, are gone from the summary.</summary>
+    /// <summary>POST /api/v1/inbox/prompts/ack (204): the prompts, at the versions shown, wait no longer.</summary>
     public Task AckInboxPromptsAsync(InboxAckRequest request, CancellationToken ct = default) =>
         SendAsync<object>(HttpMethod.Post, "api/v1/inbox/prompts/ack", JsonContent.Create(request, options: RpgJson.Options), ct,
             allowNoContent: true);

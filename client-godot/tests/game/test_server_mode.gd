@@ -144,6 +144,9 @@ class FakeBridge:
 	func GetInboxSummary() -> int:
 		return _answer("GetInboxSummary", [])
 
+	func GetInboxPrompts() -> int:
+		return _answer("GetInboxPrompts", [])
+
 	func GetInboxMail(limit: int, before: int) -> int:
 		return _answer("GetInboxMail", [limit, before])
 
@@ -232,7 +235,9 @@ class FakeBridge:
 			"Heartbeat", "AckInboxPrompts", "MarkMailRead", "DeleteMail":
 				return [true, null]
 			"GetInboxSummary":   # spec player-inbox: the main menu polls it; an empty inbox unless a test answers otherwise
-				return [true, {"prompts": [], "mailWaiting": 0, "mailTotal": 0}]
+				return [true, {"mailWaiting": 0, "promptsWaiting": 0, "version": 0}]
+			"GetInboxPrompts":
+				return [true, {"prompts": []}]
 			"GetInboxMail":
 				return [true, {"mail": [], "waiting": 0, "total": 0, "max": 100}]
 			"EndRun":

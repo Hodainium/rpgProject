@@ -19,11 +19,42 @@ public static class InboxRetention
     [
         RetentionRules.DeleteOlderThan("prompts", "inbox_prompts", "acked_at", () => options().PromptRetention, "acked_at IS NOT NULL"),
         // DR15: every message, read or not, claimed or not, soft-deleted or not, 30 days after it was sent.
-        RetentionRules.DeleteOlderThan("mail", "inbox_mail", "created_at", () => options().MailExpiry),
+        Mail(() => options().MailExpiry),
         RetentionRules.DeleteOlderThan("gift_claims", "inbox_gift_claims", "claimed_at", () => options().MailExpiry),
         // I12: only a shortcut here (every write is idempotent by its own key), so the Inbox keeps its own window.
         RetentionRules.ProcessedEvents("inbox_processed_events", () => options().ProcessedRetention),
     ];
+
+    /// <summary>The shared rule, but its batch names the players who lose waiting mail and counts theirs again (spec read-optimization 2.8).</summary>
+    private static RetentionRule Mail(Func<TimeSpan> keep) =>
+        RetentionRules.DeleteOlderThan("mail", "inbox_mail", "created_at", keep) with
+        {
+            RunBatch = async (context, ct) =>
+            {
+                var deleted = 0;
+                var players = new HashSet<Guid>();
+                await using (var delete = context.Command(
+                                 $"""
+                                 DELETE FROM inbox_mail WHERE ctid IN (
+                                   SELECT ctid FROM inbox_mail WHERE created_at < $1 LIMIT $2 FOR UPDATE SKIP LOCKED)
+                                 RETURNING player_id, {InboxCounts.WaitingMail}
+                                 """, (context.Now - keep()).ToUniversalTime(), context.BatchSize))
+                await using (var reader = await delete.ExecuteReaderAsync(ct))
+                {
+                    while (await reader.ReadAsync(ct))
+                    {
+                        deleted++;
+                        if (reader.GetBoolean(1))
+                        {
+                            players.Add(reader.GetGuid(0));
+                        }
+                    }
+                }
+
+                await InboxCounts.RecountAsync(context.Connection, context.Transaction, players, ct);
+                return deleted;
+            },
+        };
 
     public static IServiceCollection AddInboxRetention(this IServiceCollection services) => services.AddRetention(sp =>
     {

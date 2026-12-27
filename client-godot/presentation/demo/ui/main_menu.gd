@@ -84,7 +84,7 @@ func on_activated() -> void:
 	%Error.text = ""
 	refresh()
 	_show_unopened()
-	%InboxPrompts.start(ctx, _server)   # spec player-inbox I9: now, then every 15 s while the menu stays active
+	%InboxPrompts.start(ctx, _server)   # spec player-inbox I9: now, then polled while the menu stays active (InboxPrompts sets how often)
 
 
 func on_deactivated() -> void:

@@ -53,10 +53,15 @@ public sealed record InboxMailDto(long Id, string Sender, string Title, string B
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ClaimedAt,
     DateTimeOffset ExpiresAt);
 
-/// <summary>GET /api/v1/inbox/summary (2.4): the waiting prompts (oldest first, at most 20), the mail waiting and the mail kept.</summary>
+/// <summary>GET /api/v1/inbox/summary (spec read-optimization RS17): the counts the main menu polls, read from one stored row.</summary>
 /// <param name="MailWaiting">Mail unread, or with gems not claimed yet: the n of "Inbox (n)".</param>
-/// <param name="MailTotal">Mail not deleted.</param>
-public sealed record InboxSummaryResponse(IReadOnlyList<InboxPromptDto> Prompts, int MailWaiting, int MailTotal);
+/// <param name="PromptsWaiting">Prompts not acknowledged: above 0, GET /api/v1/inbox/prompts has them.</param>
+/// <param name="Version">Raised by every change to the player's inbox: the prompts are loaded again only when it differs from the
+/// one they were last loaded for. 0 for a player who never had any.</param>
+public sealed record InboxSummaryResponse(int MailWaiting, int PromptsWaiting, long Version);
+
+/// <summary>GET /api/v1/inbox/prompts (spec read-optimization RS17): the waiting prompts, oldest first, at most 100.</summary>
+public sealed record InboxPromptsResponse(IReadOnlyList<InboxPromptDto> Prompts);
 
 /// <summary>
 /// GET /api/v1/inbox/mail?limit=&amp;before= (limit 1..100, default 100): newest first, deleted never. A page holds the mail older than

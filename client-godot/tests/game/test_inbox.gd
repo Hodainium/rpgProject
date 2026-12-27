@@ -39,8 +39,10 @@ static func _prompt(id: int, gems: int, challenge: String = "boss/fixture.enemy.
 		"version": version}
 
 
-static func _summary(prompts: Array, waiting: int = 0) -> Array:
-	return [true, {"prompts": prompts, "mailWaiting": waiting, "mailTotal": waiting}]
+## The Inbox answers with these prompts waiting, at this version of the player's inbox (spec read-optimization RS17).
+static func _inbox(bridge: FakeBridge, prompts: Array, waiting: int = 0, version: int = 1) -> void:
+	bridge.answers["GetInboxSummary"] = [[true, {"mailWaiting": waiting, "promptsWaiting": prompts.size(), "version": version}]]
+	bridge.answers["GetInboxPrompts"] = [[true, {"prompts": prompts}]]
 
 
 static func _mail(id: int, gems: int = 0, read: bool = false, claimed: bool = false, gift: String = "") -> Dictionary:
@@ -235,7 +237,7 @@ func test_notice_queue_one_at_a_time_ok_and_ok_to_all() -> void:
 
 func test_menu_shows_prompts_acks_at_the_version_and_counts_mail() -> void:
 	var bridge := _bridge()
-	bridge.answers["GetInboxSummary"] = [_summary([_prompt(41, 75, "boss/fixture.enemy.lich", 2)], 3)]
+	_inbox(bridge, [_prompt(41, 75, "boss/fixture.enemy.lich", 2)], 3)
 	var game := _game(bridge)
 	check(await _until(func() -> bool: return game.ui.top(MODAL) is UINoticeQueue), "a prompt shows on the main menu")
 	var menu := game.ui.top(MENU)
@@ -253,7 +255,7 @@ func test_menu_shows_prompts_acks_at_the_version_and_counts_mail() -> void:
 	await _frames(2)
 	check(game.ui.top(MODAL) == null, "an acknowledged prompt is not shown again")
 	# A prompt changed since (a higher version) shows again.
-	bridge.answers["GetInboxSummary"] = [_summary([_prompt(41, 100, "boss/fixture.enemy.lich", 3)], 0)]
+	_inbox(bridge, [_prompt(41, 100, "boss/fixture.enemy.lich", 3)], 0, 2)
 	await menu.get_node("%InboxPrompts").poll()
 	check(await _until(func() -> bool: return game.ui.top(MODAL) is UINoticeQueue), "a changed prompt shows again")
 	eq(menu.get_node("%Inbox").text, "Inbox", "no mail waiting: plain")
@@ -267,7 +269,7 @@ func test_menu_shows_one_prompt_per_character() -> void:
 		var prompt := _prompt(41 + i, 25)
 		prompt["characterId"] = "fixture.character." + str(names[i]).to_lower()
 		return prompt)
-	bridge.answers["GetInboxSummary"] = [_summary(prompts)]
+	_inbox(bridge, prompts)
 	var game := _game(bridge)
 	check(await _until(func() -> bool: return game.ui.top(MODAL) is UINoticeQueue), "the prompts show on the main menu")
 	var queue := game.ui.top(MODAL) as UINoticeQueue
@@ -290,7 +292,7 @@ func test_menu_never_reads_the_inbox_in_local_mode_or_over_another_modal() -> vo
 	check(menu.get_node("%Inbox").needs_online, "the Inbox needs the server")
 	eq(menu.get_node("%Inbox").offline_text, "You must be online to read your inbox.", "its offline line")
 	var bridge := _bridge()
-	bridge.answers["GetInboxSummary"] = [_summary([_prompt(1, 25)])]
+	_inbox(bridge, [_prompt(1, 25)])
 	game.ui.notify("Something else")   # another modal is up
 	game.use_server(_link(bridge))
 	check(await _until(func() -> bool: return bridge.count("GetInboxSummary") >= 1), "server mode reads the summary")
@@ -310,6 +312,129 @@ func test_a_failed_summary_shows_nothing_and_a_failed_ack_is_retried() -> void:
 	var answer: Dictionary = await link.ack_inbox_prompts([{"id": 5, "version": 1}])
 	check(answer["ok"], "the ack went through on a retry")
 	eq(bridge.count("AckInboxPrompts"), 2, "retried once")
+
+
+## Spec read-optimization RS17: the prompts are loaded once per version, again after a failed load, and never while none wait.
+func test_prompts_load_once_per_version() -> void:
+	var bridge := _bridge()
+	_inbox(bridge, [], 2, 7)
+	var game := _game(bridge)
+	check(await _until(func() -> bool: return bridge.count("GetInboxSummary") >= 1), "read")
+	await _frames(4)
+	var poller: InboxPrompts = game.ui.top(MENU).get_node("%InboxPrompts")
+	await poller.poll()
+	eq(bridge.count("GetInboxPrompts"), 0, "none wait: never loaded")
+	_inbox(bridge, [_prompt(1, 25)], 2, 8)
+	bridge.answers["GetInboxPrompts"].push_front([false, {"status": 503, "errorCode": 1501, "title": "down", "detail": ""}])
+	await poller.poll()
+	eq([bridge.count("GetInboxPrompts"), game.ui.top(MODAL)], [1, null], "a failed load shows nothing")
+	await poller.poll()
+	eq(bridge.count("GetInboxPrompts"), 2, "the next poll loads again, though the version is the same")
+	check(game.ui.top(MODAL) is UINoticeQueue, "and shows it")
+	await poller.poll()
+	eq(bridge.count("GetInboxPrompts"), 2, "left on screen: not loaded again")
+	_inbox(bridge, [_prompt(1, 25), _prompt(2, 30)], 2, 9)
+	await poller.poll()
+	eq([bridge.count("GetInboxPrompts"), (game.ui.top(MODAL) as UINoticeQueue).waiting().size()], [3, 2], "a new version: loaded, and added")
+
+
+## 2.8: a prompt loaded under another modal waits in the client; the poll after the modal closed shows it without a second load.
+func test_a_covered_prompt_shows_later_without_a_second_load() -> void:
+	var bridge := _bridge()
+	var game := _game()
+	await _frames(4)
+	_inbox(bridge, [_prompt(1, 25)])
+	game.ui.notify("Something else")
+	var other := game.ui.top(MODAL)
+	game.use_server(_link(bridge))
+	check(await _until(func() -> bool: return bridge.count("GetInboxPrompts") >= 1), "loaded")
+	await _frames(4)
+	eq(game.ui.top(MODAL), other, "covered")
+	game.ui.remove(other)
+	await _frames(2)
+	var before := bridge.count("GetInboxPrompts")
+	await game.ui.top(MENU).get_node("%InboxPrompts").poll()
+	check(game.ui.top(MODAL) is UINoticeQueue, "shown at the next poll")
+	eq(bridge.count("GetInboxPrompts"), before, "from what was loaded")
+
+
+## 2.8: a prompt whose acknowledgement was not stored shows again at the next poll.
+func test_a_prompt_whose_ack_failed_shows_again() -> void:
+	var bridge := _bridge()
+	_inbox(bridge, [_prompt(1, 25)])
+	bridge.answers["AckInboxPrompts"] = [[false, {"status": 400, "errorCode": 1701, "title": "refused", "detail": ""}]]
+	var game := _game(bridge)
+	check(await _until(func() -> bool: return game.ui.top(MODAL) is UINoticeQueue), "shown")
+	game.ui.top(MODAL).get_node("%Ok").pressed.emit()
+	check(await _until(func() -> bool: return game.server.inbox_acked.is_empty()), "the ack was refused")
+	await _frames(2)
+	check(game.ui.top(MODAL) == null, "the notice closed")
+	await game.ui.top(MENU).get_node("%InboxPrompts").poll()
+	check(game.ui.top(MODAL) is UINoticeQueue, "shown again")
+	eq(bridge.count("GetInboxPrompts"), 2, "loaded again after the ack ended")
+
+
+## Review fix: while the summary or the prompts cannot be read, a dismissed prompt whose acknowledgement failed stays closed; it
+## shows again once the Inbox answers.
+func test_nothing_opens_from_an_old_load_while_the_inbox_is_down() -> void:
+	var down: Array = [false, {"status": 503, "errorCode": 1501, "title": "down", "detail": ""}]
+	var bridge := _bridge()
+	_inbox(bridge, [_prompt(1, 25)])
+	bridge.answers["AckInboxPrompts"] = [[false, {"status": 400, "errorCode": 1701, "title": "refused", "detail": ""}]]
+	var game := _game(bridge)
+	check(await _until(func() -> bool: return game.ui.top(MODAL) is UINoticeQueue), "shown")
+	game.ui.top(MODAL).get_node("%Ok").pressed.emit()
+	check(await _until(func() -> bool: return game.server.inbox_acked.is_empty()), "the ack failed")
+	await _frames(2)
+	var poller: InboxPrompts = game.ui.top(MENU).get_node("%InboxPrompts")
+	bridge.answers["GetInboxSummary"] = [down]
+	await poller.poll()
+	eq(game.ui.top(MODAL), null, "no summary: nothing opens")
+	_inbox(bridge, [_prompt(1, 25)], 0, 2)
+	bridge.answers["GetInboxPrompts"].push_front(down)
+	await poller.poll()
+	eq(game.ui.top(MODAL), null, "no prompts: nothing opens")
+	await poller.poll()
+	check(game.ui.top(MODAL) is UINoticeQueue, "the Inbox is back: shown again")
+
+
+## Review fix: OK to all on a queue grown past 100 (two devices open) goes out in acknowledgements the server takes; one that is
+## refused gives back only its own prompts.
+func test_an_ack_past_100_goes_out_in_parts() -> void:
+	var bridge := _bridge()
+	var game := _game(bridge)
+	await _frames(4)
+	bridge.answers["AckInboxPrompts"] = [[true, null], [false, {"status": 400, "errorCode": 1701, "title": "refused", "detail": ""}]]
+	var prompts: Array = range(1, 131).map(func(id: int) -> Dictionary: return _prompt(id, 5))
+	var answer: Dictionary = await game.server.ack_inbox_prompts(prompts)
+	eq(bridge.of("AckInboxPrompts").map(func(call: Array) -> int: return JSON.parse_string(call[1])["prompts"].size()), [100, 30], "two parts")
+	check(not answer["ok"], "a refused part is reported")
+	eq(game.server.unacknowledged(prompts).map(func(prompt: Dictionary) -> int: return prompt["id"]), range(101, 131), "only its prompts wait again")
+
+
+## RS18: every 15 s for the first 2 minutes on the menu, then every 60 s; coming back starts again at 15 s.
+func test_the_poll_slows_down_on_an_idle_menu() -> void:
+	var bridge := _bridge()
+	var game := _game(bridge)
+	await _frames(4)
+	var poller: InboxPrompts = game.ui.top(MENU).get_node("%InboxPrompts")
+	var timer: Timer = poller._timer
+	eq([poller.poll_seconds, poller.idle_after_seconds, poller.idle_poll_seconds], [15.0, 120.0, 60.0], "the defaults")
+	eq(timer.wait_time, 15.0, "starts at 15 s")
+	for i in 7:
+		timer.timeout.emit()
+	eq(timer.wait_time, 15.0, "105 s: still 15 s")
+	timer.timeout.emit()
+	eq(timer.wait_time, 60.0, "120 s: 60 s")
+	timer.timeout.emit()
+	eq([timer.wait_time, timer.is_stopped()], [60.0, false], "and stays there")
+	poller.stop()
+	check(timer.is_stopped(), "the menu left")
+	poller.start(poller.ctx, poller.link)
+	eq(timer.wait_time, 15.0, "back on the menu: 15 s again")
+	for i in 7:
+		timer.timeout.emit()
+	eq(timer.wait_time, 15.0, "counted from the return")
 
 
 # --- the mailbox (2.3, 2.5) -------------------------------------------------------------------------------------------------------
@@ -507,7 +632,7 @@ func _console(game: GameMain) -> DevConsole:
 
 func test_console_inbox_commands() -> void:
 	var bridge := _bridge()
-	bridge.answers["GetInboxSummary"] = [_summary([_prompt(41, 75, "boss/fixture.enemy.lich", 2)], 1)]
+	_inbox(bridge, [_prompt(41, 75, "boss/fixture.enemy.lich", 2)], 1)
 	bridge.answers["GetInboxMail"] = [_page([_mail(7, 50, true, false, GIFT_A)])]
 	bridge.answers["ClaimGifts"] = [[true, {"claimed": [GIFT_A], "alreadyClaimed": [], "gems": 50, "balance": 170, "accountVersion": 6}]]
 	bridge.answers["SendGift"] = [[true, {"sent": 1, "alreadySent": 0}]]
@@ -519,6 +644,8 @@ func test_console_inbox_commands() -> void:
 	local.use_server(_link(bridge))
 	await _frames(4)
 	var prompts: Dictionary = await console.execute("inbox prompts")
+	var counts: Dictionary = await console.execute("inbox")
+	eq(counts["text"], "1 prompt(s) waiting (1 not acknowledged here), mail 1 waiting of 1", "inbox: the total is the mail list's")
 	check(prompts["ok"] and prompts["text"].contains("CHALLENGE COMPLETED!  Defeat Lich  75 gems"), "inbox prompts: " + prompts["text"])
 	var acked: Dictionary = await console.execute("inbox ack all")
 	eq(acked["text"], "acknowledged 1 prompt(s)", "inbox ack all")
@@ -534,6 +661,18 @@ func test_console_inbox_commands() -> void:
 		["019a2b3c-4d5e-7f60-8a7b-8c9d0e1f2a3b"]], "its body")
 	var opened: Dictionary = await console.execute("inbox open")
 	check(opened["ok"] and opened["text"].contains("1 / 100"), "inbox open: " + opened["text"])
+
+
+## Review fix: a failed prompts read says why, in every command that needs it.
+func test_console_says_why_the_prompts_failed() -> void:
+	var bridge := _bridge()
+	bridge.answers["GetInboxPrompts"] = [[false, {"status": 503, "errorCode": 1501, "title": "Service unavailable", "detail": ""}]]
+	var game := _game(bridge)
+	await _frames(4)
+	var console := _console(game)
+	for line: String in ["inbox", "inbox prompts", "inbox ack all"]:
+		var answer: Dictionary = await console.execute(line)
+		check(not answer["ok"] and answer["text"].contains("GET inbox/prompts: ") and answer["text"].contains("1501"), line + ": " + answer["text"])
 
 
 ## Review fix: deleting the open mail opens the next one as a click would (marked read, its Delete on once the read is answered).

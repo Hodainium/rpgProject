@@ -40,6 +40,8 @@ builder.Services.AddSingleton<IAuthMetrics>(sp => sp.GetRequiredService<InboxMet
 builder.Services.AddPlayerAuth();
 
 builder.Services.AddSingleton<InboxStore>();
+builder.Services.AddSingleton<InboxCountsCheck>();   // spec read-optimization F19: wrong counts are corrected at every start
+builder.Services.AddHostedService(sp => sp.GetRequiredService<InboxCountsCheck>());
 builder.Services.AddSingleton<InboxFactsHandler>();
 builder.Services.AddSingleton<InboxChallengeFactsHandler>();
 // Spec economy-split E14: the consumer loop, parking and redrive are shared (Rpg.Hosting); the handler is the Inbox's (2.1). Two

@@ -56,17 +56,31 @@ func _summary(ctx: DevContext, link: ServerLink) -> String:
 	var answer: Dictionary = await link.get_inbox_summary()
 	if not answer["ok"]:
 		return ctx.fail("GET inbox/summary: " + ServerLink.describe(answer["error"]))
-	var data: Dictionary = answer["data"]
-	return "%d prompt(s) waiting (%d not acknowledged here), mail %d waiting of %d" % [data.get("prompts", []).size(),
-		link.unacknowledged(data).size(), int(data.get("mailWaiting", 0)), int(data.get("mailTotal", 0))]
+	var prompts: Variant = await _load_prompts(ctx, link)
+	if prompts == null:
+		return ctx.fail(ctx.error)
+	var mail: Dictionary = await link.get_inbox_mail(1)
+	if not mail["ok"]:
+		return ctx.fail("GET inbox/mail: " + ServerLink.describe(mail["error"]))
+	return "%d prompt(s) waiting (%d not acknowledged here), mail %d waiting of %d" % [int(answer["data"].get("promptsWaiting", 0)),
+		link.unacknowledged(prompts).size(), int(answer["data"].get("mailWaiting", 0)), int(mail["data"].get("total", 0))]
+
+
+## The waiting prompts (at most 100), or null with the reason in ctx.error.
+func _load_prompts(ctx: DevContext, link: ServerLink) -> Variant:
+	var answer: Dictionary = await link.get_inbox_prompts()
+	if not answer["ok"]:
+		ctx.error = "GET inbox/prompts: " + ServerLink.describe(answer["error"])
+		return null
+	return answer["data"].get("prompts", [])
 
 
 func _prompts(ctx: DevContext, link: ServerLink) -> String:
-	var answer: Dictionary = await link.get_inbox_summary()
-	if not answer["ok"]:
-		return ctx.fail("GET inbox/summary: " + ServerLink.describe(answer["error"]))
+	var prompts: Variant = await _load_prompts(ctx, link)
+	if prompts == null:
+		return ctx.fail(ctx.error)
 	var lines := PackedStringArray()
-	for prompt: Dictionary in answer["data"].get("prompts", []):
+	for prompt: Dictionary in prompts:
 		var notice := InboxWords.notice(prompt, ctx.game.content)
 		lines.append("%d v%d  %s  %s  %d gems  [%s]" % [notice["id"], notice["version"], notice["headline"], notice["title"],
 			notice["gems"], prompt["challengeId"]])
@@ -76,10 +90,10 @@ func _prompts(ctx: DevContext, link: ServerLink) -> String:
 func _ack(ctx: DevContext, link: ServerLink, args: PackedStringArray) -> String:
 	if args.size() != 2:
 		return ctx.fail("usage: inbox ack <id>|all")
-	var answer: Dictionary = await link.get_inbox_summary()
-	if not answer["ok"]:
-		return ctx.fail("GET inbox/summary: " + ServerLink.describe(answer["error"]))
-	var prompts: Array = answer["data"].get("prompts", []).filter(func(prompt: Dictionary) -> bool:
+	var waiting: Variant = await _load_prompts(ctx, link)
+	if waiting == null:
+		return ctx.fail(ctx.error)
+	var prompts: Array = waiting.filter(func(prompt: Dictionary) -> bool:
 		return args[1] == "all" or str(int(prompt["id"])) == args[1])
 	if prompts.is_empty():
 		return ctx.fail("no such prompt waiting")
@@ -169,12 +183,12 @@ func _wait(ctx: DevContext, link: ServerLink, args: PackedStringArray) -> String
 	while Time.get_ticks_msec() < deadline:
 		match args[1]:
 			"prompts":
-				var summary: Dictionary = await link.get_inbox_summary()
-				if summary["ok"] and summary["data"].get("prompts", []).size() >= int(args[2]):
+				var page: Dictionary = await link.get_inbox_prompts()
+				if page["ok"] and page["data"].get("prompts", []).size() >= int(args[2]):
 					return await _prompts(ctx, link)
 			"mail":
-				var summary: Dictionary = await link.get_inbox_summary()
-				if summary["ok"] and int(summary["data"].get("mailTotal", 0)) >= int(args[2]):
+				var page: Dictionary = await link.get_inbox_mail(1)
+				if page["ok"] and int(page["data"].get("total", 0)) >= int(args[2]):
 					return await _mail(ctx, link)
 			"claimed":
 				var page: Dictionary = await link.get_inbox_mail()

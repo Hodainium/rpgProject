@@ -43,9 +43,10 @@ public class InboxApiTests(StackFixture stack)
         using var http = factory.CreateClient();
 
         using var summary = await http.GetAsync("/api/v1/inbox/summary", Ct);
+        using var prompts = await http.GetAsync("/api/v1/inbox/prompts", Ct);
         using var mail = await http.GetAsync("/api/v1/inbox/mail", Ct);
 
-        Assert.Equal((HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized), (summary.StatusCode, mail.StatusCode));
+        Assert.All([summary, prompts, mail], response => Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode));
     }
 
     /// <summary>2.4: a new player has an empty inbox (no row is made by reading).</summary>
@@ -58,7 +59,9 @@ public class InboxApiTests(StackFixture stack)
         var summary = await client.GetInboxSummaryAsync(Ct);
         var mail = await client.GetInboxMailAsync(ct: Ct);
 
-        Assert.Equal((0, 0, 0), (summary.Prompts.Count, summary.MailWaiting, summary.MailTotal));
+        Assert.Equal(new InboxSummaryResponse(0, 0, 0), summary);
+        Assert.Empty((await client.GetInboxPromptsAsync(Ct)).Prompts);
+        Assert.Equal(0L, await factory.ScalarAsync<long>("SELECT count(*) FROM inbox_counts"));
         Assert.Equal((0, 0, 0, 100), (mail.Mail.Count, mail.Waiting, mail.Total, mail.Max));
     }
 

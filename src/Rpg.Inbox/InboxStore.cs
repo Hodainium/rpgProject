@@ -6,17 +6,18 @@ using Rpg.Contracts.Inbox;
 namespace Rpg.Inbox;
 
 /// <summary>
-/// The Inbox's reads and the player's writes (spec player-inbox 2.4, 2.5, I12), each one statement on its own indexed rows. A
+/// The Inbox's reads and the player's writes (spec player-inbox 2.4, 2.5, I12), each on its own indexed rows; a write that changed
+/// something counts again in its transaction (<see cref="InboxCounts"/>). A
 /// player only ever touches their own rows: every statement is filtered by the caller's id, so a foreign id is ignored (F16).
 /// </summary>
 public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migrations, IOptions<InboxOptions> options, TimeProvider clock)
 {
-    public const int MaxPrompts = 20;
     public const int MaxIds = 100;
 
-    /// <summary>Waiting: unread, or with gems not claimed yet. Done: read and (for a gift) claimed: the only mail that may be deleted.</summary>
-    private const string Waiting = "(read_at IS NULL OR (gift_id IS NOT NULL AND claimed_at IS NULL))";
+    /// <summary>As many as one acknowledgement takes ("OK to all").</summary>
+    public const int MaxPrompts = MaxIds;
 
+    /// <summary>Read and (for a gift) claimed: the only mail that may be deleted. The rest waits (<see cref="InboxCounts.WaitingMail"/>).</summary>
     private const string Done = "(read_at IS NOT NULL AND (gift_id IS NULL OR claimed_at IS NOT NULL))";
 
     /// <summary>
@@ -25,32 +26,43 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
     /// </summary>
     private DateTimeOffset ExpiredBefore => (clock.GetUtcNow() - options.Value.MailExpiry).ToUniversalTime();
 
+    /// <summary>What the main menu polls (spec read-optimization RS17): the player's one row of <c>inbox_counts</c>; none: zeros.</summary>
     public async Task<InboxSummaryResponse> SummaryAsync(Guid playerId, CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
+        await using var select = dataSource.CreateCommand(
+            "SELECT mail_waiting, prompts_waiting, version FROM inbox_counts WHERE player_id = $1");
+        select.Parameters.Add(new NpgsqlParameter { Value = playerId });
+        await using var reader = await select.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct)
+            ? new InboxSummaryResponse(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt64(2))
+            : new InboxSummaryResponse(0, 0, 0);
+    }
+
+    /// <summary>The waiting prompts, oldest first, at most <see cref="MaxPrompts"/>.</summary>
+    public async Task<InboxPromptsResponse> PromptsAsync(Guid playerId, CancellationToken ct)
+    {
+        await migrations.EnsureMigratedAsync(ct);
         var prompts = new List<InboxPromptDto>();
-        await using (var select = dataSource.CreateCommand(
-                         """
-                         SELECT id, challenge_id, tier, tier_count, weekly, gems, created_at, version, daily,
-                                CASE WHEN cardinality(characters) = 1 THEN characters[1] END
-                         FROM inbox_prompts
-                         WHERE player_id = $1 AND acked_at IS NULL ORDER BY id LIMIT $2
-                         """))
+        await using var select = dataSource.CreateCommand(
+            """
+            SELECT id, challenge_id, tier, tier_count, weekly, gems, created_at, version, daily,
+                   CASE WHEN cardinality(characters) = 1 THEN characters[1] END
+            FROM inbox_prompts
+            WHERE player_id = $1 AND acked_at IS NULL ORDER BY id LIMIT $2
+            """);
+        select.Parameters.Add(new NpgsqlParameter { Value = playerId });
+        select.Parameters.Add(new NpgsqlParameter { Value = MaxPrompts });
+        await using var reader = await select.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
         {
-            select.Parameters.Add(new NpgsqlParameter { Value = playerId });
-            select.Parameters.Add(new NpgsqlParameter { Value = MaxPrompts });
-            await using var reader = await select.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
-            {
-                prompts.Add(new InboxPromptDto(reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt32(2),
-                    reader.IsDBNull(3) ? null : reader.GetInt32(3), reader.GetBoolean(4), reader.GetInt32(5),
-                    reader.GetFieldValue<DateTimeOffset>(6), reader.GetInt64(7), reader.GetBoolean(8),
-                    reader.IsDBNull(9) ? null : reader.GetString(9)));
-            }
+            prompts.Add(new InboxPromptDto(reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt32(2),
+                reader.IsDBNull(3) ? null : reader.GetInt32(3), reader.GetBoolean(4), reader.GetInt32(5),
+                reader.GetFieldValue<DateTimeOffset>(6), reader.GetInt64(7), reader.GetBoolean(8),
+                reader.IsDBNull(9) ? null : reader.GetString(9)));
         }
 
-        var (waiting, total) = await CountsAsync(playerId, ct);
-        return new InboxSummaryResponse(prompts, waiting, total);
+        return new InboxPromptsResponse(prompts);
     }
 
     /// <summary>A page of mail, newest first, older than <paramref name="before"/> (null: from the newest); one row more is read to
@@ -95,7 +107,7 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
     private async Task<(int Waiting, int Total)> CountsAsync(Guid playerId, CancellationToken ct)
     {
         await using var count = dataSource.CreateCommand(
-            $"SELECT count(*) FILTER (WHERE {Waiting}), count(*) FROM inbox_mail WHERE player_id = $1 AND deleted_at IS NULL AND created_at > $2");
+            $"SELECT count(*) FILTER (WHERE {InboxCounts.WaitingMail}), count(*) FROM inbox_mail WHERE player_id = $1 AND deleted_at IS NULL AND created_at > $2");
         count.Parameters.Add(new NpgsqlParameter { Value = playerId });
         count.Parameters.Add(new NpgsqlParameter { Value = ExpiredBefore });
         await using var reader = await count.ExecuteReaderAsync(ct);
@@ -111,7 +123,7 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
     public async Task<int> AckPromptsAsync(Guid playerId, IReadOnlyList<InboxPromptAck> prompts, DateTimeOffset now, CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
-        await using var command = dataSource.CreateCommand(
+        await using var command = new NpgsqlCommand(
             """
             UPDATE inbox_prompts AS p SET acked_at = $4
             FROM unnest($2::bigint[], $3::bigint[]) AS seen (id, version)
@@ -121,7 +133,24 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
         command.Parameters.Add(new NpgsqlParameter { Value = prompts.Select(p => p.Id).ToArray() });
         command.Parameters.Add(new NpgsqlParameter { Value = prompts.Select(p => p.Version).ToArray() });
         command.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
-        return await command.ExecuteNonQueryAsync(ct);
+        return await ChangeAsync(command, playerId, ct);
+    }
+
+    /// <summary>Runs one write of the player's and, when it changed a row, counts again, in one transaction.</summary>
+    private async Task<int> ChangeAsync(NpgsqlCommand command, Guid playerId, CancellationToken ct)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        command.Connection = connection;
+        command.Transaction = transaction;
+        var changed = await command.ExecuteNonQueryAsync(ct);
+        if (changed > 0)
+        {
+            await InboxCounts.RecountAsync(connection, transaction, [playerId], ct);
+        }
+
+        await transaction.CommitAsync(ct);
+        return changed;
     }
 
     /// <summary>Marks the caller's unread mail among <paramref name="ids"/> read; returns how many.</summary>
@@ -140,14 +169,14 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
     private async Task<int> UpdateAsync(string sql, Guid playerId, IReadOnlyList<long>? ids, DateTimeOffset now, CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
-        await using var command = dataSource.CreateCommand(sql);
+        await using var command = new NpgsqlCommand(sql);
         command.Parameters.Add(new NpgsqlParameter { Value = playerId });
         command.Parameters.Add(new NpgsqlParameter
         {
             NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = (object?)ids?.ToArray() ?? DBNull.Value,
         });
         command.Parameters.Add(new NpgsqlParameter { Value = now.ToUniversalTime() });
-        return await command.ExecuteNonQueryAsync(ct);
+        return await ChangeAsync(command, playerId, ct);
     }
 
     /// <summary>
@@ -159,7 +188,7 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
         CancellationToken ct)
     {
         await migrations.EnsureMigratedAsync(ct);
-        var sent = 0;
+        var sent = new List<Guid>();
         var already = 0;
         var capped = 0;
         await using var connection = await dataSource.OpenConnectionAsync(ct);
@@ -190,12 +219,13 @@ public sealed class InboxStore(NpgsqlDataSource dataSource, InboxMigrations migr
                 }
             }
 
-            sent++;
+            sent.Add(playerId);
             capped += await ApplyCapAsync(connection, transaction, playerId, maxMail, now, ct);
         }
 
+        await InboxCounts.RecountAsync(connection, transaction, sent, ct);
         await transaction.CommitAsync(ct);
-        return (sent, already, capped);
+        return (sent.Count, already, capped);
     }
 
     private static async Task<bool> SameMessageAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid playerId,
