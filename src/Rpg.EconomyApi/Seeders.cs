@@ -28,7 +28,7 @@ public sealed class CardSeedState
 /// card away, or a configured file that is missing or unreadable, is a startup failure, not a retry: the host stops.
 /// </summary>
 public sealed class CardSeeder(CardStore store, EconomyMigrations migrations, IOptions<CardOptions> options,
-    IOptions<EconomyOptions> economy, CatalogCache cache, TimeProvider clock, IHostEnvironment environment,
+    IOptions<EconomyOptions> economy, Catalogs catalogs, TimeProvider clock, IHostEnvironment environment,
     CardSeedState state, ILogger<CardSeeder> logger) : BackgroundService
 {
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(5);
@@ -71,7 +71,7 @@ public sealed class CardSeeder(CardStore store, EconomyMigrations migrations, IO
                        ?? throw new JsonException("The card catalog file is empty.");
             var (version, changed) = await store.SeedCatalogAsync(file, now, ct);
             logger.LogInformation("Card catalog version {Version} ({State})", version, changed ? "seeded" : "unchanged");
-            await cache.InvalidateAsync(CatalogCache.CardsKey, CatalogCache.PacksKey);
+            await catalogs.RefreshAsync();   // at once: a bad seed file below stops this host, and the others serve what is in Redis
         }
 
         if (Resolve(options.Value.SeedFile) is { } seedPath)
@@ -84,9 +84,9 @@ public sealed class CardSeeder(CardStore store, EconomyMigrations migrations, IO
             {
                 logger.LogWarning("{Skipped} seed rates or pack types were invalid or name sets with no cards; seed the catalog first", skipped);
             }
-
-            await cache.InvalidateAsync(CatalogCache.CardsKey, CatalogCache.PacksKey);
         }
+
+        await catalogs.RefreshAsync();   // changed or not: a start always writes Postgres' state (spec read-optimization 2.4)
     }
 
     private string? Resolve(string? path) =>

@@ -98,6 +98,7 @@ public static class CardFixtures
         await factory.MigrateAsync();
         await store.SeedCatalogAsync(catalog ?? Catalog(), DateTimeOffset.UtcNow, ct);
         await store.SeedEconomyAsync(Economy(), 100_000, 100_000, DateTimeOffset.UtcNow, ct);
+        await factory.Services.GetRequiredService<Catalogs>().RefreshAsync();   // as the seeder does
     }
 
     /// <summary>Sets a player's gems and dust straight in Economy's tables (the account row made if missing).</summary>

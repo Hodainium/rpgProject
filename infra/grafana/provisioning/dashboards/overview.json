@@ -955,8 +955,8 @@
     {
       "id": 21,
       "type": "timeseries",
-      "title": "Redis per service: hit ratio, memory, evictions",
-      "description": "One Redis per service (spec read-optimization): keyspace hits over hits and misses, memory used (right axis) and keys evicted per minute. The gateway holds rate limits and presence, Economy its catalogs. Never the source of correctness: a low ratio is a slower Postgres read, not an error.",
+      "title": "Redis: hit ratio per cache; memory and evictions per service",
+      "description": "One Redis per service (spec read-optimization): each cache's hits over its reads (errors count as reads), and per service the memory used (right axis) and keys evicted per minute. The gateway holds rate limits and presence, Economy its catalogs. Never the source of correctness: a low ratio is a slower Postgres read, not an error.",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -966,8 +966,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (service) (rate(redis_keyspace_hits_total[5m])) / (sum by (service) (rate(redis_keyspace_hits_total[5m])) + sum by (service) (rate(redis_keyspace_misses_total[5m])))",
-          "legendFormat": "{{service}} hit ratio"
+          "expr": "sum by (cache) (rate(rpg_cache_requests_total{result=\"hit\"}[5m])) / sum by (cache) (rate(rpg_cache_requests_total[5m]))",
+          "legendFormat": "{{cache}} hit ratio"
         },
         {
           "refId": "B",

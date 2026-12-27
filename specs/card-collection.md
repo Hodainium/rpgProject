@@ -93,8 +93,8 @@ Godot client ── POST /api/v1/packs/{packId}/open  { requestKey, session, exp
        take the shared advisory lock "card_catalog" before reading the eligible cards and the catalog version, so both come
        from one catalog (a re-seed holds it exclusively; review fix 2026-11-09). A drawn rarity with no card rate → 404 1408,
        nothing charged (a dust or craft of such a card → 400 1404); a pack-type put with odds on an unrated rarity → 400 1401.
-       The catalog caches are keyed per Postgres database and refilled only while the catalog generation (bumped by every
-       catalog write before its delete) is the one read before the Postgres read; a run start with cards on answers 503 with
+       The catalog caches are keyed per Postgres database and versioned (spec read-optimization 2.4: a publish overwrites them,
+       and an older revision is refused); a run start with cards on answers 503 with
        Retry-After until the seeder's first pass is done (the client asks again)
     4. wallet: gems >= price else 409 1402; debit (wallet_ledger -price, reason 'pack_open')
     5. draw_seed = 64 random bits (RandomNumberGenerator.GetBytes); read this player's pity counters for the pack (pack_pity,
@@ -186,8 +186,8 @@ set**, so unset runs hash as before (`run-v2`, same rule as `floor_seeds`). The 
 ### 2.6 Reading
 
 ```
-GET /api/v1/cards/catalog      → CatalogResponse         Redis catalog:cards (string, TTL 1 h, deleted by the seeder), Postgres on miss or error
-GET /api/v1/packs              → PackListResponse         Redis catalog:packs (string, TTL 1 h, deleted by an admin put), Postgres on miss or error
+GET /api/v1/cards/catalog      → CatalogResponse         Redis (spec read-optimization 2.4: versioned, no TTL, overwritten by a publish), Postgres on miss or error
+GET /api/v1/packs              → PackListResponse         Redis (as the catalog), Postgres on miss or error
 GET /api/v1/cards/collection   → CollectionResponse       Postgres only (holdings with each card's lock state, gems, dust)
 ```
 Pack and rate **correctness reads never use the cache** (2.2 step 3): a stale price could sell below the current one.
@@ -347,8 +347,7 @@ Card ids are content ids; retention for `pack_openings` and `account_requests` j
 
 | Key | Value | TTL | Rules |
 |---|---|---|---|
-| `catalog:cards` | `CatalogResponse` JSON | 1 h | Deleted by the seeder and by a card-rate put. Miss or any Redis error → Postgres |
-| `catalog:packs` | `PackListResponse` JSON | 1 h | Deleted by a pack-type put and by the seeder. Same fallback |
+| `economy:catalog:v2:{cards,packs}:{db}` | `{v, json}`, v = the catalog revision | none | Overwritten by the seeder and every admin put (spec read-optimization 2.4, 3.3). Miss or any Redis error → Postgres |
 | `wallet:v2:{playerId}` | existing slice 4 key (versioned by spec account-session) | existing | Now also deleted on every pack, dust and craft, on a replay too |
 
 No locks: serialisation is the Postgres advisory lock `pg_advisory_xact_lock(hashtextextended('acct:'||player, 0))`,
@@ -525,7 +524,7 @@ Prometheus (no card or character ids as labels; `pack` is a configured pack id, 
 - `rpg_card_actions_refused_total{action,reason}` (`reason` = the error name: InsufficientCurrency, CardLockedByRun, …)
 - `rpg_account_request_replays_total{action}` (F1 working)
 - `rpg_account_action_duration_seconds{action}` histogram (the whole transaction)
-- `rpg_card_catalog_reads_total{source="redis|postgres"}`, `rpg_card_rule_changes_total{kind="pack|rate|invalid|forbidden"}`
+- `rpg_cache_requests_total{cache="card_catalog|pack_catalog",result}` (spec read-optimization 5, was `rpg_card_catalog_reads_total`), `rpg_card_rule_changes_total{kind="pack|rate|invalid|forbidden"}`
 - `rpg_cards_owned` gauge (rows in `card_holdings`, sampled by `CardsOwnedMonitor` every `Monitors:Interval`)
 
 Traces: the request's own span carries `rpg.pack_id` on an open (no dedicated span per action, no replay tag); the outbox row

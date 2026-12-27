@@ -29,6 +29,12 @@ public class EndpointTests(StackFixture stack)
     {
         var factory = await EconomyFactory.CreateAsync(stack, redis: redis);
         await SeedAsync(factory);
+        if (redis is null)
+        {
+            await factory.RedisConnectedAsync();
+            await factory.Services.GetRequiredService<Catalogs>().RefreshAsync();   // the catalogs are in Redis from here
+        }
+
         return factory;
     }
 
@@ -79,10 +85,10 @@ public class EndpointTests(StackFixture stack)
         Assert.Equal(StarterPack, packs.Packs.Single().PackId);
         Assert.Equal(catalog.Cards.Count, again.Cards.Count);
         var redis = factory.Services.GetRequiredService<RedisConnection>().DatabaseIfConnected!;
-        var cache = factory.Services.GetRequiredService<CatalogCache>();
-        Assert.True(await redis.KeyExistsAsync(cache.Scoped(CatalogCache.CardsKey)));
-        Assert.True(await redis.KeyExistsAsync(cache.Scoped(CatalogCache.PacksKey)));
-        Assert.StartsWith("economy:", cache.Scoped(CatalogCache.CardsKey));
+        var cache = factory.Services.GetRequiredService<Catalogs>();
+        Assert.True(await redis.KeyExistsAsync(cache.CardsKey));
+        Assert.True(await redis.KeyExistsAsync(cache.PacksKey));
+        Assert.StartsWith("economy:", cache.CardsKey);
     }
 
     /// <summary>F22: the caches flushed (Economy's keys deleted): the catalog is read from Postgres and refilled.</summary>
@@ -93,11 +99,11 @@ public class EndpointTests(StackFixture stack)
         var (client, _) = factory.Player(Name());
         var cards = (await client.GetCardCatalogAsync(Ct)).Cards.Count;
         var redis = factory.Services.GetRequiredService<RedisConnection>().DatabaseIfConnected!;
-        var cache = factory.Services.GetRequiredService<CatalogCache>();
-        await redis.KeyDeleteAsync([cache.Scoped(CatalogCache.CardsKey), cache.Scoped(CatalogCache.PacksKey)]);
+        var cache = factory.Services.GetRequiredService<Catalogs>();
+        await redis.KeyDeleteAsync([cache.CardsKey, cache.PacksKey]);
 
         Assert.Equal(cards, (await client.GetCardCatalogAsync(Ct)).Cards.Count);
-        Assert.True(await redis.KeyExistsAsync(cache.Scoped(CatalogCache.CardsKey)));
+        Assert.True(await redis.KeyExistsAsync(cache.CardsKey));
     }
 
     /// <summary>F22's other half: Redis unreachable degrades readiness and nothing else. A purchase and a payout never use it

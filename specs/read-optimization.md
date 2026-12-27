@@ -1,7 +1,7 @@
 # Spec: read-optimization: cheaper player reads, and one Redis per service
 
 Slice 7e (roadmap "Next up"), a slice of its own; until 2026-12-26 it was 8a `redis-per-service`, the first part of 8 `load-and-chaos`. Status: **📝 approved (user, 2026-12-26), rewritten that
-day (Runs without Redis, the stairs only read: PR 1) and approved again. PRs 1 and 2 are merged (#207, #208, 2026-12-26); PR 3 is approved and built (2026-12-26); the rest is not. Each PR is approved on its own before its code (section 7).**
+day (Runs without Redis, the stairs only read: PR 1) and approved again. PRs 1, 2 and 3 are merged (#207, #208, #209, 2026-12-26); PR 4 is approved and built (2026-12-27); the rest is not. Each PR is approved on its own before its code (section 7).**
 Replaces `economy-split` E17 (Economy's caches in the shared Redis), `run-completion` 3.2 (the summary's change counter), `server-authority` 3.6 and `run-verify` 3.5 (Runs' caches) and when
 `server-authority` 2.1 stores a floor's seed, `settlement-outbox` 2.4 and 3.5 (the wallet's cache and `Recent`) and the gauges of `card-collection`, `pack-shop` and `player-auth` 5 that count every player's rows; changes `player-inbox` I7 (one pop-up per battle and challenge), I9 (the poll's interval).
 
@@ -52,6 +52,7 @@ each. The main menu's inbox poll reads a stored count. Migrations in Runs (one i
   (3) Economy gets the Redis spans the gateway already has; section 5 counts on them.
   (4) `CatalogCache` stays as it is until PR 4, so the shared `RedisConnection` carries `DatabaseForWriteAsync` until then.
   (5) `tools/analytics_image_check.sh` loses its Redis address.
+- 2026-12-27, before PR 4's code (user): (1) after each fill of Redis, Postgres is asked whether the revision is still the newest (2.4, F18); (2) a (re)connect closes the breaker at once, so the refill that follows is not skipped. After the review: (3) entries newer than Postgres are overwritten (F8).
 - 2026-12-23: what only dev tools or tests read is not cached (RS8).
 - 2026-12-26: the stairs (RS14), Analytics off Redis (RS15), the wallet's history out and no wallet cache (RS16, RS3), no Redis for Challenges (RS2), no
   cache for `/runs/current` (RS7), the `reads` bucket (RS10), the inbox's stored counts, slower poll and `MailTotal` (RS17-RS19), the pack count (RS20), the whole-table counts (RS21), two indexes (RS22, RS23), one pop-up per character (RS24),
@@ -97,16 +98,21 @@ deletes** (user, 2026-12-26).
 ```
 publish (admin endpoints, startup seeders)
          tx: write the rows, catalog_revision + 1 → COMMIT
-         → read both catalogs and the revision in one snapshot → put-if-not-older, no TTL
+         → a fill: read both catalogs and the revision in one snapshot → put-if-not-older, no TTL
+                   → is that revision still the newest in Postgres? no: fill again (5 times, then the retry)
 a read   Redis → 200                                                                                             hit
          none, or Redis unavailable → one Postgres read per service process, shared by every request waiting for it;
-                                      put-if-not-older, 200                                                      miss / error
+                                      a fill of both, 200                                                        miss / error
 start, and every reconnect to Redis
          → the publish's second step, so a flushed or restarted Redis is usually filled before a player asks
 ```
 - **No TTL (RS6), so nothing expires under load.** Nothing in the answers depends on the time or the player, and nobody maintains the keys by hand.
 - **A failed write is retried every 5 s until it succeeds**, from Postgres' current state; players see the previous catalog meanwhile. A process that dies
   in between writes on its next start. Purchases and crafts always check Postgres, so an old list never decides anything.
+- **Why the question after each fill** (user, 2026-12-27): a slow reader holds revision 4, a publish writes 5, and Redis is flushed without losing a connection. The reader's put then finds an empty
+  entry, so nothing refuses revision 4, and without a TTL it would stay. The question costs one row per fill and nothing on a hit.
+- **A write that throws may still have committed** (a connection lost at the commit), so it is followed by a retry too.
+- **An edit by hand** (SQL on the rates, cards or pack types) raises no revision: restart Economy, whose start writes the entries again.
 - No Redis lock: with N processes a cold entry costs at most N reads.
 
 ### 2.5 The switch on the dev stack
@@ -239,7 +245,7 @@ unclaimed gift.
 ### 3.3 Redis keys
 | Instance | Key | Type, TTL | Change |
 |---|---|---|---|
-| `economy-redis` | `economy:catalog:v2:{cards,packs}:{scope}` | hash `{v, json}`, v = the revision; no TTL | Moved, now versioned; the `gen` key goes |
+| `economy-redis` | `economy:catalog:v2:{cards,packs}:{scope}` | hash `{v, json}`, v = the revision; no TTL | Moved, now versioned; the `gen` key goes (on an instance that keeps running it stays, unused, until a flush) |
 | `gateway-redis` | `ratelimit:{playerId}:{bucket}`, `presence:online`, `presence:battle` | as today | Moved; bucket `reads` added |
 | gone | `analytics:lb:*`, `economy:wallet:*`, `run:summary:*` (string), `run:summary-gen:*`, `run:current:*`, `floor:*`, `battle:session:*`, `battle:verdict:*`, `battle:voided:*` | | RS3, RS4, RS7, RS8, RS15 |
 
@@ -250,8 +256,13 @@ Databases that share an instance (`DEV_STACK_DB`, the tests) do not clash: playe
 ### 3.4 The compare-and-set (the catalogs)
 ```lua
 -- KEYS[1] the entry; ARGV[1] version, ARGV[2] json.   1 = written, 0 = refused
-local cached = redis.call('HGET', KEYS[1], 'v')
-if cached and tonumber(cached) > tonumber(ARGV[1]) then return 0 end
+local cached = redis.pcall('HGET', KEYS[1], 'v')
+if type(cached) == 'table' then            -- no hash at all (F9): replaced
+  redis.call('DEL', KEYS[1])
+  cached = false
+end
+local version = cached and tonumber(cached)
+if version and version > tonumber(ARGV[1]) and ARGV[3] == '0' then return 0 end   -- ARGV[3]: '1' = even if newer (F8)
 redis.call('HSET', KEYS[1], 'v', ARGV[1], 'json', ARGV[2])
 return 1
 ```
@@ -260,9 +271,9 @@ Equal versions rewrite the same value, which is safe because every caller has ju
 ### 3.5 `src/Rpg.Hosting/Redis/`
 | Class | Role |
 |---|---|
-| `RedisConnection` | Connects in the background, never blocks startup; 1 s timeouts everywhere (the gateway's client has 5 s today); `IsError`, `WhenConnected` (tracing), `Reconnected` (the catalogs' refill). Replaces the copies in the gateway and Economy; Runs' and Analytics' go (RS8, RS15). Until PR 4 also `DatabaseForWriteAsync`, for `CatalogCache`'s invalidation |
-| `CacheBreaker` | One per connection: after an error, cache calls are skipped for 5 s and counted as `error`. A hung Redis costs one timeout per 5 s, not one per call. The rate limiter and presence do not use it |
-| `VersionedCache<T>` | `ReadAsync(key)`, `PutAsync(key, version, value)`. Never throws for Redis or for an unreadable entry |
+| `RedisConnection` | Connects in the background, never blocks startup; 1 s timeouts everywhere (the gateway's client has 5 s today); `IsError`, `WhenConnected` (tracing), `Connected` (raised on the first connect and every reconnect: the catalogs' refill). Replaces the copies in the gateway and Economy; Runs' and Analytics' go (RS8, RS15). |
+| `CacheBreaker` | One per connection: after an error, cache calls are skipped for 5 s and counted as `error`; then one call tries again while the others are still skipped. A (re)connect closes it at once. A hung Redis costs one timeout per 5 s, not one per call. The rate limiter and presence do not use it |
+| `VersionedCache<T>` | `ReadAsync(key)`, `PutAsync(key, version, value)`. Never throws for Redis or for an unreadable entry. Economy's `Catalogs` (`src/Rpg.EconomyApi/Catalogs.cs`) builds 2.4 on it: the shared read, the publish, the retry |
 | `CacheMetrics` | Section 5, on the service's own meter |
 
 ### 3.6 Client
@@ -294,8 +305,9 @@ letters:** N/A, no queue or topic is added.
 | F5 | A rollback | From the rest stop or later: floor 4 stays verified and floor 5 current, with the same seed and the new epoch. To before `next_floor`: floor 5's row is deleted and floor 4 is current | `ARollbackAtTheRestStop_KeepsTheFloorAndItsSeed`, `ARollbackBeforeTheStairs_DropsTheNextFloor` |
 | F6 | An upload is repeated (**scenario 1**), or a second `next_floor` is uploaded | No second effect: the floor keeps its `end_seq` and its seed | `ASecondNextFloor_NeverMovesTheFloorsEnd` |
 | F7 | A run is abandoned at the rest stop, then its floor is verified | The run stays on that floor: its end and its verified fact agree | `AFloorVerifiedAfterAnAbandon_DoesNotMoveTheRun` |
-| F8 | A database restored to an earlier point | Economy's Redis may hold a newer catalog than Postgres, and no TTL ends it. Rule: **flush the service's Redis after a restore** (free, F1); written in the system map | Documented |
+| F8 | A database restored to an earlier point | Economy's Redis may hold a newer catalog than Postgres, and no TTL ends it. A put refused although Postgres confirms its revision as the newest means just that, so the fill **overwrites both entries**, logs a warning and fills again (user, 2026-12-27; replaces the rule to flush by hand). It happens at a start, a reconnect or a publish: restart Economy after a restore | `ARestoredDatabase_OverwritesTheNewerEntries` |
 | F9 | An entry written by another build, or corrupt | A miss, counted `error`; the refill replaces it | `UnreadableEntry_IsReplaced` |
+| F18 | A slow fill, a publish, then a flush that breaks no connection | The fill finds a newer revision in Postgres and fills again | `ASlowFill_AfterAPublishAndAFlush_EndsWithTheNewest` |
 | F10 | Redis away during a purchase or payout | No effect: neither uses Redis | Payout and purchase with an unreachable Redis |
 | F11 | An admin changes a catalog while Redis is away | The write is retried until it succeeds, and repeated on every reconnect: with no TTL nothing else would replace the old copy | `CatalogWriteFails_IsRetried`; `CatalogEntries_HaveNoTtl` |
 | F16 | Many players read a catalog while its entry is missing or Redis is down | One Postgres read per process, shared by all | `ColdCatalog_100Reads_OnePostgresRead`, with Redis up and down; `Publish_NeverEmptiesTheEntry` |
@@ -314,7 +326,7 @@ Scenarios 2, 3, 5 and 7 are not changed by this slice, and their tests must stil
 | `rpg_cache_requests_total` | `cache` (`card_catalog`, `pack_catalog`), `result` (`hit`, `miss`, `error`) | `rpg_wallet_reads_total`, `rpg_card_catalog_reads_total` |
 | `rpg_cache_writes_total` | `cache`, `result` (`written`, `refused`, `error`) | Economy's `rpg_cache_errors_total` |
 
-- `cache` is a fixed name, never an id. All series are created at 0. No histogram: Redis spans already carry the latency.
+- `cache` is a fixed name, never an id. All series are created at 0, once the host has started (OpenTelemetry drops what is measured before). No histogram: Redis spans already carry the latency.
 - The gateway keeps `rpg_cache_errors_total` (`ratelimit`, `zadd`): not a cache read. `rpg_analytics_redis_errors_total` and its panel go.
 - **Runs' `rpg_cache_reads_total` and `rpg_cache_errors_total` go** with their panel (PR 1). `rpg_floor_seeds_total{issued}` and `rpg_stairs_gate_total{open}` count answers to a request with `afterSeq` (the stairs), so a repeated one counts again; one without it (`server check`) is `repeated`.
 - **Hit ratio** = `hit / (hit + miss + error)`. Panels: every cache on the Overview; hits, and writes per hit, on
@@ -327,7 +339,7 @@ Scenarios 2, 3, 5 and 7 are not changed by this slice, and their tests must stil
 
 - **PR 3:** `RedisConnectionTests` (shared timeouts, a start that never blocks, a paused container costs a call about 1 s and is used again afterwards), `RedisPinTests` (the config pins below), `ASlowScript_OutlivesTheConnectionsTimeout`, promtool cases for `RedisDown` (one instance, the exporter itself); boards: `ANewResult_ShowsAtTheNextRefresh`, `ABoard_KeepsItsBest100`, and the golden stream now pins them.
 - **`Rpg.Hosting.Tests`** (real Redis): put newer, equal and older; 100 parallel puts in random order leave the highest version; the entry has no TTL; the breaker opens, skips and closes (fake clock); an unreadable
-  entry; `Reconnected`.
+  entry; a connect closes the breaker.
 - **`Rpg.GameServerApi.Tests`:** every answer of 2.6 in its order; F3, F6, F12, F13; the 1107 carries Retry-After 2; the summary, current run, battle and floor endpoints straight
   after every write path; the service starts, is ready and serves a run with no Redis configured. The tests of the removed caches go; `BattleVerifyTests`' behaviour checks stay.
 - **`Rpg.EconomyApi.Tests`:** the wallet is right straight after every kind of change, and no `economy:wallet:*` key is written; F10, F11, F16; two racing publishes leave the newer catalog.
@@ -367,7 +379,7 @@ Approving this spec, or an earlier PR, does not approve the next one. A PR the u
 | 7 | `feat/collection-copy` | No Redis needed: the collection's stamp and 304 in Economy, the copy in the game (RS25) |
 
 Each PR updates the docs it makes stale (system map, README, the `CLAUDE.md` rows and its Redis bullet). In PR 2, Economy is deployed before the client (RS20). PR 1 needs no
-client update: an older game works with it, and reverting it is safe (the old stairs find the row stored, or insert it). Deploying it needs no run waiting at the stairs (2.6). PR 4 needs PR 3 (the shared connection),
+client update: an older game works with it, and reverting it is safe (the old stairs find the row stored, or insert it). Deploying it needs no run waiting at the stairs (2.6). PR 4 needs PR 3 (the shared connection), and the old Economy stopped before the new one starts (as `dev_stack.sh` does): a publish by the old build raises no revision,
 and PR 7 needs PR 4 (`catalog_revision`). PRs 1, 2, 5 and 6 need none, but 5 goes before 6.
 
 **Out of scope:** a player-facing leaderboard (roadmap 8b); Redis Cluster, Sentinel or replicas; TLS and passwords (127.0.0.1 only, as today); the collection in Redis (RS25); lock-free Postgres writes in Economy (offered, not chosen, user 2026-12-23).

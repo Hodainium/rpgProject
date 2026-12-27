@@ -35,39 +35,10 @@ public static class CardEndpoints
 
     // ---- reads -----------------------------------------------------------------------------------------------------
 
-    private static async Task<IResult> CatalogAsync(CardStore store, CatalogCache cache, EconomyMigrations migrations,
-        EconomyMetrics metrics, CancellationToken ct)
-    {
-        if (await cache.GetAsync<CatalogResponse>(CatalogCache.CardsKey) is { } cached)
-        {
-            metrics.CardCatalogRead("redis");
-            return Results.Ok(cached);
-        }
+    /// <summary>Spec read-optimization 2.4: from Redis, else from one Postgres read shared by everyone waiting.</summary>
+    private static async Task<IResult> CatalogAsync(Catalogs catalogs, CancellationToken ct) => Results.Ok(await catalogs.CardsAsync(ct));
 
-        var generation = await cache.GenerationAsync();   // before Postgres: a write after it makes this refill a no-op
-        await migrations.EnsureMigratedAsync(ct);
-        var catalog = await store.GetCatalogAsync(ct);
-        metrics.CardCatalogRead("postgres");
-        await cache.SetAsync(CatalogCache.CardsKey, catalog, generation);
-        return Results.Ok(catalog);
-    }
-
-    private static async Task<IResult> PacksAsync(CardStore store, CatalogCache cache, EconomyMigrations migrations,
-        EconomyMetrics metrics, CancellationToken ct)
-    {
-        if (await cache.GetAsync<PackListResponse>(CatalogCache.PacksKey) is { } cached)
-        {
-            metrics.CardCatalogRead("redis");
-            return Results.Ok(cached);
-        }
-
-        var generation = await cache.GenerationAsync();
-        await migrations.EnsureMigratedAsync(ct);
-        var packs = await store.ListPacksAsync(ct);
-        metrics.CardCatalogRead("postgres");
-        await cache.SetAsync(CatalogCache.PacksKey, packs, generation);
-        return Results.Ok(packs);
-    }
+    private static async Task<IResult> PacksAsync(Catalogs catalogs, CancellationToken ct) => Results.Ok(await catalogs.PacksAsync(ct));
 
     private static async Task<IResult> CollectionAsync(HttpContext context, CardStore store, EconomyMigrations migrations,
         CancellationToken ct)
@@ -283,7 +254,7 @@ public static class CardEndpoints
     // ---- rules admin -----------------------------------------------------------------------------------------------
 
     private static async Task<IResult> PutPackTypeAsync(HttpContext context, PackTypeRequest? request, CardStore store,
-        CatalogCache cache, EconomyMigrations migrations, IOptions<EconomyOptions> options, TimeProvider clock, EconomyMetrics metrics,
+        Catalogs catalogs, EconomyMigrations migrations, IOptions<EconomyOptions> options, TimeProvider clock, EconomyMetrics metrics,
         CancellationToken ct)
     {
         if (!context.User.IsEconomyAdmin())
@@ -299,14 +270,14 @@ public static class CardEndpoints
 
         await migrations.EnsureMigratedAsync(ct);
         var admin = context.User.Player();
-        var result = await store.PutPackTypeAsync(request, admin.Id, admin.Name, clock.GetUtcNow(), options.Value.MaxPackPrice, ct);
+        var result = await catalogs.PublishAsync(() =>
+            store.PutPackTypeAsync(request, admin.Id, admin.Name, clock.GetUtcNow(), options.Value.MaxPackPrice, ct));
         if (result.Problem is { } problem)
         {
             metrics.CardRuleChange("invalid");
             return Problem(context, problem);
         }
 
-        await cache.InvalidateAsync(CatalogCache.PacksKey);
         metrics.CardRuleChange("pack");
         return Results.Ok(result.Value!.ToResponse());
     }
@@ -325,7 +296,7 @@ public static class CardEndpoints
     }
 
     private static async Task<IResult> PutRateAsync(HttpContext context, CardRateRequest? request, CardStore store,
-        CatalogCache cache, EconomyMigrations migrations, IOptions<EconomyOptions> options, TimeProvider clock, EconomyMetrics metrics,
+        Catalogs catalogs, EconomyMigrations migrations, IOptions<EconomyOptions> options, TimeProvider clock, EconomyMetrics metrics,
         CancellationToken ct)
     {
         if (!context.User.IsEconomyAdmin())
@@ -341,14 +312,14 @@ public static class CardEndpoints
 
         await migrations.EnsureMigratedAsync(ct);
         var admin = context.User.Player();
-        var result = await store.PutRateAsync(request, admin.Id, admin.Name, clock.GetUtcNow(), options.Value.MaxCardCost, ct);
+        var result = await catalogs.PublishAsync(() =>
+            store.PutRateAsync(request, admin.Id, admin.Name, clock.GetUtcNow(), options.Value.MaxCardCost, ct));
         if (result.Problem is { } problem)
         {
             metrics.CardRuleChange("invalid");
             return Problem(context, problem);
         }
 
-        await cache.InvalidateAsync(CatalogCache.CardsKey);
         metrics.CardRuleChange("rate");
         return Results.Ok(result.Value!.ToResponse());
     }

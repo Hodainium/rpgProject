@@ -65,9 +65,11 @@ builder.Services.AddSingleton<EconomyMetrics>();
 builder.Services.AddSingleton<IAuthMetrics>(sp => sp.GetRequiredService<EconomyMetrics>());
 builder.Services.AddPlayerAuth();
 
-// The catalog cache, in Economy's own Redis (spec read-optimization RS1); Redis never decides.
+// The catalogs' copies in Economy's own Redis (spec read-optimization RS1, 2.4); Redis never decides.
 builder.Services.AddRedisConnection("rpg-economy");
-builder.Services.AddSingleton<CatalogCache>();
+builder.Services.AddSingleton<CacheBreaker>();
+builder.Services.AddSingleton<Catalogs>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Catalogs>());   // constructed, so listening, before the connection starts
 
 // E8, E11: Runs, for a run lock's orphan check, with Economy's own client-credentials token.
 builder.Services.AddHttpClient(ClientCredentialsTokens.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(10));
@@ -220,7 +222,8 @@ app.Services.GetRequiredService<EconomyMetrics>().WatchPayoutsPaused(() => !Econ
     app.Services.GetRequiredService<IOptions<EconomyRunsOptions>>().Value, app.Services.GetRequiredService<IOptions<SettlementOptions>>().Value));
 app.Services.GetRequiredService<EconomyMetrics>().WatchGrantsPaused(() => !ChallengeGrantsHandler.Runs(
     app.Services.GetRequiredService<IOptions<EconomyGrantOptions>>().Value, app.Services.GetRequiredService<IOptions<SettlementOptions>>().Value));
-app.Services.GetRequiredService<CatalogCache>().Start();   // before the hosted services start the Redis connection
+// Once the host has started: a measurement taken before OpenTelemetry's meter listener is there is dropped.
+app.Lifetime.ApplicationStarted.Register(app.Services.GetRequiredService<EconomyMetrics>().Cache.PrecreateSeries);
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 app.UseRouting();
