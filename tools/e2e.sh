@@ -649,7 +649,7 @@ run_scenario() {  # <name> <index 1-15>
 	control_loop() {
 		local action answer
 		while true; do
-			if [[ -f $control/request ]]; then
+			if [[ -s $control/request ]]; then   # not empty: the game creates the file, then fills it
 				action=$(tr -d '\r\n' < "$control/request"); rm -f "$control/request"
 				answer=ok
 				case $action in
@@ -741,7 +741,7 @@ run_scenario() {  # <name> <index 1-15>
 						*) answer="unknown action $action" ;;
 				esac
 				echo "[e2e] $action: $answer" >> "$dir/control.log"
-				printf '%s' "$answer" > "$control/done"
+				printf '%s' "$answer" > "$control/done.part" && mv "$control/done.part" "$control/done"   # whole or not there: the game reads it as soon as it exists
 			fi
 			sleep 0.2
 		done

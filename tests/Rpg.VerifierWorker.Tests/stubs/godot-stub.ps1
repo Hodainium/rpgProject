@@ -54,7 +54,12 @@ if ($mode -eq 'verified-facts' -and $all -contains 'res://game/verify/step_main.
         }
     }
     $last = $step.actions[$step.actions.Count - 1]
-    $text = '{"status":"Verified","errorCode":null,"error":null,"mismatch":null,"startHash":"' + $step.startStateHash + '","endHash":"' + $last.stateHash + '","battles":[' + ($reported -join ',') + '],"verifierRulesetVersion":"","engineVersion":"stub","verifiedAt":"2026-11-08T00:00:00Z"}'
+    # The real verifier returns the state it reached, and Runs calls a lost run final only when that state is Lost (spec
+    # run-verify 2.6); without it a scenario whose bot loses waits for its end forever. The stub replays nothing, so it reports
+    # just that status, for a step whose last action is a death's end (a win's end is a step of kind End).
+    $reached = ''
+    if ($last.action.type -eq 'end' -and $step.kind -ne 'End') { $reached = ',"endSnapshot":{"run":{"status":"Lost"}}' }
+    $text = '{"status":"Verified","errorCode":null,"error":null,"mismatch":null,"startHash":"' + $step.startStateHash + '","endHash":"' + $last.stateHash + '","battles":[' + ($reported -join ',') + ']' + $reached + ',"verifierRulesetVersion":"","engineVersion":"stub","verifiedAt":"2026-11-08T00:00:00Z"}'
     [System.IO.File]::WriteAllText($outPath, $text)
     exit 0
 }
