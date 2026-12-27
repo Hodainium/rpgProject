@@ -391,6 +391,35 @@ func test_a_second_completion_of_the_same_run_starts_nothing() -> void:
 	eq(link.waiting_text(), "", "and its wait ended")
 
 
+## Found in e2e reward_stars: a new run replaces (and frees) one that still waits for its end. The old wait lets go without a script
+## error, and the new run's own end is waited for and shown as usual.
+func test_a_run_replaced_during_its_end_wait_lets_go() -> void:
+	var bridge := _bridge()
+	bridge.answers["GetRun"] = [_summary("Lost")]
+	var link := _link(bridge)
+	var first := _server_run(link)
+	await RunPlayer.play(first, 2)
+	_lose(first)
+	eq(String(link.newest_wait_key()), "end/" + RUN_ID, "the first run waits for its end")
+	check(await _until(func() -> bool: return bridge.of("GetRun").size() >= 2), "and polls")
+	var second := _server_run(link)
+	check(link._completing == null, "the link forgot the first run")   # before free(): a freed object also equals null
+	first.free()
+	eq(link.waiting_text(), "", "and nobody waits on it any more")
+	var polls := bridge.of("GetRun").size()
+	await _frames(20)
+	eq(bridge.of("GetRun").size(), polls, "its polls stop")
+	bridge.answers["GetRun"] = [_summary("Lost"), _summary("Lost", "Verified")]
+	var ended: Array[String] = []
+	second.run_ended.connect(func(status: String) -> void: ended.append(status))
+	await RunPlayer.play(second, 2)
+	_lose(second)
+	eq(String(link.newest_wait_key()), "end/" + RUN_ID, "the second run waits for its own end")
+	check(await _until(func() -> bool: return not ended.is_empty()), "which arrives")
+	eq(ended, [RunState.LOST], "once")
+	eq(link.waiting_text(), "", "and its wait ended")
+
+
 ## Found in e2e completion_tamper: a lost run with a cheated step is rolled back terminally (the server cannot resume a run no
 ## longer in play); a new epoch seen before `final`, then GET /resume's 1101, stops the run as rejected, not with the raw refusal.
 func test_a_terminal_rollback_at_the_end_stops_as_rejected() -> void:

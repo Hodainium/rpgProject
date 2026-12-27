@@ -762,6 +762,7 @@ func link(run: RunController, run_id: String) -> void:
 	_snapshot = {}
 	epoch = 0
 	verified_seq = 0
+	_completing = null
 	_end_run_waits()
 	run.journal = true
 	run.verify_ends = true
@@ -871,7 +872,8 @@ func _complete(run: RunController) -> void:
 	_completing = run
 	begin_wait(StringName("end/" + _run_id), wait_server_text)
 	await _complete_waiting(run)
-	_release_completion(run)
+	if is_instance_valid(run):   # else a new run replaced it meanwhile (the game frees the old one): link() let go of it
+		_release_completion(run)
 
 
 ## Ends `run`'s completion and its wait (before a rollback's rebuild, which may start a new one).
