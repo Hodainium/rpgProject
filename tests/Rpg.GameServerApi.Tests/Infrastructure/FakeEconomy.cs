@@ -71,7 +71,7 @@ public sealed class FakeEconomy
             var player = PlayerOf(request);
             var session = NewSession(player);
             return Json(HttpStatusCode.OK, new AccountSessionResponse(session,
-                new CollectionResponse([], 0, 0, 0, null, null, [], [])));
+                new CollectionResponse([], 0, 0, 0, [], [])));
         }
 
         if (request.Method == HttpMethod.Post && segments is ["internal", "v1", "accounts", var id, "run-start"])
@@ -84,7 +84,7 @@ public sealed class FakeEconomy
             }
 
             return Json(HttpStatusCode.OK, Pool?.Invoke(player, start)
-                                           ?? new RunStartCheckResponse(start.RunId, null, null, DateTimeOffset.UtcNow));
+                                           ?? new RunStartCheckResponse(start.RunId, null, null));
         }
 
         if (request.Method == HttpMethod.Post && segments is ["internal", "v1", "accounts", var fenceId, "fence"])

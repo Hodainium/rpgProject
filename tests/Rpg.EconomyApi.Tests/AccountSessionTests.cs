@@ -5,7 +5,6 @@ using Npgsql;
 using Rpg.Client;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Cards;
-using Rpg.Contracts.Runs;
 using Rpg.EconomyApi.Tests.Infrastructure;
 using Rpg.GameServerApi.Tests;
 using Rpg.GameServerApi.Tests.Infrastructure;
@@ -18,7 +17,7 @@ namespace Rpg.EconomyApi.Tests;
 /// with 409 1412 and nothing is written), the expected version refuses a decision made on a stale view (409 1413), the replay of
 /// a committed request comes before both checks, the login waits for an action mid-commit, and every writer of the account
 /// raises its version. Ported from the API suite (spec economy-split 4b) onto the Economy service: the run start and the abandon's
-/// fence are Economy's internal calls Runs makes (<see cref="RunCalls"/>); the run's state is its lock in <c>run_locks</c>.
+/// fence are Economy's internal calls Runs makes (<see cref="RunCalls"/>).
 /// </summary>
 [Collection(StackCollection.Name)]
 public class AccountSessionTests(StackFixture stack)
@@ -53,10 +52,7 @@ public class AccountSessionTests(StackFixture stack)
 
     private static async Task<long> VersionAsync(GameServerClient client) => (await client.GetCollectionAsync(Ct)).AccountVersion;
 
-    /// <summary>
-    /// Everything an account action writes: a refusal must leave every one of these unchanged. The API's run rows are Economy's
-    /// run lock here (ended, held, and its lock time, which a replacing start would move).
-    /// </summary>
+    /// <summary>Everything an account action writes: a refusal must leave every one of these unchanged.</summary>
     private static async Task<string> FootprintAsync(EconomyFactory factory, Guid player) =>
         string.Join("|", await CountAsync(factory, $"SELECT count(*) FROM wallet_ledger WHERE player_id = '{player}'"),
             await CountAsync(factory, $"SELECT count(*) FROM card_ledger WHERE player_id = '{player}'"),
@@ -65,15 +61,8 @@ public class AccountSessionTests(StackFixture stack)
             await CountAsync(factory, $"SELECT COALESCE(sum(gems + dust + account_version), 0)::bigint FROM wallets WHERE player_id = '{player}'"),
             await CountAsync(factory, $"SELECT COALESCE(sum(count), 0)::bigint FROM pack_inventory WHERE player_id = '{player}'"),
             await CountAsync(factory, $"SELECT count(*) FROM card_holdings WHERE player_id = '{player}'"),
-            await CountAsync(factory, $"SELECT count(*) FROM run_locks WHERE player_id = '{player}' AND ended_at IS NOT NULL"),
-            await CountAsync(factory, $"SELECT count(*) FROM run_locks WHERE player_id = '{player}'"),
-            await CountAsync(factory, $"SELECT COALESCE(sum((extract(epoch FROM locked_at) * 1000000)::bigint), 0)::bigint FROM run_locks WHERE player_id = '{player}'"),
             await CountAsync(factory, $"SELECT count(*) FROM wallets WHERE player_id = '{player}'"),
             await CountAsync(factory, $"SELECT COALESCE(max(account_session), 0) FROM accounts WHERE player_id = '{player}'"));
-
-    /// <summary>Whether the run's lock is still open (Runs' Active run, as Economy holds it).</summary>
-    private static Task<bool> LockOpenAsync(EconomyFactory factory, Guid runId) =>
-        factory.ScalarAsync<bool>("SELECT EXISTS (SELECT 1 FROM run_locks WHERE run_id = $1 AND ended_at IS NULL)", runId);
 
     // ---- the session (2.1) -------------------------------------------------------------------------------------------
 
@@ -152,7 +141,7 @@ public class AccountSessionTests(StackFixture stack)
         await OwnAsync(factory, player, "item.k1");
         var old = await phone.StartAccountSessionAsync(Ct);
         await phone.BuyPackAsync(StarterPack, new PackBuyRequest(Guid.NewGuid(), 1, old.Session, old.Collection.AccountVersion), Ct);
-        var run = await factory.StartRunAsync(player, RunIds.Next(), old.Session, "hero.a");
+        await factory.StartRunAsync(player, RunIds.Next(), old.Session, "hero.a");
         var version = await VersionAsync(phone);
         var current = await laptop.StartAccountSessionAsync(Ct);   // the newest login
         var footprint = await FootprintAsync(factory, player);
@@ -172,14 +161,12 @@ public class AccountSessionTests(StackFixture stack)
             (error.StatusCode, error.ErrorCode)));
         Assert.All(refused, error => Assert.Equal(current.Session, error.Problem?.CurrentSession));
         Assert.Equal(footprint, await FootprintAsync(factory, player));
-        Assert.True(await LockOpenAsync(factory, run.RunId));   // the run is still held (Active)
 
         // The newest login's calls go through.
         var bought = await laptop.BuyPackAsync(StarterPack, new PackBuyRequest(Guid.NewGuid(), 1, current.Session, version), Ct);
         Assert.Equal(2, bought.Owned);
         await factory.FenceAsync(player, current.Session);
-        await factory.EndRunAsync(player, run.RunId, RunStatus.Abandoned);
-        Assert.False(await LockOpenAsync(factory, run.RunId));   // abandoned: the lock released
+        await factory.StartRunAsync(player, RunIds.Next(), current.Session, "hero.a");
     }
 
     /// <summary>Row 5: a decision made on a stale view (the account moved since it was read) is refused with 1413 and writes nothing.</summary>

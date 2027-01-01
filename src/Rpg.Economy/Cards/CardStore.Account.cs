@@ -216,7 +216,7 @@ public sealed partial class CardStore
             if (owned.Add(drawn.CardId))
             {
                 newCards++;
-                // clock_timestamp(), inside the account lock: the run lock compares it with a run's start taken the same way.
+                // clock_timestamp(), inside the account lock.
                 await ExecAsync(connection, transaction,
                     "INSERT INTO card_holdings (player_id, card_id, acquired_at, source) VALUES ($1, $2, clock_timestamp(), 'pack')", ct,
                     playerId, drawn.CardId);
@@ -301,28 +301,15 @@ public sealed partial class CardStore
                 card is null ? $"No card '{cardId}'." : $"'{cardId}' is a core card: every account owns it and it cannot be dusted.");
         }
 
-        DateTimeOffset acquired;
+        // A card the current run uses may go too (spec remove-run-lock RL1): the run plays from the pool stored at its start.
         await using (var select = Cmd(connection, transaction,
-                         "SELECT acquired_at FROM card_holdings WHERE player_id = $1 AND card_id = $2 FOR UPDATE", playerId, cardId))
+                         "SELECT 1 FROM card_holdings WHERE player_id = $1 AND card_id = $2 FOR UPDATE", playerId, cardId))
         await using (var reader = await select.ExecuteReaderAsync(ct))
         {
             if (!await reader.ReadAsync(ct))
             {
                 return CardResult<DustResponse>.Fail(CardFailure.CardNotOwned, $"The account does not own '{cardId}'.");
             }
-
-            acquired = reader.GetFieldValue<DateTimeOffset>(0);
-        }
-
-        // The run lock (spec 2.3): a card held when the active run started is part of what the run was built from. Spec
-        // economy-split E8: Economy checks an unconfirmed old lock with Runs before it calls here (outside this transaction).
-        var run = await _schema.HeldRunAsync(connection, transaction, playerId, ct);
-
-        if (run is not null && acquired <= run.LockedAt)
-        {
-            return CardResult<DustResponse>.Fail(CardFailure.CardLockedByRun,
-                $"'{cardId}' was owned when run {run.RunId:D} started; it cannot be dusted until the run ends.",
-                run.RunId.ToString("D"), run.Status);
         }
 
         var rates = await LatestRatesAsync(connection, transaction, ct);

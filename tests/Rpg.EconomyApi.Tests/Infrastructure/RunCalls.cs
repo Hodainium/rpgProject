@@ -5,7 +5,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Rpg.Client;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Internal;
-using Rpg.Contracts.Runs;
 using Rpg.Contracts.Serialization;
 using Rpg.GameServerApi.Tests;
 using Rpg.Hosting.Redis;
@@ -15,7 +14,7 @@ namespace Rpg.EconomyApi.Tests.Infrastructure;
 /// <summary>
 /// Runs' part in the tests ported from the API suite (spec economy-split 4b): what <c>POST /api/v1/runs</c> and the abandon asked of
 /// the economy is now Economy's side of the same rule. A run start is the internal run-start call with Runs' service token (the
-/// pool and the lock are Economy's); a run's end is its <c>RunEnded</c> fact through the lock handler; the abandon's session fence
+/// pool is Economy's); the abandon's session fence
 /// is the internal fence call. A refusal is thrown as the game client would see it (<see cref="GameServerApiException"/>), so the
 /// ported assertions read the same.
 /// </summary>
@@ -63,20 +62,6 @@ public static class RunCalls
         using var response = await (service ?? owned!).PostAsJsonAsync($"/internal/v1/accounts/{playerId:D}/fence",
             new SessionFenceRequest(session), RpgJson.Options, Ct);
         await ThrowIfRefusedAsync(response);
-    }
-
-    /// <summary>The run's end as Runs publishes it: its <c>RunEnded</c> fact, handled by the run-lock consumer's handler.</summary>
-    public static async Task EndRunAsync(this EconomyFactory factory, Guid playerId, Guid runId, RunStatus status)
-    {
-        var results = await factory.LockHandler.HandleBatchAsync([KafkaFacts.Ended(playerId, runId, status)], Ct);
-        Assert.Equal([FactResults.Processed], results);
-    }
-
-    /// <summary>Runs' abandon, Economy's part: the fence with the client's session, then the run's <c>RunEnded</c> (Abandoned).</summary>
-    public static async Task AbandonRunAsync(this EconomyFactory factory, GameServerClient client, Guid playerId, Guid runId)
-    {
-        await factory.FenceAsync(playerId, await client.SessionAsync(Ct));
-        await factory.EndRunAsync(playerId, runId, RunStatus.Abandoned);
     }
 
     /// <summary>Waits until Economy's Redis connection is up (it connects in the background; the API suite waited on readiness).</summary>

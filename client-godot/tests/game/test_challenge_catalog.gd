@@ -215,7 +215,7 @@ func test_the_console_reads_the_progress() -> void:
 	var bridge := preload("res://tests/game/test_server_mode.gd").FakeBridge.new()
 	bridge.answers["GetWallet"] = [[true, {"gems": 0, "accountVersion": 1}]]
 	bridge.answers["StartAccountSession"] = [[true, {"session": 1, "collection": {"owned": [], "gems": 0, "dust": 0,
-		"accountVersion": 1, "activeRunId": null, "activeRunStatus": null, "pity": [], "ownedPacks": []}}]]
+		"accountVersion": 1, "pity": [], "ownedPacks": []}}]]
 	var response: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(
 		"res://../tests/Rpg.Contracts.Tests/golden/challenges-response.json")) if not skip_in_export() else {}
 	if response.is_empty():

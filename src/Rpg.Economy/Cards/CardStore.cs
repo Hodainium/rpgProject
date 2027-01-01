@@ -21,7 +21,7 @@ public sealed record CatalogSnapshot(long Revision, CatalogResponse Cards, PackL
 /// action is ONE transaction under the player's account lock with its ledger rows, its request row and its outbox event.
 /// No game logic: the server never reads what a card does, only its id, rarity, set and pools.
 /// </summary>
-/// <param name="schema">Where the account row and the run lock live (spec economy-split PR 4): the monolith's tables when null.</param>
+/// <param name="schema">Where the account row lives (spec economy-split PR 4): the monolith's tables when null.</param>
 public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema? schema = null)
 {
     private readonly AccountSchema _schema = schema ?? AccountSchema.RunsDatabase;
@@ -248,7 +248,7 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema
         // Review fix (spec pack-shop 2.3): one snapshot for the whole read, so a buy that commits mid-read can never show its
         // packs beside the gems it spent (or an open's cards beside the pack it used).
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
-        var collection = await ReadCollectionAsync(connection, transaction, _schema, playerId, ct);
+        var collection = await ReadCollectionAsync(connection, transaction, playerId, ct);
         await transaction.CommitAsync(ct);
         return collection;
     }
@@ -322,7 +322,7 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema
         // the row's (E13). The row itself is not renamed here; default names for nameless rows are slice 7a `email-login`.
         await FactAsync(connection, transaction, EconomyFactIds.PlayerSessionStarted(playerId, session),
             EconomyFactTypes.PlayerSessionStarted, playerId, new PlayerSessionStarted(session, name), now, ct);
-        var collection = await ReadCollectionAsync(connection, transaction, _schema, playerId, ct);
+        var collection = await ReadCollectionAsync(connection, transaction, playerId, ct);
         await transaction.CommitAsync(ct);
         return new AccountSessionResponse(session, collection);
     }
@@ -336,9 +336,8 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema
         FenceAsync(connection, transaction, schema ?? AccountSchema.RunsDatabase, playerId, fence, ct);
 
     private static async Task<CollectionResponse> ReadCollectionAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        AccountSchema schema, Guid playerId, CancellationToken ct)
+        Guid playerId, CancellationToken ct)
     {
-        var active = await schema.HeldRunAsync(connection, transaction, playerId, ct);
         var owned = new List<OwnedCardDto>();
         await using (var select = Cmd(connection, transaction,
             "SELECT card_id, acquired_at, source FROM card_holdings WHERE player_id = $1 ORDER BY card_id COLLATE \"C\"", playerId))
@@ -346,9 +345,7 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema
             await using var reader = await select.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
-                var acquired = reader.GetFieldValue<DateTimeOffset>(1);
-                owned.Add(new OwnedCardDto(reader.GetString(0), acquired, reader.GetString(2),
-                    active is { } run && acquired <= run.LockedAt ? run.RunId.ToString("D") : null));
+                owned.Add(new OwnedCardDto(reader.GetString(0), reader.GetFieldValue<DateTimeOffset>(1), reader.GetString(2)));
             }
         }
 
@@ -384,7 +381,7 @@ public sealed partial class CardStore(NpgsqlDataSource dataSource, AccountSchema
             pity.Add(new PityStateDto(pack.PackId, await MissedAsync(connection, transaction, playerId, pack, forUpdate: false, ct)));
         }
 
-        return new CollectionResponse(owned, gems, dust, version, active?.RunId.ToString("D"), active?.Status, pity, packsOwned);
+        return new CollectionResponse(owned, gems, dust, version, pity, packsOwned);
     }
 
     /// <summary>

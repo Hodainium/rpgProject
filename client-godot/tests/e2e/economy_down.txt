@@ -2,7 +2,7 @@
 # plays on, its steps upload and are verified (nothing in a run in progress needs Economy). A second start while Economy is
 # down (from the main menu) is refused 503 1501 and the game waits under the connecting pop-up ("…the server is busy, retrying",
 # with Go offline), asking
-# again; once Economy is back the start goes through, and the first run's payouts and lock release arrive from Kafka.
+# again; once Economy is back the start goes through, and the first run's payouts arrive from Kafka.
 #! worker
 #! env Monitors__Interval=00:00:01
 new fixture.character.titan run=fixture.run.two_floors

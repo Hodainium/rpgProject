@@ -1,0 +1,31 @@
+# Spec remove-run-lock RL8 end to end through the screens: the admin grant pays 100 gems, a pack is bought and opened, a run starts
+# (its pool holds the new cards) and is left with Save and quit. The card detail's Dust asks the same question as for any card, the
+# script answers "Dust", and the run is still there: it continues from its save and plays on.
+#! worker
+#! content real
+#! cards
+#! env Monitors__Interval=00:00:01
+server gems 100
+wait gems 100 60
+cardui shop buy descent-pack 1
+ui back
+cardui pack descent-pack
+cardui reveal all
+cardui done
+ui back
+new demo.character.warrior,demo.character.cleric run=demo.run.one_floor
+wait run
+ui push res://presentation/demo/ui/run_menu.tscn UI.Layer.GameMenu
+ui press SaveQuit
+cardui open detail first
+cardui detail dust nowait
+ui press Dust
+cardui wait acted 60
+ui back
+ui back
+server resume
+expect server.resumes 1
+server check
+autorun policy=smart
+wait ended 180
+wait verdict all 300

@@ -40,9 +40,8 @@ public sealed class EconomyOptions
     public string ClientSecret { get; set; } = "";
 
     /// <summary>
-    /// Spec economy-split E8 (user 2026-12-07): the most Runs' start transaction may take once Economy has locked the run; past it
-    /// the transaction is cancelled (503 1501) and the run is never written. Economy drops an unconfirmed lock whose run Runs does
-    /// not know only once it is older than its <c>Runs:OrphanAfter</c> (2 min), which must stay well above this.
+    /// The most Runs' start transaction may take once Economy has accepted the run (user 2026-12-07); past it the transaction is
+    /// cancelled (503 1501) and the run is never written. Economy keeps nothing of the start (spec remove-run-lock RL4).
     /// </summary>
     public TimeSpan RunWriteTimeout { get; set; } = TimeSpan.FromSeconds(20);
 }
@@ -195,11 +194,11 @@ public sealed record EconomyCallResult(EconomyCallOutcome Outcome, RunStartCheck
     long? CurrentSession = null);
 
 /// <summary>
-/// Runs' synchronous calls to Economy (spec economy-split E7, E10): the run start (fence, ownership, pool and run lock, before Runs
+/// Runs' synchronous calls to Economy (spec economy-split E7, E10): the run start (fence, ownership and pool, before Runs
 /// inserts the run) and the abandon's session fence. Each is bounded by <see cref="EconomyOptions.Timeout"/> and guarded by
 /// <see cref="EconomyBreaker"/>; unreachable, a timeout, a 5xx, a token failure or any answer the contract does not name is
-/// <see cref="EconomyCallOutcome.Unavailable"/> (the client gets 503 1501 with a Retry-After, E9). Never retried here: a run-start
-/// retry with the same run id is safe (Economy replays it), but the player's own retry is what the 503 asks for.
+/// <see cref="EconomyCallOutcome.Unavailable"/> (the client gets 503 1501 with a Retry-After, E9). Never retried here: the
+/// player's own retry is what the 503 asks for.
 /// </summary>
 public class EconomyClient(IHttpClientFactory clients, EconomyTokens tokens, EconomyBreaker breaker, IOptions<EconomyOptions> options,
     RpgMetrics metrics, ILogger<EconomyClient> logger)

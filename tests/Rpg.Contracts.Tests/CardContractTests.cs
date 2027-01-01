@@ -55,12 +55,12 @@ public class CardContractTests
         },
         {
             "card-collection-response.json",
-            new CollectionResponse([new OwnedCardDto("item.hex_charm", At, "pack", RunId), new OwnedCardDto("hero.cryomancer", At, "craft", null)],
-                120, 340, 17, RunId, "Active",
+            new CollectionResponse([new OwnedCardDto("item.hex_charm", At, "pack"), new OwnedCardDto("hero.cryomancer", At, "craft")],
+                120, 340, 17,
                 [new PityStateDto("descent-pack", new Dictionary<string, int> { ["epic"] = 4, ["legendary"] = 11, ["mythic"] = 2 })],
                 [new OwnedPackDto("descent-pack", 3)])
         },
-        { "card-collection-response-empty.json", new CollectionResponse([], 0, 0, 0, null, null, [], []) },
+        { "card-collection-response-empty.json", new CollectionResponse([], 0, 0, 0, [], []) },
         {
             "card-pack-list-response.json",
             new PackListResponse([
@@ -79,7 +79,7 @@ public class CardContractTests
         { "run-abandon-request.json", new RunAbandonRequest(4) },
         {
             "account-session-response.json",
-            new AccountSessionResponse(4, new CollectionResponse([], 120, 340, 17, null, null, [], [new OwnedPackDto("descent-pack", 3)]))
+            new AccountSessionResponse(4, new CollectionResponse([], 120, 340, 17, [], [new OwnedPackDto("descent-pack", 3)]))
         },
         { "card-dust-response.json", new DustResponse("item.hex_charm", 20, 1, 340, 18) },
         { "card-craft-response.json", new CraftResponse("hero.cryomancer", 3200, 1, 140, 18) },

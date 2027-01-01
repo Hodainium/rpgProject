@@ -15,7 +15,7 @@ public sealed class RetentionRulesTests
         // steps (the Rejected ones kept by the rule) and a rollback's voided tail
         "run_actions.snapshot", "run_actions.verified_snapshot", "run_steps", "run_actions_voided", "battle_sessions_voided",
         // Economy (DR5, DR8)
-        "account_requests", "run_locks", "economy_processed_events",
+        "account_requests", "economy_processed_events",
         // Challenges (DR5, DR7)
         "challenge_progress", "challenge_processed_events",
         // Inbox (DR5, DR11, DR15; inbox_gift_claims only answers "was this gift's claim seen", for as long as its mail lives)

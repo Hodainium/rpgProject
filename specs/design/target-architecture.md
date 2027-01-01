@@ -169,11 +169,10 @@ and cycle like any other, keyed by player, season and day) and publishes `Player
 Inbox. A service never sends itself an event through Kafka to do its own work. (4h built the session start and its fact;
 the login reward is a slice of its own, not yet placed.)
 
-**Dusting during a run** (decided in 4h, E8, E18). The lock is taken by the run-start call itself, in Economy's
-transaction, and released by that run's `RunEnded`; Economy's account lock orders a dust and a start, so there is no
-window. A late `RunEnded` only keeps the lock longer (the safe side). A lock whose run Runs never wrote (Runs failed after
-Economy answered) is checked on demand when a dust meets it, by a call to Runs. The client also blocks dusting a card the
-active run uses; the server stays the authority.
+**Dusting during a run** (4h decided a lock, E8 and E18; replaced 2027-01-01 by spec `remove-run-lock`). It is allowed. The
+run-start call answers with what the account owns, Runs stores that answer on the run, and everything after it (floors,
+resume, verification) reads that copy. So Economy keeps nothing about a run, consumes no run start or end, and calls no
+other service.
 
 ## 8. Order
 
@@ -240,5 +239,5 @@ Each lands with its slice, automated:
   partitions, one job per partition at a time, cooperative-sticky with static membership.
 - The analytics store: a separate Postgres database, or a column store such as ClickHouse (4b).
 - Economy down at run start: refuse, or allow a core-classes-only run (4h). Decided in spec `economy-split` E9: refuse.
-- The dust lock's run view: from facts, or a synchronous call (4h). Decided in spec `economy-split` E8: the run-start call takes the lock, `RunEnded` releases it, orphans are checked on demand.
+- The dust lock's run view: from facts, or a synchronous call (4h). Decided in spec `economy-split` E8: the run-start call takes the lock, `RunEnded` releases it, orphans are checked on demand. Replaced by spec `remove-run-lock`: no lock (section 7).
 - Keycloak's Google brokering and email delivery in development (4f).

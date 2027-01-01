@@ -12,7 +12,7 @@ const DEST_DIR: String = "res://presentation/demo/cards/icons"
 ## The first author that has a glyph wins (the rest follow in name order).
 const AUTHOR_ORDER: Array[String] = ["lorc", "delapouite", "skoll", "carl-olsen"]
 const FALLBACK: String = "swap-bag"
-## The style's own glyphs: the set marks, the crest, the fallback and the lock of a locked card.
+## The style's own glyphs: the set marks, the crest, the fallback and the class pick's lock.
 const STYLE_GLYPHS: Array[String] = ["cube", "stairs", "crown", "padlock", FALLBACK]
 
 ## A word of a card's name → a glyph's file stem (the prototype's table, approved 2026-11-15).

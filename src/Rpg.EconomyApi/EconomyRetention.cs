@@ -17,7 +17,7 @@ public static class EconomyRetention
     /// <summary>The tables of spec 1.1 whose size Economy reports (<c>rpg_db_table_bytes</c>).</summary>
     public static readonly IReadOnlyList<string> MeasuredTables =
     [
-        "wallet_ledger", "card_ledger", "pack_ledger", "completion_marks", "pack_openings", "gifts", "account_requests", "run_locks",
+        "wallet_ledger", "card_ledger", "pack_ledger", "completion_marks", "pack_openings", "gifts", "account_requests",
         EconomyFactWriter.OutboxTable, "economy_processed_events",
     ];
 
@@ -27,7 +27,6 @@ public static class EconomyRetention
     [
         GiftExpiry(() => options().GiftExpiry),
         RetentionRules.DeleteOlderThan("account_requests", "account_requests", "created_at", () => economy().RequestKeep),
-        RetentionRules.DeleteOlderThan("run_locks", "run_locks", "ended_at", () => economy().RunLockKeep),
         RetentionRules.ProcessedEvents("economy_processed_events", () => retention().ProcessedKeep),
     ];
 
@@ -78,8 +77,7 @@ public static class EconomyRetention
     public static IServiceCollection AddEconomyRetention(this IServiceCollection services)
     {
         services.AddOptions<EconomyRetentionOptions>().BindConfiguration(RetentionOptions.Section)
-            .Validate(o => o.RequestKeep > TimeSpan.Zero && o.RunLockKeep > TimeSpan.Zero,
-                "Retention: RequestKeep and RunLockKeep positive.")
+            .Validate(o => o.RequestKeep > TimeSpan.Zero, "Retention: RequestKeep positive.")
             .ValidateOnStart();
         return services.AddRetention(sp =>
         {

@@ -11,6 +11,9 @@ slice 5b `card-ui`; the numbers (odds, prices, dust rates, which cards are core 
 > lists are gone. The outbox carries only RabbitMQ verification jobs (`VerifyStepJob`), the tables are the record (a rollback
 > is a `run_rollbacks` row, a void sets `wallet_ledger.voided_at` / `void_reason`), and acceptance scenario 3 is "RabbitMQ down".
 
+> **Replaced by `specs/remove-run-lock.md` (7e2, 2027-01-01):** the **run lock** is gone. Any owned, non-core card can be dusted at any time, and a run in progress keeps the cards it
+> started with. Error 1403, `LockedByRunId`, `ActiveRunId` and `ActiveRunStatus` no longer exist. Every mention of the lock below is history.
+
 ## 1. Purpose & enterprise mapping
 
 **Purpose.** Hearthstone-style collecting. **All currency and all card ownership live on the server**: Godot holds neither,
@@ -19,8 +22,8 @@ from a room pool is a **card**. A player's **account collection** is a *set* of 
 auto-dusted on arrival). A **core set** is owned by everyone, always in the pools, never dusted, crafted or packed.
 **Gems** (from slice 4c's completion marks) buy **packs**; **dust** comes only from dusting cards (duplicates included)
 and buys **crafts**. The run is built from the account: the party must be unlocked characters, and the item pool of a
-run is the core set plus the cards owned **when the run started**. Cards owned before the run started cannot be dusted
-until the run ends (the **run lock**).
+run is the core set plus the cards owned **when the run started**. (Was: those cards could not be
+dusted until the run ended, the **run lock**; removed by 7e2.)
 
 What this slice builds:
 1. **Card catalog** (what a card is): generated from Godot content by a tool, seeded into Postgres. The server never
@@ -118,12 +121,12 @@ and charges nothing; the admin put refuses to create such a pack (400 1401).
 ```
 Godot client ── POST /api/v1/cards/{cardId}/dust  { requestKey, session, expectedAccountVersion }
   API, ONE transaction: advisory lock → account_requests check →
-    card must be held (409 1406), not core (400 1404), and not locked by the run (below, 409 1403 with runId) →
+    card must be held (409 1406), not core (400 1404) →
     DELETE holding; card_ledger -1; wallet dust += dust_value(rarity, latest rate version); wallet_ledger row (rate version recorded);
     outbox CardDusted; account_requests row.
   ◀── 200 DustResponse
 ```
-**Run lock** (decided 2026-11-09): the player's run with `status IN ('Active','Verifying')` (at most one is Active; a
+**Run lock** (decided 2026-11-09; **removed 2027-01-01**, `specs/remove-run-lock.md`): the player's run with `status IN ('Active','Verifying')` (at most one is Active; a
 won run stays `Verifying` until the verifier says Won, then the lock goes). A holding is locked when
 `acquired_at <= runs.started_at` of that run; both are the database's `clock_timestamp()` taken inside the player's account lock
 (the run start, the open and the craft all take it), so the comparison follows the order the locks were won, not the app clock.
@@ -131,7 +134,7 @@ A card acquired after the start (a pack or a craft during the run) is not locked
 cancels the run or starts another.
 
 ```
-Godot client ── POST /api/v1/runs/{id}/abandon  { session }        (new: the cancel path the 409 pop-up uses; the body since spec
+Godot client ── POST /api/v1/runs/{id}/abandon  { session }        (new: the cancel path, console `abandon` only since 7e2; the body since spec
                                                                     account-session: an older session gets 409 1412 and the run
                                                                     stays Active; an abandon already done answers 204 first)
   API, ONE transaction under the account lock: Active → Abandoned (caches deleted, `rpg_run_ends_total{status=Abandoned}`); the same
@@ -221,11 +224,11 @@ public sealed record CardDto(string Id, string Kind, string Rarity, string SetId
 
 public sealed record CatalogResponse(int CatalogVersion, string CatalogHash, IReadOnlyList<CardDto> Cards);
 
-public sealed record OwnedCardDto(string CardId, DateTimeOffset AcquiredAt, string Source, string? LockedByRunId);   // Source: pack | craft
+public sealed record OwnedCardDto(string CardId, DateTimeOffset AcquiredAt, string Source);   // Source: pack | craft
 /// <summary>Core cards are implied (everyone owns them) and not listed in Owned.</summary>
-public sealed record CollectionResponse(IReadOnlyList<OwnedCardDto> Owned, long Gems, long Dust, long AccountVersion, string? ActiveRunId,
-    string? ActiveRunStatus, IReadOnlyList<PityStateDto> Pity, IReadOnlyList<OwnedPackDto> OwnedPacks);
-    // ActiveRunStatus: Active | Verifying. Gems and Dust are 64-bit (migration 0010); OwnedPacks: spec pack-shop 2.3;
+public sealed record CollectionResponse(IReadOnlyList<OwnedCardDto> Owned, long Gems, long Dust, long AccountVersion,
+    IReadOnlyList<PityStateDto> Pity, IReadOnlyList<OwnedPackDto> OwnedPacks);
+    // Gems and Dust are 64-bit (migration 0010); OwnedPacks: spec pack-shop 2.3;
     // AccountVersion (renamed from Version, spec account-session 2.4): raised by every change to what this response shows
 
 public sealed record PackTypeDto(string PackId, string Name, int Version, int PriceGems, int CardCount,
@@ -287,7 +290,7 @@ Error codes (`ApiErrors`, new range 14xx; plain request errors, not verdicts):
 |---|---|---|---|
 | 1401 | CardRuleInvalid | 400 | Admin put: bad odds sum, unknown rarity or set, `CraftCost <= DustValue`, amount out of range, a pack with no drawable card |
 | 1402 | InsufficientCurrency | 409 | Not enough gems (pack) or dust (craft) |
-| 1403 | CardLockedByRun | 409 | Dust refused; the problem carries `runId` and `runStatus` (Active: the pop-up offers to cancel it; Verifying: it says to wait for the verdict) |
+| ~~1403~~ | ~~CardLockedByRun~~ | | Removed by 7e2, the number is not used again. Was: dust refused; the problem carries `runId` and `runStatus` (Active: the pop-up offers to cancel it; Verifying: it says to wait for the verdict) |
 | 1404 | CardNotCollectible | 400 | Unknown card, or a core card (cannot be dusted or crafted) |
 | 1405 | CardAlreadyOwned | 409 | Craft of a card already held |
 | 1406 | CardNotOwned | 409 | Dust of a card not held |
@@ -493,7 +496,7 @@ leaves a card that already has a set tag as it is, so a second run proposes noth
 | F4 | Two opens at once with gems for one | The advisory lock serialises; the second gets 409 1402; wallet never negative | `OpenPack_Concurrent_NeverOverdraws` |
 | F5 | Dust or craft with too little currency | 409 1402, no change | `Craft_Refusals_NotEnoughDust_AlreadyOwned_Core_Unknown`, `OpenPack_WithTooFewGems_Is1402_AndNothingChanges` |
 | F6 | Dust a core card, an unknown card, a card not held | 400 1404 / 409 1406 | `Dust_ACoreCard_AnUnknownCard_AndACardNotHeld_AreRefused` |
-| F7 | Dust a card acquired before the run started | 409 1403 with the run id; nothing changes; passes after `abandon`, after Lost, after Won | `Dust_ACardOwnedWhenTheRunStarted_IsLockedUntilTheRunEnds`, `Dust_AVerifyingRunKeepsTheLock_UntilTheVerdict_AndCannotBeAbandoned`, `Dust_AfterTheRunIsAbandoned_Succeeds`, e2e `card_run_lock` |
+| F7 | Dust a card acquired before the run started (**replaced**: it succeeds and the run keeps the card, `remove-run-lock` F1, F2; e2e `card_run_dust`) | Was: 409 1403 with the run id; nothing changes; passes after `abandon`, after Lost, after Won | `Dust_ACardOwnedWhenTheRunStarted_IsLockedUntilTheRunEnds`, `Dust_AVerifyingRunKeepsTheLock_UntilTheVerdict_AndCannotBeAbandoned`, `Dust_AfterTheRunIsAbandoned_Succeeds`, e2e `card_run_lock` |
 | F8 | Dust a card acquired after the run started | Allowed (never in that run's pool) | `Dust_ACardAcquiredAfterTheRunStarted_IsNotLocked` |
 | F9 | Dust races a run start | The advisory lock orders them: either the run snapshots the card and it is then locked, or the dust wins and the card is not in the pool | `RunStart_ConcurrentWithDust_PoolMatchesTheHoldings` (the account lock, timestamps from the database clock) |
 | F10 | A duplicate in a pack, or two of the same card in one pack | Auto-dusted at the card's dust value, never a second holding; works during a run and never touches the locked copy | `OpenPack_ADuplicate_IsAutoDusted_NeverASecondHolding`, `OpenPack_ADuplicateDuringARun_NeverTouchesTheLockedCopy` |

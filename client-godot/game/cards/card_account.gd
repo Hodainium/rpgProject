@@ -32,9 +32,7 @@ const GIFT_EXPIRED: int = 1705
 const WAIT_KEY: StringName = &"cards.account"
 
 const NOT_ENOUGH_CURRENCY: int = 1402
-const CARD_LOCKED_BY_RUN: int = 1403
 const KEY_REUSED: int = 1407
-const RUN_VERIFYING: int = 1410
 
 ## The longest wait between two re-sends while reconnecting (ServerLink's backoff, capped here).
 var reconnect_max_delay: float = 10.0
@@ -81,17 +79,16 @@ func reconnecting_seconds() -> float:
 
 ## Runs one account action and returns ServerLink's answer {ok, data, error} plus `kind`, `target`, `count`, `key` and
 ## `given_up` (true when the player stopped waiting: the server may or may not have done it). It never returns before the
-## server answers otherwise. Refused at once, with no call, while another action is busy (`error.busy`). `key` is for the
-## 1403 path only (the same key after the cancel).
-func run(kind: String, target: String, count: int = 1, key: String = "") -> Dictionary:
+## server answers otherwise. Refused at once, with no call, while another action is busy (`error.busy`).
+func run(kind: String, target: String, count: int = 1) -> Dictionary:
 	if not KINDS.has(kind):
 		push_error("CardAccount: unknown action '%s'" % kind)
-		return _answer({"ok": false, "data": null, "error": _local("unknown action")}, kind, target, count, key, false)
+		return _answer({"ok": false, "data": null, "error": _local("unknown action")}, kind, target, count, "", false)
 	if busy():
 		return _answer({"ok": false, "data": null, "error": _local("another account action is on its way", true)},
-			kind, target, count, key, false)
+			kind, target, count, "", false)
 	var action := {"kind": kind, "target": target, "count": count if kind == BUY else 1,
-		"key": key if key != "" else ServerLink.new_request_key()}
+		"key": ServerLink.new_request_key()}
 	_running = true
 	_action = action
 	_result = {}
@@ -110,7 +107,7 @@ func run(kind: String, target: String, count: int = 1, key: String = "") -> Dict
 ## (it may still land on the server): then `busy_changed` fires and the screens refetch, so no second action overlaps it.
 func give_up() -> void:
 	if not _running or _action.is_empty() or _gave_up:
-		return  # nothing on its way (or the 1403 path's abandon, which is not an account action)
+		return  # nothing on its way
 	var action := _action
 	_gave_up = true
 	_generation += 1
@@ -120,26 +117,6 @@ func give_up() -> void:
 	_reconnecting_since = -1
 	_settled.emit(answer)
 	reconnected.emit()
-
-
-## Spec card-ui 2.2: a dust refused with 1403 while the run is Active. Cancels that run on the server, releases it here and
-## sends the same dust again with the same key (a refusal stored nothing under it). Returns the dust's answer, or the
-## abandon's refusal (1410: the run turned Verifying meanwhile; the dust is not retried).
-func cancel_run_and_retry(refused: Dictionary) -> Dictionary:
-	var run_id := str(refused.get("error", {}).get("runId", ""))
-	if run_id == "" or busy():
-		return refused
-	_running = true  # no other account action may start between the cancel and the retried dust
-	busy_changed.emit()
-	var abandoned: Dictionary = await link.abandon_run(run_id)
-	_running = false  # no emit here: a listener must not start another action before the retried dust
-	if not abandoned["ok"]:
-		busy_changed.emit()
-		abandoned["kind"] = "abandon"
-		abandoned["runId"] = run_id
-		return abandoned
-	link.release_cancelled(run_id)
-	return await run(str(refused["kind"]), str(refused["target"]), int(refused.get("count", 1)), str(refused["key"]))
 
 
 ## A refusal made here, before any call: no HTTP status (so never "no connection" and never retryable), `local` set.

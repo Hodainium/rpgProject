@@ -1,0 +1,23 @@
+# Spec remove-run-lock F1 and F2 end to end: a card of the run in progress is dusted, and the run keeps it. The admin grant pays 100
+# gems, a pack is bought and opened, and a run starts (its stored pool holds the new cards). One of them is dusted, then the client
+# loses its save: the server rebuilds the run with the pool it stored at the start, at the same state hash (the pool is part of the
+# run hash; `server resume` fails otherwise). The run plays to its end and the real worker verifies every step.
+#! worker
+#! content real
+#! cards
+#! env Monitors__Interval=00:00:01
+server gems 100
+wait gems 100 60
+packs buy descent-pack
+packs open descent-pack
+new demo.character.warrior,demo.character.cleric run=demo.run.one_floor
+wait run
+dust first
+server forget
+server resume
+expect server.resumes 1
+server check
+autorun policy=smart
+wait ended 180
+wait verdict all 300
+cards

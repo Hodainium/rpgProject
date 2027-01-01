@@ -98,8 +98,6 @@ tests:
   input_series:
   - series: rpg_economy_consumer_lag{job="rpg-economy",group="rpg-economy-runs"}
     values: 0+10x20
-  - series: rpg_economy_consumer_lag{job="rpg-economy",group="rpg-economy-locks"}
-    values: 0+10x20
   - series: rpg_economy_payouts_paused{job="rpg-economy"}
     values: '0x20'
   alert_rule_test:
@@ -113,22 +111,9 @@ tests:
       exp_annotations:
         summary: Verified battles are paid late
         description: 'The p99 delay from a battle''s ActionVerified to its payout is above 60 s, or the rpg-economy-runs backlog on run.verified keeps growing. Players see their gems late (nothing is lost: the facts wait on the topic, without a limit). Check Economy''s logs (payout.apply spans) and its Postgres.'
-  - eval_time: 15m
-    alertname: EconomyRunLocksLagging
-    exp_alerts:
-    - exp_labels:
-        severity: warning
-        job: rpg-economy
-        group: rpg-economy-locks
-      exp_annotations: &id002
-        summary: Economy is behind on the run facts that free cards
-        description: 'The rpg-economy-locks backlog on run.facts keeps growing: cards of ended runs stay locked for their players. Check Rpg.EconomyApi (/health/ready, its logs: run_lock.apply spans) and
-          its Postgres.'
 - interval: 1m
   input_series:
   - series: rpg_economy_consumer_lag{job="rpg-economy",group="rpg-economy-runs"}
-    values: 0+10x20
-  - series: rpg_economy_consumer_lag{job="rpg-economy",group="rpg-economy-locks"}
     values: 0+10x20
   - series: rpg_economy_payouts_paused{job="rpg-economy"}
     values: 1x20
@@ -136,14 +121,6 @@ tests:
   - eval_time: 15m
     alertname: EconomyPayoutsLagging
     exp_alerts: []
-  - eval_time: 15m
-    alertname: EconomyRunLocksLagging
-    exp_alerts:
-    - exp_labels:
-        severity: warning
-        job: rpg-economy
-        group: rpg-economy-locks
-      exp_annotations: *id002
 - interval: 1m
   input_series:
   - series: rpg_outbox_dead_lettered{job="rpg-economy",destination="kafka"}
@@ -592,7 +569,7 @@ tests:
 # keeps succeeding.
 - interval: 1m
   input_series:
-  - series: rpg_retention_last_success_timestamp_seconds{job="rpg-economy",service="economy",rule="run_locks"}
+  - series: rpg_retention_last_success_timestamp_seconds{job="rpg-economy",service="economy",rule="gift_expiry"}
     values: 0x60
   - series: rpg_retention_last_success_timestamp_seconds{job="rpg-economy",service="economy",rule="account_requests"}
     values: 0+60x60
@@ -606,10 +583,10 @@ tests:
     - exp_labels:
         severity: warning
         service: economy
-        rule: run_locks
+        rule: gift_expiry
       exp_annotations:
-        summary: economy's retention rule run_locks has not completed a pass for 30 minutes
-        description: "The rule run_locks of economy has not finished a pass (each one failed) for three passes in a row; a rule that ends its passes on the budget still finishes them, and its growing backlog shows in RetentionBacklogGrowing (Retention:Interval, default 10 min). Nothing is lost: what it deletes or expires waits, and its tables keep growing. Check the service's logs (retention pass failed), its Postgres, and rpg_retention_pass_seconds against Retention:PassBudget."
+        summary: economy's retention rule gift_expiry has not completed a pass for 30 minutes
+        description: "The rule gift_expiry of economy has not finished a pass (each one failed) for three passes in a row; a rule that ends its passes on the budget still finishes them, and its growing backlog shows in RetentionBacklogGrowing (Retention:Interval, default 10 min). Nothing is lost: what it deletes or expires waits, and its tables keep growing. Check the service's logs (retention pass failed), its Postgres, and rpg_retention_pass_seconds against Retention:PassBudget."
 # RetentionBacklogGrowing: a backlog rising for 6 hours fires; one that rises and drains does not.
 - interval: 10m
   input_series:

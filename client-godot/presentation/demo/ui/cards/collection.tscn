@@ -220,13 +220,6 @@ text = " > "
 layout_mode = 2
 theme_override_constants/separation = 24
 
-[node name="RunLine" type="Label" parent="Content/Stack/Lines"]
-unique_name_in_owner = true
-visible = false
-layout_mode = 2
-size_flags_horizontal = 3
-autowrap_mode = 3
-
 [node name="Message" type="Label" parent="Content/Stack/Lines"]
 unique_name_in_owner = true
 visible = false

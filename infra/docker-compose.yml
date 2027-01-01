@@ -449,10 +449,8 @@ services:
       retries: 10
 
   # Spec economy-split E1: the Economy service in a container (every economy endpoint, the internal run-start and fence calls,
-  # the payout and run-lock consumers on :5400). The API forwards the economy paths to it (E2). dev_stack.sh runs it on the host
+  # the payout and grant consumers on :5400). The API forwards the economy paths to it (E2). dev_stack.sh runs it on the host
   # instead (same port): start one or the other.   docker compose --profile economy up -d --build economy
-  # Service tokens (E11): rpg-economy's client credentials for Runs' run-status read (the test realm's fixed, non-production
-  # secret; a deployment sets RUNS_BASE_URL, ECONOMY_TOKEN_ENDPOINT and ECONOMY_CLIENT_SECRET).
   economy:
     profiles: ["economy"]
     build:
@@ -466,10 +464,6 @@ services:
       Auth__Authority: http://127.0.0.1:8080/realms/rpg-test
       Auth__MetadataAddress: http://keycloak:8080/realms/rpg-test/.well-known/openid-configuration
       Auth__RequireHttpsMetadata: "false"
-      Runs__BaseUrl: ${RUNS_BASE_URL:-http://host.docker.internal:5600}
-      Runs__TokenEndpoint: ${ECONOMY_TOKEN_ENDPOINT:-http://keycloak:8080/realms/rpg-test/protocol/openid-connect/token}
-      Runs__ClientId: rpg-economy
-      Runs__ClientSecret: ${ECONOMY_CLIENT_SECRET:-rpg-economy-secret-not-for-production}
       # The demo's catalog, card economy and reward rules (spec card-collection 2.1, economy-rewards 8.1), copied into the image.
       Cards__CatalogFile: /app/seed/card_catalog.json
       Cards__SeedFile: /app/seed/card_economy.json

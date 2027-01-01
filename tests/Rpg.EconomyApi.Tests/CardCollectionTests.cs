@@ -3,7 +3,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Rpg.Client;
 using Rpg.Contracts.Api.V1;
 using Rpg.Contracts.Cards;
-using Rpg.Contracts.Runs;
 using Rpg.Economy.Cards;
 using Rpg.EconomyApi.Tests.Infrastructure;
 using Rpg.GameServerApi.Tests;
@@ -13,10 +12,10 @@ using static Rpg.EconomyApi.Tests.Infrastructure.CardFixtures;
 namespace Rpg.EconomyApi.Tests;
 
 /// <summary>
-/// Spec card-collection (slice 5): the catalog, pack opening with pity, dust and the run lock, craft, the rules admin, the run's
+/// Spec card-collection (slice 5): the catalog, pack opening with pity, dust, craft, the rules admin, the run's
 /// pool, idempotency and the ledger invariants. Ported from the API suite (spec economy-split 4b) onto the Economy service and its
 /// own tables; the 15 tests already ported in <see cref="CardRuleTests"/> are not repeated here. A run start is Economy's
-/// run-start call and a run's end its RunEnded fact (<see cref="RunCalls"/>). Real Postgres, Redis and Kafka; the
+/// run-start call (<see cref="RunCalls"/>). Real Postgres, Redis and Kafka; the
 /// card fixtures, never the demo content.
 /// </summary>
 [Collection(StackCollection.Name)]
@@ -256,19 +255,18 @@ public class CardCollectionTests(StackFixture stack)
     }
 
     [Fact]
-    public async Task OpenPack_ADuplicateDuringARun_NeverTouchesTheLockedCopy()
+    public async Task OpenPack_ADuplicate_NeverTouchesTheHeldCopy()
     {
         await using var factory = await FactoryAsync();
         var (client, player) = await PlayerAsync(factory, Name());
         await GrantAsync(factory, player, gems: 100);
         await OwnAsync(factory, player, "item.k1", DateTimeOffset.UtcNow.AddMinutes(-5));
-        await factory.StartRunAsync(client, player, "hero.a");
         await AddPackAsync(factory, CommonsOnly("commons", price: 10));
+        var before = (await client.GetCollectionAsync(Ct)).Owned.Single(o => o.CardId == "item.k1");
 
         await BuyAndOpenAsync(client, "commons");
 
-        var held = (await client.GetCollectionAsync(Ct)).Owned.Single(o => o.CardId == "item.k1");
-        Assert.NotNull(held.LockedByRunId);
+        Assert.Equal(before, (await client.GetCollectionAsync(Ct)).Owned.Single(o => o.CardId == "item.k1"));
     }
 
     [Fact]
@@ -857,7 +855,7 @@ public class CardCollectionTests(StackFixture stack)
         }
     }
 
-    // ---- dust and the run lock ---------------------------------------------------------------------------------------
+    // ---- dust --------------------------------------------------------------------------------------------------------
 
     [Fact]
     public async Task Dust_ACoreCard_AnUnknownCard_AndACardNotHeld_AreRefused()
@@ -872,106 +870,6 @@ public class CardCollectionTests(StackFixture stack)
         Assert.Equal((HttpStatusCode.BadRequest, ApiErrors.CardNotCollectible), (core.StatusCode, core.ErrorCode));
         Assert.Equal(ApiErrors.CardNotCollectible, unknown.ErrorCode);
         Assert.Equal((HttpStatusCode.Conflict, ApiErrors.CardNotOwned), (notHeld.StatusCode, notHeld.ErrorCode));
-    }
-
-    [Fact]
-    public async Task Dust_ACardOwnedWhenTheRunStarted_IsLockedUntilTheRunEnds()
-    {
-        await using var factory = await FactoryAsync();
-        var (client, player) = await PlayerAsync(factory, Name());
-        await OwnAsync(factory, player, "item.k1", DateTimeOffset.UtcNow.AddMinutes(-5));
-        var run = await factory.StartRunAsync(client, player, "hero.a");
-        var runId = run.RunId.ToString("D");
-
-        var locked = await RefusedAsync(() => client.DustCardAsync("item.k1", Guid.NewGuid(), Ct));
-        var collection = await client.GetCollectionAsync(Ct);
-
-        Assert.Equal((HttpStatusCode.Conflict, ApiErrors.CardLockedByRun), (locked.StatusCode, locked.ErrorCode));
-        Assert.Equal((runId, "Active"), (locked.Problem!.RunId, locked.Problem.RunStatus));
-        Assert.Equal((runId, "Active"), (collection.ActiveRunId, collection.ActiveRunStatus));
-        Assert.Equal(runId, collection.Owned.Single().LockedByRunId);
-        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM card_holdings"));
-    }
-
-    [Fact]
-    public async Task Dust_ACardAcquiredAfterTheRunStarted_IsNotLocked()
-    {
-        await using var factory = await FactoryAsync();
-        var (client, player) = await PlayerAsync(factory, Name());
-        await factory.StartRunAsync(client, player, "hero.a");
-        await OwnAsync(factory, player, "item.k1", DateTimeOffset.UtcNow.AddMinutes(1));
-
-        var dusted = await client.DustCardAsync("item.k1", Guid.NewGuid(), Ct);
-
-        Assert.Equal(5, dusted.DustGained);
-    }
-
-    /// <summary>The abandon is Runs' (the fence, then the run's RunEnded): Economy releases the lock and reports no run held.</summary>
-    [Fact]
-    public async Task Dust_AfterTheRunIsAbandoned_Succeeds()
-    {
-        await using var factory = await FactoryAsync();
-        var (client, player) = await PlayerAsync(factory, Name());
-        await OwnAsync(factory, player, "item.k1", DateTimeOffset.UtcNow.AddMinutes(-5));
-        var run = await factory.StartRunAsync(client, player, "hero.a");
-        await RefusedAsync(() => client.DustCardAsync("item.k1", Guid.NewGuid(), Ct));
-
-        await factory.AbandonRunAsync(client, player, run.RunId);
-        var dusted = await client.DustCardAsync("item.k1", Guid.NewGuid(), Ct);
-
-        Assert.Equal(5, dusted.DustGained);
-        // Runs' run status and current run, as Economy sees them: the run's lock ended, no run reported for the account.
-        Assert.True(await factory.ScalarAsync<bool>("SELECT ended_at IS NOT NULL FROM run_locks WHERE run_id = $1", run.RunId));
-        Assert.Null((await client.GetCollectionAsync(Ct)).ActiveRunId);
-    }
-
-    /// <summary>
-    /// Spec economy-split 7 ("The run status Economy reports"): a Verifying run is a lock still open, reported Active, until the
-    /// run's RunEnded (its verdict). That it cannot be abandoned (409 1410) is Runs' rule and stays in the API suite.
-    /// </summary>
-    [Fact]
-    public async Task Dust_AVerifyingRunKeepsTheLock_UntilTheVerdict_AndCannotBeAbandoned()
-    {
-        await using var factory = await FactoryAsync();
-        var (client, player) = await PlayerAsync(factory, Name());
-        await OwnAsync(factory, player, "item.k1", DateTimeOffset.UtcNow.AddMinutes(-5));
-        var run = await factory.StartRunAsync(client, player, "hero.a");   // Runs then sets the run Verifying: no fact, the lock stays
-
-        var locked = await RefusedAsync(() => client.DustCardAsync("item.k1", Guid.NewGuid(), Ct));
-        await factory.EndRunAsync(player, run.RunId, RunStatus.Won);       // the verdict: the run's RunEnded
-        var freed = await client.DustCardAsync("item.k1", Guid.NewGuid(), Ct);
-
-        Assert.Equal((ApiErrors.CardLockedByRun, "Active"), (locked.ErrorCode, locked.Problem!.RunStatus));
-        Assert.Equal(5, freed.DustGained);
-    }
-
-    [Fact]
-    public async Task RunStart_ConcurrentWithDust_PoolMatchesTheHoldings()
-    {
-        await using var factory = await FactoryAsync();
-        var (client, player) = await PlayerAsync(factory, Name());
-        await OwnAsync(factory, player, "item.k1", DateTimeOffset.UtcNow.AddMinutes(-5));
-
-        var start = factory.StartRunAsync(client, player, "hero.a");
-        var dust = Task.Run(async () =>
-        {
-            try
-            {
-                await client.DustCardAsync("item.k1", Guid.NewGuid(), Ct);
-                return true;
-            }
-            catch (GameServerApiException)
-            {
-                return false;
-            }
-        }, Ct);
-        var run = await start;
-        var dusted = await dust;
-
-        // Either the dust won (the card is gone and not in the pool) or the run did (the card is in the pool and locked).
-        var pool = run.CardPool!;
-        Assert.Equal(!dusted, pool.Contains("item.k1"));
-        Assert.Equal(!dusted, (await client.GetCollectionAsync(Ct)).Owned.Any(o => o.CardId == "item.k1"));
     }
 
     /// <summary>
@@ -1259,17 +1157,14 @@ public class CardCollectionTests(StackFixture stack)
         await client.CraftCardAsync("item.r1", Guid.NewGuid(), Ct);
 
         Assert.DoesNotContain("item.r1", run.CardPool!);
-        Assert.Null((await client.GetCollectionAsync(Ct)).Owned.Single().LockedByRunId);
+        Assert.Equal("item.r1", (await client.GetCollectionAsync(Ct)).Owned.Single().CardId);
     }
 
     // ---- the run's pool ----------------------------------------------------------------------------------------------
 
-    /// <summary>
-    /// The pool Economy computes and keeps with the run's lock. Storing it on the run row and resume returning it are Runs'; the
-    /// Economy half of "returns it again" is a retried run-start call for the same run id, answered with the stored pool.
-    /// </summary>
+    /// <summary>The pool Economy computes, sorted; a repeated call answers the same (storing it on the run row is Runs').</summary>
     [Fact]
-    public async Task RunStart_ReturnsAndStoresThePool_CoreAndOwned_AndResumeReturnsItAgain()
+    public async Task RunStart_ReturnsThePool_CoreAndOwned_AndARepeatReturnsItAgain()
     {
         await using var factory = await FactoryAsync();
         var (client, player) = await PlayerAsync(factory, Name());
@@ -1277,32 +1172,27 @@ public class CardCollectionTests(StackFixture stack)
         await OwnAsync(factory, player, "hero.m1");
 
         var run = await factory.StartRunAsync(client, player, "hero.a", "hero.m1");
-        var resumed = await factory.StartRunAsync(player, run.RunId, await client.SessionAsync(Ct), "hero.a", "hero.m1");
+        var repeated = await factory.StartRunAsync(player, run.RunId, await client.SessionAsync(Ct), "hero.a", "hero.m1");
 
         Assert.Equal(CoreItems.Append("item.e1").Order(StringComparer.Ordinal), run.CardPool!);
-        Assert.Equal(run.CardPool!.Order(StringComparer.Ordinal), run.CardPool!);   // stored sorted, ordinally
+        Assert.Equal(run.CardPool!.Order(StringComparer.Ordinal), run.CardPool!);   // sorted, ordinally
         Assert.Equal([.. CoreCharacters, "hero.m1"], run.UnlockedCharacterIds!);
-        Assert.Equal(run.CardPool, resumed.CardPool);
-        Assert.Equal(run.UnlockedCharacterIds, resumed.UnlockedCharacterIds);
-        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM run_locks WHERE card_pool IS NOT NULL"));
+        Assert.Equal(run.CardPool, repeated.CardPool);
+        Assert.Equal(run.UnlockedCharacterIds, repeated.UnlockedCharacterIds);
     }
 
-    /// <summary>The refused starts lock nothing: the earlier run's lock is the one still held (Runs creates no run on a 1409).</summary>
+    /// <summary>Runs creates no run on a 1409.</summary>
     [Fact]
-    public async Task RunStart_ACharacterTheAccountDoesNotOwn_Is400_1409_AndNoRunIsCreated()
+    public async Task RunStart_ACharacterTheAccountDoesNotOwn_Is400_1409()
     {
         await using var factory = await FactoryAsync();
         var (client, player) = await PlayerAsync(factory, Name());
-        var earlier = await factory.StartRunAsync(client, player, "hero.a");
 
         var locked = await RefusedAsync(() => factory.StartRunAsync(client, player, "hero.a", "hero.m2"));
         var unknown = await RefusedAsync(() => factory.StartRunAsync(client, player, "nobody"));
 
         Assert.Equal((HttpStatusCode.BadRequest, ApiErrors.CharacterLocked), (locked.StatusCode, locked.ErrorCode));
         Assert.Equal(ApiErrors.CharacterLocked, unknown.ErrorCode);
-        Assert.Equal(earlier.RunId,   // the refused start replaced nothing
-            await factory.ScalarAsync<Guid>("SELECT run_id FROM run_locks WHERE player_id = $1 AND ended_at IS NULL", player));
-        Assert.Equal(1L, await CountAsync(factory, "SELECT count(*) FROM run_locks"));
     }
 
     [Fact]

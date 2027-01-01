@@ -61,8 +61,7 @@ public class EconomyLinkTests(StackFixture stack)
     public async Task RunStart_StoresEconomysPool()
     {
         await using var factory = await ApiFactory.RunsAsync(stack);
-        factory.Economy.Pool = (_, request) => new RunStartCheckResponse(request.RunId, ["cleric", "warrior"], ["item.a", "item.b"],
-            DateTimeOffset.UtcNow);
+        factory.Economy.Pool = (_, request) => new RunStartCheckResponse(request.RunId, ["cleric", "warrior"], ["item.a", "item.b"]);
         var client = await ClientAsync(factory, "alice");
 
         var run = await client.StartFencedRunAsync(Start, Ct);
@@ -204,9 +203,9 @@ public class EconomyLinkTests(StackFixture stack)
     }
 
     /// <summary>
-    /// Spec economy-split E8 (user 2026-12-07): once Economy has locked the run, Runs' start transaction is bounded by
+    /// User 2026-12-07: once Economy has accepted the run, Runs' start transaction is bounded by
     /// Economy:RunWriteTimeout. Held up past it (here the player's row lock is held by another transaction), it is cancelled:
-    /// 503 1501 with a Retry-After and no run written, so Economy may later treat the lock as an orphan (its grace is far longer).
+    /// 503 1501 with a Retry-After and no run written; Economy kept nothing of the start (spec remove-run-lock RL4).
     /// </summary>
     [Fact]
     public async Task RunStart_AWriteHeldUpPastTheLimit_Is503_AndWritesNothing()

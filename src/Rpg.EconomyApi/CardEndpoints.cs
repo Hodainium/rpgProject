@@ -178,8 +178,7 @@ public static class CardEndpoints
     }
 
     private static async Task<IResult> DustAsync(HttpContext context, string cardId, AccountActionRequest? request, CardStore store,
-        EconomyAccounts accounts, EconomyMigrations migrations, EconomyMetrics metrics, TimeProvider clock,
-        CancellationToken ct)
+        EconomyMigrations migrations, EconomyMetrics metrics, TimeProvider clock, CancellationToken ct)
     {
         if (KeyProblem(request) is { } bad)
         {
@@ -190,17 +189,6 @@ public static class CardEndpoints
         Activity.Current?.SetTag("rpg.account_session", request!.Session);
         var watch = Stopwatch.StartNew();
         await migrations.EnsureMigratedAsync(ct);
-        try
-        {
-            // Spec economy-split E8: before the account lock, so no row lock waits on Runs (review, 4a).
-            await accounts.CheckOrphanAsync(player.Id, cardId, request!.Session, ct);
-        }
-        catch (RunsUnavailableException ex)
-        {
-            return Refused(context, "dust", new CardProblem(CardFailure.ServiceUnavailable,
-                $"'{cardId}' cannot be dusted right now: whether a run still holds it cannot be checked ({ex.Message})."), metrics);
-        }
-
         var result = await store.DustAsync(player.Id, player.Name, cardId, request!.RequestKey, Fence(request), clock.GetUtcNow(), ct);
         metrics.CardActionDuration("dust", watch.Elapsed);
         if (result.Problem is { } problem)
@@ -369,7 +357,6 @@ public static class CardEndpoints
         {
             CardFailure.RuleInvalid => (StatusCodes.Status400BadRequest, ApiErrors.CardRuleInvalid, "Invalid card rule"),
             CardFailure.InsufficientCurrency => (StatusCodes.Status409Conflict, ApiErrors.InsufficientCurrency, "Not enough currency"),
-            CardFailure.CardLockedByRun => (StatusCodes.Status409Conflict, ApiErrors.CardLockedByRun, "Card locked by the run"),
             CardFailure.CardNotCollectible => (StatusCodes.Status400BadRequest, ApiErrors.CardNotCollectible, "Card not collectible"),
             CardFailure.CardAlreadyOwned => (StatusCodes.Status409Conflict, ApiErrors.CardAlreadyOwned, "Card already owned"),
             CardFailure.CardNotOwned => (StatusCodes.Status409Conflict, ApiErrors.CardNotOwned, "Card not owned"),
@@ -379,17 +366,10 @@ public static class CardEndpoints
             CardFailure.NoPackOwned => (StatusCodes.Status409Conflict, ApiErrors.NoPackOwned, "No pack owned"),
             CardFailure.SessionReplaced => (StatusCodes.Status409Conflict, ApiErrors.AccountSessionReplaced, "Account session replaced"),
             CardFailure.AccountVersionStale => (StatusCodes.Status409Conflict, ApiErrors.AccountVersionStale, "Account changed"),
-            CardFailure.ServiceUnavailable => (StatusCodes.Status503ServiceUnavailable, ApiErrors.ServiceUnavailable, "Service unavailable"),
             CardFailure.GiftExpired => (StatusCodes.Status409Conflict, ApiErrors.GiftExpired, "Gift expired"),
             _ => (StatusCodes.Status409Conflict, ApiErrors.RunVerifying, "A run is being verified"),
         };
         var extensions = new Dictionary<string, object?> { ["errorCode"] = code };
-        if (problem.RunId is not null)
-        {
-            extensions["runId"] = problem.RunId;
-            extensions["runStatus"] = problem.RunStatus;
-        }
-
         if (problem.Failure == CardFailure.SessionReplaced)
         {
             extensions["currentSession"] = problem.Current;
@@ -397,10 +377,6 @@ public static class CardEndpoints
         else if (problem.Failure == CardFailure.AccountVersionStale)
         {
             extensions["currentAccountVersion"] = problem.Current;
-        }
-        else if (problem.Failure == CardFailure.ServiceUnavailable)
-        {
-            context.Response.Headers.RetryAfter = EconomyResults.RetryAfterSeconds;
         }
 
         return Results.Problem(statusCode: status, title: title, detail: problem.Detail, extensions: extensions);

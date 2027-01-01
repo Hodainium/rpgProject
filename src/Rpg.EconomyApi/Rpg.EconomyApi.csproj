@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <!-- Spec economy-split E1: the Economy service on :5400. Wallets, ledgers, reward rules and cycles, completion marks, the card
        catalog and collection, packs and the account session, in its own database (economy-postgres, rpg_economy). Pays verified
-       battles from run.verified and keeps the run locks from run.facts. Never connects to the Runs database; no game logic. -->
+       battles from run.verified. Never connects to the Runs database; no game logic. -->
   <PropertyGroup>
     <UserSecretsId>rpg-economy</UserSecretsId>
   </PropertyGroup>

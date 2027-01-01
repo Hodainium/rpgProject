@@ -35,7 +35,7 @@ func after_each() -> void:
 
 
 static func _collection(account_version: int, gems: int = 300) -> Dictionary:
-	return {"owned": [], "gems": gems, "dust": 0, "accountVersion": account_version, "activeRunId": null, "activeRunStatus": null,
+	return {"owned": [], "gems": gems, "dust": 0, "accountVersion": account_version,
 		"pity": [], "ownedPacks": []}
 
 

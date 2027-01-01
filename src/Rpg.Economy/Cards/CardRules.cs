@@ -4,11 +4,10 @@ namespace Rpg.Economy.Cards;
 
 public enum CardFailure
 {
-    RuleInvalid, InsufficientCurrency, CardLockedByRun, CardNotCollectible, CardAlreadyOwned, CardNotOwned, RequestKeyReused,
+    RuleInvalid, InsufficientCurrency, CardNotCollectible, CardAlreadyOwned, CardNotOwned, RequestKeyReused,
     PackUnavailable, CharacterLocked, RunVerifying,
     NoPackOwned,   // spec pack-shop 2.2
     SessionReplaced, AccountVersionStale,   // spec account-session 2.2
-    ServiceUnavailable,   // spec economy-split F13: a service the action needs (Runs, for a run lock's orphan check) is down
     GiftExpired,   // spec data-retention DR15: a claimed gift is older than Economy:GiftExpiry
 }
 
@@ -21,15 +20,15 @@ public sealed record AccountFence(long Session, long? ExpectedAccountVersion);
 
 /// <summary>Why an account action or a rule write is refused; the API maps <see cref="Failure"/> to a code and a status.</summary>
 /// <param name="Current">Spec account-session: the player's current session (SessionReplaced) or account version (AccountVersionStale).</param>
-public sealed record CardProblem(CardFailure Failure, string Detail, string? RunId = null, string? RunStatus = null, long? Current = null);
+public sealed record CardProblem(CardFailure Failure, string Detail, long? Current = null);
 
 /// <summary>An account action's outcome: a value, or a problem. <see cref="Replayed"/>: the stored answer of an earlier identical request.</summary>
 public sealed record CardResult<T>(T? Value, CardProblem? Problem, bool Replayed = false) where T : class
 {
     public static CardResult<T> Ok(T value, bool replayed = false) => new(value, null, replayed);
 
-    public static CardResult<T> Fail(CardFailure failure, string detail, string? runId = null, string? runStatus = null) =>
-        new(null, new CardProblem(failure, detail, runId, runStatus));
+    public static CardResult<T> Fail(CardFailure failure, string detail) =>
+        new(null, new CardProblem(failure, detail));
 
     public static CardResult<T> Fail(CardProblem problem) => new(null, problem);
 }

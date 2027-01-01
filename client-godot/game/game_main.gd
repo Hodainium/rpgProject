@@ -264,11 +264,6 @@ func go_offline() -> bool:
 	return true
 
 
-## Spec economy-split E18: the active server run's card pool (its owned cards cannot be dusted while it runs), or null.
-func active_run_card_pool() -> Variant:
-	return server.active_run_card_pool() if server != null else null
-
-
 ## Signed in to a server that answers (the Shop and Open packs need it; card-ui playtest 2026-11-18).
 func is_online() -> bool:
 	return server != null and server.connected()

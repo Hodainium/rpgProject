@@ -69,7 +69,7 @@ public class UnavailableTests(RedisFixture redis)
         await using var upstreams = await Upstreams.StartAsync();
         await using var factory = new GatewayFactory(redis.ConnectionString, upstreams.Addresses());
         using var http = factory.ClientFor("alice");
-        upstreams.Economy.Answer = context => Problem(context, 409, ApiErrors.CardLockedByRun, "Card locked");
+        upstreams.Economy.Answer = context => Problem(context, 409, ApiErrors.CardNotOwned, "Card not owned");
         upstreams.Runs.Answer = context => Problem(context, 413, null, "Request body too large");
         upstreams.Inbox.Answer = async context =>
         {
@@ -88,7 +88,7 @@ public class UnavailableTests(RedisFixture redis)
         using var challenges = await http.GetAsync("/api/v1/challenges/missing", Ct);
 
         Assert.Equal(HttpStatusCode.Conflict, economy.StatusCode);
-        Assert.Contains($"\"errorCode\":{ApiErrors.CardLockedByRun}", await economy.Content.ReadAsStringAsync(Ct));
+        Assert.Contains($"\"errorCode\":{ApiErrors.CardNotOwned}", await economy.Content.ReadAsStringAsync(Ct));
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, runs.StatusCode);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, inbox.StatusCode);
         Assert.Equal(TimeSpan.FromSeconds(17), inbox.Headers.RetryAfter?.Delta);

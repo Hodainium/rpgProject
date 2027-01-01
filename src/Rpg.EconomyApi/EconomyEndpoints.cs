@@ -169,9 +169,7 @@ public static class EconomyEndpoints
 
         // Spec economy-split E3, F20: the run facts the consumer parked are handled again, each in its own transaction.
         app.MapPost("/api/v1/admin/economy-runs/redrive", async (HttpContext context, EconomyRedriveRequest? request,
-            FactRedrive<RunFactsHandler> redrive, FactRedrive<RunLockFactsHandler> lockRedrive, NpgsqlDataSource data,
-            IOptions<Rpg.Hosting.Kafka.KafkaOptions> kafka,
-            EconomyMigrations migrations, EconomyMetrics metrics, IOptions<SettlementOptions> settlement,
+            FactRedrive<RunFactsHandler> redrive, EconomyMigrations migrations, EconomyMetrics metrics, IOptions<SettlementOptions> settlement,
             IOptions<EconomyRunsOptions> economyRuns, CancellationToken ct) =>
         {
             if (!context.User.IsOpsAdmin())
@@ -180,16 +178,14 @@ public static class EconomyEndpoints
             }
 
             await migrations.EnsureMigratedAsync(ct);
-            var paused = !EconomyRunsOptions.Runs(economyRuns.Value, settlement.Value);
-            if (paused && !await IsLockFactAsync(data, kafka.Value.Topic(Rpg.Contracts.Facts.FactTopics.RunFacts), request?.EventId, ct))
+            if (!EconomyRunsOptions.Runs(economyRuns.Value, settlement.Value))
             {
-                // Settlement switched off pauses every payout (user 2026-12-07); a redrive would pay past the pause. A fact the
-                // lock group parked (topic run.facts) is never a payout: name it (eventId) and it is redriven even now (4a).
+                // Settlement switched off pauses every payout (user 2026-12-07); a redrive would pay past the pause.
                 return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Payouts are paused",
-                    detail: "Settlement:Enabled or EconomyRuns:Enabled is false: only a fact parked from run.facts (the lock group), named by its eventId, is redriven.");
+                    detail: "Settlement:Enabled or EconomyRuns:Enabled is false: no parked fact is redriven while payouts are paused.");
             }
 
-            var result = paused ? await lockRedrive.RunAsync(request!.EventId, ct) : await redrive.RunAsync(request?.EventId, ct);
+            var result = await redrive.RunAsync(request?.EventId, ct);
             metrics.Redriven("economy_runs", result.Redriven);
             return Results.Ok(new EconomyRedriveResponse(result.Redriven, result.StillParked));
         }).RequireAuthorization();
@@ -246,22 +242,9 @@ public static class EconomyEndpoints
         internalApi.MapPost("/fence", FenceAsync);
     }
 
-    private static async Task<bool> IsLockFactAsync(NpgsqlDataSource data, string lockTopic, Guid? eventId, CancellationToken ct)
-    {
-        if (eventId is not { } id)
-        {
-            return false;
-        }
-
-        // The topic names the group that parked it: run.verified is rpg-economy-runs (payouts), run.facts rpg-economy-locks.
-        await using var command = data.CreateCommand("SELECT topic FROM economy_parked_events WHERE event_id = $1");
-        command.Parameters.Add(new NpgsqlParameter { Value = id });
-        return await command.ExecuteScalarAsync(ct) is string topic && topic == lockTopic;   // as parked: with the prefix
-    }
-
-    /// <summary>Spec economy-split E7: 200 the pool │ 409 1412 │ 400 1409. Idempotent by run id.</summary>
+    /// <summary>Spec economy-split E7: 200 the pool │ 409 1412 │ 400 1409.</summary>
     private static async Task<IResult> RunStartAsync(HttpContext context, Guid playerId, RunStartCheckRequest? request,
-        RunLocks locks, CardSeedState seed, EconomyMetrics metrics, TimeProvider clock, CancellationToken ct)
+        RunStarts starts, CardSeedState seed, EconomyMetrics metrics, TimeProvider clock, CancellationToken ct)
     {
         if (!context.User.IsEconomyInternal())
         {
@@ -283,24 +266,22 @@ public static class EconomyEndpoints
                 extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.ServiceUnavailable });
         }
 
-        var result = await locks.StartAsync(playerId, request, clock.GetUtcNow(), ct);
+        var result = await starts.StartAsync(playerId, request, clock.GetUtcNow(), ct);
         return result.Outcome switch
         {
-            RunStartOutcome.Locked or RunStartOutcome.Replayed => Results.Ok(result.Response),
+            RunStartOutcome.Accepted => Results.Ok(result.Response),
             RunStartOutcome.SessionReplaced => Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Account session replaced",
                 detail: result.Detail, extensions: new Dictionary<string, object?>
                 {
                     ["errorCode"] = ApiErrors.AccountSessionReplaced, ["currentSession"] = result.CurrentSession,
                 }),
-            RunStartOutcome.RunIdReused => Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Run id reused",
-                detail: result.Detail, extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.RequestKeyReused }),
             _ => Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Character not unlocked", detail: result.Detail,
                 extensions: new Dictionary<string, object?> { ["errorCode"] = ApiErrors.CharacterLocked }),
         };
     }
 
     /// <summary>Spec economy-split E10: 204 │ 409 1412.</summary>
-    private static async Task<IResult> FenceAsync(HttpContext context, Guid playerId, SessionFenceRequest? request, RunLocks locks,
+    private static async Task<IResult> FenceAsync(HttpContext context, Guid playerId, SessionFenceRequest? request, RunStarts starts,
         EconomyMetrics metrics, CancellationToken ct)
     {
         if (!context.User.IsEconomyInternal())
@@ -313,7 +294,7 @@ public static class EconomyEndpoints
             return EconomyResults.BadRequest("The account session (session, 1 or more) is required.");
         }
 
-        return await locks.FenceAsync(playerId, request.Session, ct) is { } fenced
+        return await starts.FenceAsync(playerId, request.Session, ct) is { } fenced
             ? Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Account session replaced", detail: fenced.Detail,
                 extensions: new Dictionary<string, object?>
                 {

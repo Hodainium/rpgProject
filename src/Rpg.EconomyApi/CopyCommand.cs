@@ -13,7 +13,7 @@ public sealed class CopyRefusedException(string message) : Exception(message);
 public sealed class CopyMarkerException(string message, Exception inner) : Exception(message, inner);
 
 /// <summary>The copy's report: rows per table and the checked sums, as stored in <c>economy_cutover.source_counts</c>.</summary>
-public sealed record CopyReport(IReadOnlyDictionary<string, long> Rows, long Gems, long Dust, long LedgerDelta, int RunLocks);
+public sealed record CopyReport(IReadOnlyDictionary<string, long> Rows, long Gems, long Dust, long LedgerDelta);
 
 /// <summary>
 /// Spec economy-split E12, 2.6: the one-time copy of the economy tables from the Runs database into Economy's, run at the cutover
@@ -26,7 +26,6 @@ public sealed record CopyReport(IReadOnlyDictionary<string, long> Rows, long Gem
 /// <item>Copies section 3.5's tables in one target transaction from one source snapshot (repeatable read): <c>players</c> become
 /// <c>accounts</c>, ledger rows still <c>pending</c> are left out (E3: 0021 voided them; their battles are paid by their facts),
 /// and <c>economy_processed_events</c> comes along, so no paid fact is paid again in Economy (F5).</item>
-/// <item>Writes a <c>run_locks</c> row for every Active or Verifying run (its start as the lock time, its pool, the start seen).</item>
 /// <item>Checks the row counts and the sums of <c>wallets.gems</c>, <c>wallets.dust</c> and <c>wallet_ledger.delta</c>, and records
 /// them in <c>economy_cutover</c>; any difference rolls the whole copy back.</item>
 /// </list>
@@ -117,7 +116,7 @@ public static class CopyCommand
 
     /// <summary>The target tables that must be empty before the copy.</summary>
     private static readonly string[] MustBeEmpty =
-        ["accounts", "economy_cutover", "cards", "reward_rules", "wallets", "card_rates", "pack_types", "run_locks"];
+        ["accounts", "economy_cutover", "cards", "reward_rules", "wallets", "card_rates", "pack_types"];
 
     public static async Task<CopyReport> RunAsync(string sourceConnection, NpgsqlDataSource target, EconomyMigrations migrations,
         TimeProvider clock, ILogger logger, CancellationToken ct)
@@ -167,14 +166,6 @@ public static class CopyCommand
                 $"SELECT {columns} FROM {table}" + (where is null ? "" : $" WHERE {where}"), $"{table} ({columns})", ct);
         }
 
-        // E8: the runs in progress hold their players' cards from their start; their start is seen (they exist).
-        var locks = (int)await CopyAsync(source, connection,
-            """
-            SELECT player_id, run_id, started_at, started_at, unlocked_characters, card_pool,
-                   to_jsonb(ARRAY(SELECT c FROM unnest(character_ids) AS c ORDER BY c COLLATE "C"))
-            FROM runs WHERE status IN ('Active', 'Verifying')
-            """, "run_locks (player_id, run_id, locked_at, started_seen_at, unlocked_characters, card_pool, party)", ct);
-
         foreach (var table in Identities)
         {
             await Exec(connection, write,
@@ -207,7 +198,7 @@ public static class CopyCommand
             throw new CopyRefusedException("The copied wallets or ledger do not sum to the source's. Nothing was written.");
         }
 
-        var report = new CopyReport(rows, gems, dust, ledger, locks);
+        var report = new CopyReport(rows, gems, dust, ledger);
         var copiedAt = clock.GetUtcNow();   // one reading: Economy's record and Runs' marker carry the same time
         await using (var cutover = new NpgsqlCommand(
             "INSERT INTO economy_cutover (id, copied_at, source_counts) VALUES (1, $1, $2)", connection, write))
@@ -222,8 +213,8 @@ public static class CopyCommand
 
         await write.CommitAsync(ct);
         await read.CommitAsync(ct);
-        logger.LogInformation("Economy copied from Runs: {Rows} rows in {Tables} tables, {Gems} gems, {Dust} dust, {Locks} run locks",
-            rows.Values.Sum(), rows.Count, gems, dust, locks);
+        logger.LogInformation("Economy copied from Runs: {Rows} rows in {Tables} tables, {Gems} gems, {Dust} dust",
+            rows.Values.Sum(), rows.Count, gems, dust);
 
         // PR 6: Runs' 0023 drops its economy tables only once this marker says Economy has them. Written after Economy's
         // commit (two databases, no shared transaction): a failure here leaves a copy without a marker, the safe side (0023
@@ -254,7 +245,7 @@ public static class CopyCommand
     /// existed. Reads Economy's <c>economy_cutover</c> (no row: refused) and checks the Runs database against it, in the
     /// marker's own transaction with the economy tables locked: for every copied economy table the count (with the copy's
     /// filters) must equal the copied count, and the gems, dust and ledger sums must be equal. <c>players</c> (Runs still adds
-    /// players) and the run locks (derived from runs) are left out. Any difference is refused with a list of them, and
+    /// players) is left out. Any difference is refused with a list of them, and
     /// nothing is written; otherwise the marker is written.
     /// </summary>
     public static async Task<CopyReport> MarkCopiedAsync(string sourceConnection, NpgsqlDataSource target, TimeProvider clock,
@@ -287,7 +278,7 @@ public static class CopyCommand
     /// copying it, so 0023 may drop it. Refused unless <paramref name="confirmedDatabase"/> names the Runs database (a guard
     /// against the wrong connection), when Economy records a copy (then it is <see cref="MarkArgument"/>'s), and when Runs has
     /// no economy tables. Logs every table's rows and the sums being discarded, as measured in the marker's transaction, then
-    /// writes the marker (<c>how = discarded</c>, no target). Returns what is discarded (its <c>RunLocks</c> is 0).
+    /// writes the marker (<c>how = discarded</c>, no target). Returns what is discarded.
     /// </summary>
     public static async Task<CopyReport> MarkDiscardedAsync(string sourceConnection, string? confirmedDatabase, NpgsqlDataSource target,
         TimeProvider clock, ILogger logger, CancellationToken ct)
@@ -349,7 +340,7 @@ public static class CopyCommand
         }
 
         var (gems, dust) = await PairAsync(source, transaction, MoneySql, ct);
-        return new CopyReport(rows, gems, dust, await ScalarAsync<long>(source, transaction, LedgerSql, ct), 0);
+        return new CopyReport(rows, gems, dust, await ScalarAsync<long>(source, transaction, LedgerSql, ct));
     }
 
     /// <summary>Every way <paramref name="now"/> differs from what was copied (each table's count, the three sums).</summary>

@@ -9,7 +9,7 @@ namespace Rpg.EconomyApi;
 /// <summary>
 /// Economy's instruments (spec economy-split 5). The account, card, reward and payout instruments keep the names they had in the
 /// API (<c>rpg_packs_opened</c>, <c>rpg_economy_payouts</c>, …), so a dashboard reads them from whichever service serves them; the
-/// new ones are the run locks and their orphan checks. Labels are small fixed sets: never a player, card, boss or challenge id
+/// new ones are Runs' calls (run starts, fences). Labels are small fixed sets: never a player, card, boss or challenge id
 /// (<c>pack</c> is a configured pack type).
 /// </summary>
 public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
@@ -46,15 +46,12 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
     private readonly Counter<long> _runStartChecks;
     private readonly Histogram<double> _runStartDuration;
     private readonly Counter<long> _fences;
-    private readonly Counter<long> _orphanChecks;
-    private readonly Counter<long> _runLockFacts;
     private readonly Counter<long> _outboxPublished;
     private readonly Histogram<double> _outboxPublishDuration;
     private readonly Counter<long> _giftsSent;
     private readonly Counter<long> _giftClaims;
     private long _giftsHeldGems = -1;
     private volatile OutboxCounts? _outbox;   // one reference: never read half written
-    private long _runLocks = -1;
 
     /// <summary>The catalogs' cache reads and writes (spec read-optimization 5).</summary>
     public CacheMetrics Cache { get; }
@@ -103,20 +100,13 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
             description: "From a battle's ActionVerified (its occurred-at) to its payout committed.",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 300] });
         _runStartChecks = meter.CreateCounter<long>("rpg.economy_run_starts",
-            description: "Run-start calls from Runs, by result (locked | replayed | session_replaced | character_locked) (spec economy-split E7).");
+            description: "Run-start calls from Runs, by result (ok | session_replaced | character_locked) (spec economy-split E7).");
         _runStartDuration = meter.CreateHistogram<double>("rpg.economy_run_start_duration", unit: "s",
-            description: "The run-start call's transaction (fence, ownership, pool, lock).");
+            description: "The run-start call's transaction (fence, ownership, pool).");
         _fences = meter.CreateCounter<long>("rpg.economy_fences", description: "Session fence calls from Runs, by result (ok | session_replaced) (spec economy-split E10).");
-        _orphanChecks = meter.CreateCounter<long>("rpg.economy_orphan_checks",
-            description: "Run locks checked with Runs before a dust they would refuse, by outcome (orphans: kept | dropped | ended | runs_unavailable; a run that may have just ended: released_ended | ended_check_kept | ended_check_unavailable) (spec economy-split E8).");
-        _runLockFacts = meter.CreateCounter<long>("rpg.economy_run_lock_facts",
-            description: "Run facts applied to the run locks, by type and result (seen | released | no_lock).");
-        meter.CreateObservableGauge("rpg.economy_run_locks",
-            () => Interlocked.Read(ref _runLocks) is var count and >= 0 ? [new Measurement<long>(count)] : Array.Empty<Measurement<long>>(),
-            description: "Open run locks (a run that holds its player's cards), recomputed every Monitors:Interval.");
         meter.CreateObservableGauge("rpg.economy_consumer_lag",
             () => _consumerLag.Select(kv => new Measurement<long>(kv.Value, new KeyValuePair<string, object?>("group", kv.Key))),
-            description: "End offset minus the group's committed offset, summed over the topic's partitions, per consumer group (rpg-economy-runs on run.verified, rpg-economy-locks on run.facts).");
+            description: "End offset minus the group's committed offset, summed over the topic's partitions, per consumer group (rpg-economy-runs on run.verified, rpg-economy-grants on challenge.facts).");
         meter.CreateObservableGauge("rpg.economy_payouts_paused",
             () => _payoutsPaused is { } paused ? [new Measurement<int>(paused() ? 1 : 0)] : Array.Empty<Measurement<int>>(),
             description: "1 while settlement (or EconomyRuns:Enabled) pauses the payout consumer: rpg-economy-runs' lag then grows by design (spec economy-split PR 4b alerts).");
@@ -369,7 +359,7 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
         }
     }
 
-    /// <param name="result">locked | replayed | session_replaced | character_locked.</param>
+    /// <param name="result">ok | session_replaced | character_locked.</param>
     public void RunStartCheck(string result, TimeSpan elapsed)
     {
         _runStartChecks.Add(1, new KeyValuePair<string, object?>("result", result));
@@ -378,17 +368,6 @@ public sealed class EconomyMetrics : IAuthMetrics, IOutboxMetrics
 
     /// <param name="result">ok | session_replaced.</param>
     public void Fence(string result) => _fences.Add(1, new KeyValuePair<string, object?>("result", result));
-
-    /// <param name="outcome">kept | dropped | ended | runs_unavailable (orphans); released_ended | ended_check_kept |
-    /// ended_check_unavailable (a lock that would refuse a dust, its run possibly just ended, review 4b).</param>
-    public void OrphanCheck(string outcome) => _orphanChecks.Add(1, new KeyValuePair<string, object?>("outcome", outcome));
-
-    /// <param name="type">RunStarted | RunEnded.</param>
-    /// <param name="result">seen | released | no_lock.</param>
-    public void RunLockFact(string type, string result) => _runLockFacts.Add(1,
-        new KeyValuePair<string, object?>("type", type), new KeyValuePair<string, object?>("result", result));
-
-    public void SetRunLocks(long count) => Interlocked.Exchange(ref _runLocks, count);
 
     private sealed class RunFactsConsumerMetrics : IFactConsumerMetrics
     {

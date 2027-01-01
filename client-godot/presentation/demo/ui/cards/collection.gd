@@ -20,8 +20,6 @@ extends DemoMenuFrame
 @export var local_text: String = "Local mode: the core set and the local test pool. Packs, dust and crafting need a server."
 @export var unreachable_text: String = "Can't reach the server: %s"
 @export var replaced_text: String = "Your account is open somewhere else."
-@export var run_active_text: String = "Cards you owned when your run started are locked until it ends (In your run)."
-@export var run_verifying_text: String = "Your won run is being verified. Its cards unlock after the verdict."
 @export var go_online_text: String = "Go online"
 @export var all_sets_text: String = "All sets"
 @export var all_cards_title: String = "All cards"
@@ -32,7 +30,7 @@ extends DemoMenuFrame
 ## The hover preview: the status line under the text.
 @export var status_texts: Dictionary = {"owned": "Owned", "missing": "Not owned · Create for %d dust", "missing_no_rate": "Not owned",
 	"core": "Core: every account owns it",
-	"unknown": "", "locked": "Owned · in your active run", "retired": "Owned · retired"}
+	"unknown": "", "retired": "Owned · retired"}
 ## Missing cards show from the start (playtest 2026-11-18: off; the Collection opens on what the player owns, Missing adds the rest).
 @export var missing_at_first: bool = false
 @export var detail_scene: PackedScene = preload("res://presentation/demo/ui/cards/card_detail.tscn")
@@ -172,8 +170,7 @@ func refresh() -> void:
 	_rates = CollectionModel.rates_of(catalog_data)
 	collection = read["data"]
 	actions_enabled = true
-	# Spec economy-split E18: the active run's own pool locks its cards too (the collection may predate the run's start).
-	_show(CollectionModel.entries(_faces, collection, seen.ids, _rates, null, ctx.main.active_run_card_pool()), _note)
+	_show(CollectionModel.entries(_faces, collection, seen.ids, _rates), _note)
 	_finish()
 
 
@@ -233,15 +230,6 @@ func _show(entries: Array[Dictionary], line: String) -> void:
 	_build_tabs()
 	_build_pools()
 	_redraw()
-	var run_line := ""
-	if collection is Dictionary:
-		match str(collection.get("activeRunStatus", "")):
-			"Active":
-				run_line = run_active_text
-			"Verifying":
-				run_line = run_verifying_text
-	%RunLine.text = run_line
-	%RunLine.visible = run_line != ""
 	_say(line)
 	_show_count()
 	var gems := int(collection.get("gems", 0)) if collection is Dictionary else -1
@@ -371,8 +359,6 @@ func _preview(id: String) -> void:
 func status_of(entry: Dictionary) -> String:
 	if entry.get("retired", false):
 		return str(status_texts.get("retired", ""))
-	if entry.get("locked", false):
-		return str(status_texts.get("locked", ""))
 	if entry["state"] == CollectionModel.STATE_MISSING and int(entry.get("craft", 0)) <= 0:
 		return str(status_texts.get("missing_no_rate", ""))   # local mode: no rates
 	var text := str(status_texts.get(entry["state"], ""))
@@ -530,12 +516,12 @@ func _current(generation: int) -> bool:
 	return generation == _generation and is_instance_valid(self) and is_inside_tree()
 
 
-## What the screen shows, for the console and the tests: {page, pages, count, cards: [{id, state, locked, new}], dust, gems,
+## What the screen shows, for the console and the tests: {page, pages, count, cards: [{id, state, new, rarity}], dust, gems,
 ## message, actions}.
 func shown() -> Dictionary:
 	var cards: Array = []
 	for entry in %Page.entries():
-		cards.append({"id": entry["id"], "state": entry["state"], "locked": entry["locked"], "new": entry["new"],
+		cards.append({"id": entry["id"], "state": entry["state"], "new": entry["new"],
 			"rarity": entry["face"].rarity})
 	return {"page": page_index + 1, "pages": CollectionModel.page_count(shown_entries, per_page()), "count": shown_entries.size(),
 		"cards": cards, "dust": int(collection.get("dust", -1)) if collection is Dictionary else -1,

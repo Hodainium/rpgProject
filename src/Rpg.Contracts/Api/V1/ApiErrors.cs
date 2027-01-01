@@ -17,14 +17,14 @@ public static class ApiErrors
     public const int RunAlreadyFinal = 1109;          // 409, extension `finalFact`: an operator reject of a run that has its final fact already (spec economy-split E19)
     public const int RewardRuleInvalid = 1301;        // 400: unknown kind or currency, amount out of range, bad id
     public const int AdminRequired = 1302;            // 403: the economy-admin role is missing
-    public const int RunsInternalRequired = 1305;     // 403: a Runs /internal/** endpoint without its service role, runs-internal or runs-status (spec economy-split E11)
+    public const int RunsInternalRequired = 1305;     // 403: a Runs /internal/** endpoint without the runs-internal role (spec economy-split E11)
     public const int EconomyInternalRequired = 1306;  // 403: an Economy /internal/** endpoint without the economy-internal role (spec economy-split E11)
     public const int ServiceAccountNotAPlayer = 1304; // 403: a service account's token (runs-internal) outside /internal/** (spec economy-split E11)
     public const int RewardTargetUnknown = 1303;      // 404: a cycle reset for a challenge with no rule, or a player that does not exist
     // Spec card-collection 3.1: card economy (plain request errors, not verdicts).
     public const int CardRuleInvalid = 1401;          // 400: bad odds sum, unknown rarity or set, craft cost not above dust value, amount out of range
     public const int InsufficientCurrency = 1402;     // 409: not enough gems (pack) or dust (craft)
-    public const int CardLockedByRun = 1403;          // 409, extensions `runId`, `runStatus`: dust refused by the run lock
+    // 1403 was CardLockedByRun (a dust refused by the run lock, gone with spec remove-run-lock); the number is not used again.
     public const int CardNotCollectible = 1404;       // 400: unknown card, or a core card (cannot be dusted or crafted)
     public const int CardAlreadyOwned = 1405;         // 409: craft of a card already held
     public const int CardNotOwned = 1406;             // 409: dust of a card not held

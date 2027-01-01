@@ -1,1 +1,2 @@
 rpg_economy_payouts_total\{[^}]*result="granted"[^}]*\} [1-9]
+rpg_economy_run_starts_total\{[^}]*result="ok"[^}]*\} 1( |$)

@@ -5,7 +5,7 @@ extends DevCommand
 func _init() -> void:
 	name = "refused"
 	usage = "refused <text> <command ...>"
-	help = "Runs the command and passes only when it fails with a reply containing <text> (a script's way to say 'this must be refused', e.g. refused 1403 dust first). Anything else fails the line."
+	help = "Runs the command and passes only when it fails with a reply containing <text> (a script's way to say 'this must be refused', e.g. refused 1402 craft <card id>). Anything else fails the line."
 	cheat = false
 
 

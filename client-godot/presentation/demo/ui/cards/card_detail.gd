@@ -1,9 +1,9 @@
 ## Spec card-ui 2.2 (Hearthstone's crafting view): the card large on its own stage, its facts, and the crafting bar: Dust (+value)
 ## for an owned card, Create (-cost) for a missing one, a line instead for a core card. Every action goes through the player's
-## CardAccount (one key until the server answers; "Reconnecting…" in the connecting pop-up meanwhile). A card the active run holds
-## opens the run-lock pop-up first: Cancel run abandons it and dusts with the same key; a run being verified says to wait. After
-## every answer the Collection reads the account again (spec account-session 2.3: a 1413 says the account changed; a 1412 is the
-## connecting pop-up's "Use it here"). On the Modal layer, over the Collection; Back or a click beside the card closes it.
+## CardAccount (one key until the server answers; "Reconnecting…" in the connecting pop-up meanwhile). A run in progress changes
+## nothing here (spec remove-run-lock). After every answer the Collection reads the account again (spec account-session 2.3: a
+## 1413 says the account changed; a 1412 is the connecting pop-up's "Use it here"). On the Modal layer, over the Collection; Back
+## or a click beside the card closes it.
 extends UIScreen
 
 ## The flash on a dusted card (a crafted card flashes its rarity's colour).
@@ -21,10 +21,6 @@ extends UIScreen
 @export var create_confirm_text: String = "Create %s for %d dust?"
 @export var create_yes_text: String = "Create"
 @export var cancel_text: String = "Cancel"
-@export var run_lock_text: String = "%s is in your active run. You owned it when the run started, so it can be dusted only after the run ends.\n\nCancel that run to dust it now?"
-@export var cancel_run_text: String = "Cancel run"
-@export var keep_run_text: String = "Keep run"
-@export var verifying_text: String = "Your won run is being verified. You can dust this card after the verdict."
 @export var dusted_text: String = "Dusted: +%d dust."
 @export var created_text: String = "Created: %s is yours."
 @export var not_enough_text: String = "Not enough dust (need %d, have %d)."
@@ -132,13 +128,6 @@ func _dust_total() -> int:
 	return int(collection.collection.get("dust", 0))
 
 
-func _run_status() -> String:
-	if collection == null or not is_instance_valid(collection) or not collection.collection is Dictionary:
-		return ""
-	var status: Variant = collection.collection.get("activeRunStatus")
-	return str(status) if status != null else ""
-
-
 func _dust_pressed() -> void:
 	await dust()
 
@@ -147,24 +136,14 @@ func _create_pressed() -> void:
 	await create()
 
 
-## Spec 2.2: Dust. A card the active run holds opens the run-lock pop-up first (Cancel run → abandon → the same dust with the
-## same key); a run being verified says to wait. Returns the account's answer ({} when nothing was sent).
+## Spec 2.2: Dust asks first. Returns the account's answer ({} when nothing was sent).
 func dust() -> Dictionary:
 	if busy or entry.is_empty() or entry["state"] != CollectionModel.STATE_OWNED or not _actions_enabled():
 		return {}
 	var face: CardFace = entry["face"]
-	var cancel_run := false
-	if entry.get("locked", false):
-		if _run_status() == "Verifying":
-			_say(verifying_text)
-			return {}
-		cancel_run = await ctx.ui.confirm(run_lock_text % face.name, cancel_run_text, keep_run_text)
-		if not cancel_run:
-			return {}
-	elif not await ctx.ui.confirm(dust_confirm_text % [face.name, int(entry["dust"])], dust_yes_text, cancel_text):
+	if not await ctx.ui.confirm(dust_confirm_text % [face.name, int(entry["dust"])], dust_yes_text, cancel_text):
 		return {}
-	var answer := await _act(CardAccount.DUST, cancel_run)
-	return answer
+	return await _act(CardAccount.DUST)
 
 
 ## Spec 2.2: Create. Legendary and Mythic ask first; the button is disabled when the dust is short.
@@ -175,10 +154,10 @@ func create() -> Dictionary:
 	if confirm_create_rarities.has(face.rarity):
 		if not await ctx.ui.confirm(create_confirm_text % [face.name, int(entry["craft"])], create_yes_text, cancel_text):
 			return {}
-	return await _act(CardAccount.CRAFT, false)
+	return await _act(CardAccount.CRAFT)
 
 
-func _act(kind: String, cancel_run: bool) -> Dictionary:
+func _act(kind: String) -> Dictionary:
 	var link: ServerLink = ctx.main.server
 	var account := link.card_account()
 	if account.busy():
@@ -193,27 +172,13 @@ func _act(kind: String, cancel_run: bool) -> Dictionary:
 	if not account.reconnecting.is_connected(_on_reconnecting):
 		account.reconnecting.connect(_on_reconnecting)
 	var answer: Dictionary = await account.run(kind, id)
-	if kind == CardAccount.DUST and CardAccount.code_of(answer) == CardAccount.CARD_LOCKED_BY_RUN:
-		var status := str(answer.get("error", {}).get("runStatus", ""))
-		if status == "Verifying":
-			pass   # said below
-		else:
-			var go := cancel_run
-			if not go:
-				link.end_wait(CardAccount.WAIT_KEY)   # review fix: the connecting pop-up would cover the question and block it
-				go = await _ask_cancel_run(face)
-				if not is_instance_valid(self):
-					return answer
-				link.begin_wait(CardAccount.WAIT_KEY, working_text)
-			if go:
-				answer = await account.cancel_run_and_retry(answer)
 	link.end_wait(CardAccount.WAIT_KEY)
 	if not is_instance_valid(self):
 		return answer
 	var line := _line(kind, answer, face, dust_before)
 	var code := CardAccount.code_of(answer)
-	if not answer.get("ok", false) and not answer.get("given_up", false) and not code in [0, CardAccount.CARD_LOCKED_BY_RUN,
-			CardAccount.RUN_VERIFYING, ServerLink.ACCOUNT_SESSION_REPLACED, ServerLink.ACCOUNT_VERSION_STALE]:
+	if not answer.get("ok", false) and not answer.get("given_up", false) and not code in [0,
+			ServerLink.ACCOUNT_SESSION_REPLACED, ServerLink.ACCOUNT_VERSION_STALE]:
 		link.card_catalog = {}   # review fix: a refusal may mean new rates or a retired card; the refetch reads the catalog too
 	if answer.get("given_up", false):
 		collection.note(gave_up_text, true)
@@ -237,11 +202,6 @@ func _act(kind: String, cancel_run: bool) -> Dictionary:
 	return answer
 
 
-## The run lock the screen did not know about (the collection was stale): the same pop-up, after the server said so.
-func _ask_cancel_run(face: CardFace) -> bool:
-	return await ctx.ui.confirm(run_lock_text % face.name, cancel_run_text, keep_run_text)
-
-
 ## The line under the bar for `answer`.
 func _line(kind: String, answer: Dictionary, face: CardFace, dust_before: int) -> String:
 	if answer.get("ok", false):
@@ -251,13 +211,9 @@ func _line(kind: String, answer: Dictionary, face: CardFace, dust_before: int) -
 		return created_text % face.name
 	if answer.get("given_up", false):
 		return gave_up_text
-	var code := CardAccount.code_of(answer)
-	match code:
+	match CardAccount.code_of(answer):
 		CardAccount.NOT_ENOUGH_CURRENCY:
 			return not_enough_text % [int(entry.get("craft", 0)), maxi(dust_before, 0)]
-		CardAccount.CARD_LOCKED_BY_RUN, CardAccount.RUN_VERIFYING:
-			var status := str(answer.get("error", {}).get("runStatus", "Verifying"))
-			return verifying_text if status == "Verifying" or code == CardAccount.RUN_VERIFYING else ""
 		ServerLink.ACCOUNT_SESSION_REPLACED:
 			return ""   # the connecting pop-up's "opened somewhere else" dialog
 		ServerLink.ACCOUNT_VERSION_STALE:
@@ -279,6 +235,6 @@ func _say(text: String) -> void:
 
 ## What the detail shows (the console and the tests).
 func shown() -> Dictionary:
-	return {"id": id, "state": entry.get("state", ""), "locked": entry.get("locked", false), "core_note": %Note.visible,
+	return {"id": id, "state": entry.get("state", ""), "core_note": %Note.visible,
 		"dust_enabled": %CraftBar.visible and not %DustButton.disabled,
 		"create_enabled": %CraftBar.visible and not %CreateButton.disabled, "message": %Message.text if %Message.visible else ""}
