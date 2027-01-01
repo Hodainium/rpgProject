@@ -5,11 +5,12 @@ Cycle per slice: `/spec` → `/implement` → commit `feat:` → `/sync-spec` �
 
 ## Next up
 The build order from here (user, 2026-11-29; reordered 2026-12-06 and 2026-12-12). The table below is sorted by slice number, not by this order.
-1. **7e `read-optimization`**
-2. **8b `leaderboards`**
-3. **8 `load-and-chaos`**
-4. **9 `ruleset-versioning`**
-5. **10 `cleanup`**
+1. **7e2 `remove-run-lock`**
+2. **7e `read-optimization`** (PR 7, the last one)
+3. **8b `leaderboards`**
+4. **8 `load-and-chaos`**
+5. **9 `ruleset-versioning`**
+6. **10 `cleanup`**
 
 Done since the last reorder: 4l `daily-challenges` (#161), 7 `live-dashboard` (#163, #164, follow-ups #165-#169), 7b
 `data-retention` (#175, #176, #178, #179), 7b2 `apache-kafka` (#183), 7b3 `topic-ids` (#186), 7b4 `api-gateway` (#189, #190), 7c `data-lake` (#196, #198, #199) and
@@ -94,7 +95,8 @@ change log together.
 | 7b4. `api-gateway` | ✅ Done, synced 2026-12-16: PR 1 merged #189 (the gateway on :5000, Runs trimmed and on :5600, the scripts, e2e `runs_slow_start` and `runs_down`; the full e2e batch and a bot run of The Descent through the gateway pass; spec section 8); PR 2 merged #190 (Grafana `gateway.json`, the Overview's gateway tiles, alerts `GatewayDown` and `GatewayUpstreamUnreachable` with promtool tests, the unavailable series created at 0 (D6), the docs; spec section 9) | |
 | 7c. `data-lake` | ↩ Built, then replaced and removed by 7d (2026-12-21): spec #195; PR 1 (the sink: SeaweedFS, Kafka Connect, `tools/lake.sh check`) merged #196 2026-12-18; PR 2 (the restore: `analytics_rebuild.sh --from-lake`) merged #198 2026-12-18; PR 3 (the 30-day retention: `tools/lake.sh expire` / `hold`; 30 days for every other topic too) merged #199 2026-12-19, and `expire` run on the dev stack | |
 | 7d. `tiered-storage` | ✅ Done: PR 1 merged #202 2026-12-21 (`specs/tiered-storage.md` section 9; the spike passed; the dev stack proof 6.4 passed 2026-12-21, the five real fact topics tiered), PR 2 merged #203 (the lake is gone; 9.4), PR 3 merged #204 2026-12-23 (section 10: the store-down alert, a rebuild that can be undone): Kafka's own tiered storage keeps every fact, the last 30 days on the broker's disk and the rest in S3 | 2026-12-23 |
-| 7e. `read-optimization` | 📝 Spec approved 2026-12-26, rewritten and approved again the same day (PR 1: Runs without Redis, the stairs only read); seven PRs, PR 1 (`feat/runs-without-redis`) merged 2026-12-26 (#207), PR 2 (`feat/cheaper-reads`) merged 2026-12-26 (#208), PR 3 (`feat/separate-redis`) merged 2026-12-26 (#209), PR 4 (`feat/catalog-cache`) merged 2026-12-27 (#212), PR 5 (`feat/prompt-per-character`) merged 2026-12-27 (#213), PR 6 (`feat/inbox-counts`) built 2026-12-27 (`specs/read-optimization.md`; it differs from the section below on Challenges, Analytics, the Inbox and `/runs/current`). A slice of its own (user, 2026-12-26; was 8a `redis-per-service`, the first part of 8), built before 8's load runs | |
+| 7e. `read-optimization` | 📝 Spec approved 2026-12-26, rewritten and approved again the same day (PR 1: Runs without Redis, the stairs only read); seven PRs, PR 1 (`feat/runs-without-redis`) merged 2026-12-26 (#207), PR 2 (`feat/cheaper-reads`) merged 2026-12-26 (#208), PR 3 (`feat/separate-redis`) merged 2026-12-26 (#209), PR 4 (`feat/catalog-cache`) merged 2026-12-27 (#212), PR 5 (`feat/prompt-per-character`) merged 2026-12-27 (#213), PR 6 (`feat/inbox-counts`) merged 2026-12-27 (#214), PR 7 (`feat/collection-copy`) after 7e2 (`specs/read-optimization.md`; it differs from the section below on Challenges, Analytics, the Inbox and `/runs/current`). A slice of its own (user, 2026-12-26; was 8a `redis-per-service`, the first part of 8), built before 8's load runs | |
+| 7e2. `remove-run-lock` | 📝 Spec approved (2027-01-01, user: cards can be dusted during a run, because the run plays from its own copy; the lock, its consumer and Economy's call to Runs go; `specs/remove-run-lock.md`), before 7e's PR 7 | |
 | 8b. `leaderboards` | ⬜ Not started (2026-12-26, user: after 7e, before 8's load runs) | |
 | 8. `load-and-chaos` | ⬜ Not started (2026-11-29, user: a first part, the load-test baseline of today's monolith on RabbitMQ, comes before 4i `kafka-jobs`; later the same day folded into 4i `kafka-jobs` (measured 2026-11-30, spec `kafka-jobs` 5.4), so 8 keeps Locust, the full chaos runs and the verifier's scaling: warm processes, Kubernetes or dynamic slots; Redis per service added 2026-12-16, moved to 8a the same day, since 2026-12-26 slice 7e). **Owed from `observability`:** the worker scrape by DNS discovery (O16) and the worker's `TracesNotExported` variant from its step jobs (D22). **Owed from `tiered-storage`:** the time `tools/analytics_rebuild.sh` takes at volume, from S3 | |
 | 9. `ruleset-versioning` | ⬜ Not started | |
@@ -435,6 +437,7 @@ The roadmap is a living plan. Slices can be reordered, split, merged, added or d
   Runs' run summary is write-through with a versioned compare-and-set and a client version token (its verdict and floor
   caches have no reader in play and may go; their endpoints are assessed in 10), the catalogs cache-aside,
   the wallet and owned cards not cached. Replaces the Redis bullet added to 8 earlier the same day.
+- 2027-01-01: slice 7e2 `remove-run-lock` added before 7e's PR 7 (user): a run already has its own copy of the account's cards, so dusting them during a run is allowed. Found while reviewing the collection's stamp.
 - 2026-12-19: 7c `data-lake` merged (#196, #198, #199); every Kafka topic keeps 30 days (user; the plan said 7, for the fact topics only).
   Removed from "Next up", where 8a `redis-per-service` is next.
 - 2026-12-26: slice 8b `leaderboards` added after 8a and before 8 (user): player-facing, inside Challenges. Analytics' boards leave Redis in 8a.
@@ -1292,6 +1295,7 @@ Add a note here whenever one comes up; the slice's spec takes them all.
 - **Analytics' receipts table** (from `data-retention`, 2026-12-14): Analytics' tables already refuse a duplicate fact by
   their natural key (spec `game-analytics` G6), and the saved positions (`data-retention` DR6) cover Kafka's redeliveries,
   so `processed_events` (and its retention rule) could go, with a test per table that a duplicate is dropped.
+- **`POST /api/v1/runs/{id}/abandon`** (from 7e2, 2027-01-01): without the run-lock pop-up only the console's `abandon` command calls it. Keep it, or remove it with its session fence call to Economy.
 - **Runs' two dev-only read endpoints** (from 7e, user 2026-12-16): assess `GET /api/v1/runs/{id}/battles/{seq}` (the
   battle verdict: read only by the dev console's `server` and `wait` commands and the e2e checks since the game watches the
   run summary, spec `run-verify`) and `GET /api/v1/runs/{id}/floors/{n}` (the floor read model, `run-verify` 2.7: no

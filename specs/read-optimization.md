@@ -1,7 +1,7 @@
 # Spec: read-optimization: cheaper player reads, and one Redis per service
 
 Slice 7e (roadmap "Next up"), a slice of its own; until 2026-12-26 it was 8a `redis-per-service`, the first part of 8 `load-and-chaos`. Status: **📝 approved (user, 2026-12-26), rewritten that
-day (Runs without Redis, the stairs only read: PR 1) and approved again. PRs 1 to 5 are merged (#207, #208, #209, 2026-12-26; #212, #213, 2026-12-27); PR 6 is approved and built (2026-12-27); PR 7 is not built. Each PR is approved on its own before its code (section 7).**
+day (Runs without Redis, the stairs only read: PR 1) and approved again. PRs 1 to 6 are merged (#207, #208, #209, 2026-12-26; #212, #213, #214, 2026-12-27); PR 7 is not built and waits for 7e2 `remove-run-lock`. Each PR is approved on its own before its code (section 7).**
 Replaces `economy-split` E17 (Economy's caches in the shared Redis), `run-completion` 3.2 (the summary's change counter), `server-authority` 3.6 and `run-verify` 3.5 (Runs' caches) and when
 `server-authority` 2.1 stores a floor's seed, `settlement-outbox` 2.4 and 3.5 (the wallet's cache and `Recent`) and the gauges of `card-collection`, `pack-shop` and `player-auth` 5 that count every player's rows; changes `player-inbox` I7 (one pop-up per battle and challenge), I9 (the poll's interval).
 
@@ -59,6 +59,8 @@ each. The main menu's inbox poll reads a stored count. Migrations in Runs (one i
 - 2026-12-27, after PR 5's review (user): **PR 6 raises the pop-ups sent at once from 20 to 100** (`InboxStore.MaxPrompts`, as many as one acknowledgement takes). One per character, a first
   full clear with four new characters can earn about 40: with 20, "OK to all (20)" clears half and the rest come at a later poll. Until PR 6 the 20 stays.
 - 2026-12-27, before PR 6's code (user): the stored counts correct themselves at every start of the Inbox (2.8, F19), so going back to an older build and forward again leaves no wrong count.
+- 2027-01-01, before PR 7's code: **the run lock goes first** (user; spec `remove-run-lock`, slice 7e2), so the stamp no longer has to cover a held run (2.10). Its review had found that the stamp missed the lock's time.
+  Three points found in the same review, **for the user to approve with PR 7:** the stamp is read before the data; a 304 gives the copy whose stamp was sent; the limit after a database restore (F20).
 - 2026-12-23: what only dev tools or tests read is not cached (RS8).
 - 2026-12-26: the stairs (RS14), Analytics off Redis (RS15), the wallet's history out and no wallet cache (RS16, RS3), no Redis for Challenges (RS2), no
   cache for `/runs/current` (RS7), the `reads` bucket (RS10), the inbox's stored counts, slower poll and `MailTotal` (RS17-RS19), the pack count (RS20), the whole-table counts (RS21), two indexes (RS22, RS23), one pop-up per character (RS24),
@@ -204,12 +206,14 @@ holds the one character. A prompt from before this change that counts several ch
 ```
 login          POST session → the collection with its stamp → ServerLink keeps it
 a card screen  GET /api/v1/cards/collection, If-None-Match: "<stamp>"
-Economy        one snapshot: account version, held run and its status, catalog revision → the stamp
+Economy        one snapshot: account version and catalog revision, one query → the stamp
                equal → 304, no body            → the game uses its copy
                else  → the full read in the same snapshot, 200 with the new stamp → replaces the copy
 ```
-- **The stamp** is `{format}-{playerId}-{accountVersion}-{runId or 0}-{status}-{catalogRevision}`; the game never reads it. The run covers `lockedByRunId`; the
+- **The stamp** is `{format}-{playerId}-{accountVersion}-{catalogRevision}`; the game never reads it. Every change to cards, packs, pity, gems or dust raises the account version; the
   catalog revision (PR 4) covers retired packs, held refunds and which pity counters are listed. `format` is a constant, raised when the response changes shape.
+- **The stamp is read before the data.** The login's read is not one snapshot (a reward can commit in the middle of it), so the stamp may be older than the data, never newer: the worst case is one full read too many.
+- **A 304 gives the copy whose stamp was sent**, kept by that request: a new session may replace the copy meanwhile.
 - **The game asks every time**, so a copy is never shown unchecked; if the request fails, the screen reports it as today.
 - One copy, in memory only, inside `get_collection()`, so no screen changes. Callers get their own duplicate. It is dropped at sign-out, on an account
   change and when a new session replaces it. A 304 also sets the account version, from the copy.
@@ -323,6 +327,7 @@ letters:** N/A, no queue or topic is added.
 | F13 | A verdict, abandon or reject lands while the stairs request reads | One statement decides, so one snapshot of the run: either answer was true at that moment | `Stairs_TakeNoLock`: answered while another transaction holds the run's row |
 | F14 | Two changes to one player's inbox at the same time | The second waits for the first, then counts again: the stored counts equal the rows | `ConcurrentChanges_CountsEqualTheRows` |
 | F19 | An older Inbox build, or SQL by hand, changed rows without counting them | The next start corrects every wrong count. An older build that runs beside the new one is not covered until then, so the old Inbox is stopped before the new one starts (as `dev_stack.sh` does) | `AStart_CorrectsWrongCounts_AndLeavesRightOnes` |
+| F20 | Economy's database is restored to an earlier point while a game stays open | The account can reach the same version again with other contents, so an old stamp may fit: the game shows the old collection until the next change, session or restart. Accepted, nothing is built for it | None |
 | F17 | A change to the collection that the stamp misses | The player would see an old collection until the next change | `Collection_EveryChange_ChangesTheStamp`: every writer of 2.10's rows; the collections with and without the stamp are equal |
 
 Scenarios 2, 3, 5 and 7 are not changed by this slice, and their tests must still pass. Scenario 5's verdict stays a verdict with
@@ -359,7 +364,7 @@ Scenarios 2, 3, 5 and 7 are not changed by this slice, and their tests must stil
 - **Counts (RS21):** the three metrics are gone from `/metrics`, `economy.json` and `identity.json`; `CardCollectionTests` no longer reads one.
 - **Indexes (RS22, RS23):** a pin on their definitions, and that `pack_openings_player` is gone; the existing pity and dead-letter tests must pass unchanged.
 - **Pop-ups per character (RS24):** a party of four with one mark already earned gives three prompts, each with its character and gems; the same facts again, or split over two batches, give the same three; an old summed prompt still shows; `InboxWords` names the boss and the character, and falls back to the id for a character it does not know.
-- **Collection (RS25):** F17 over a purchase, opening, craft, dust, gem payout, challenge grant, gift, refund, held refund, run lock, its status change and release, and a published or retired pack; an unchanged account gives 304 with no body and only the stamp's query; another player's stamp gives 200; the client reuses its copy on 304, a caller changing its duplicate leaves the copy alone, sign-out and an account change drop it.
+- **Collection (RS25):** F17 over a purchase, opening, craft, dust, gem payout, challenge grant, gift, refund, held refund, and a published or retired pack; a reward that commits during a login's read gives a stamp that no longer fits; an unchanged account gives 304 with no body and only the stamp's query; another player's stamp gives 200; the client reuses its copy on 304, a caller changing its duplicate leaves the copy alone, sign-out and an account change drop it.
 - **Wallet (RS16):** `GET /wallet` answers with no ledger read; `/wallet/ledger` returns only the caller's rows, newest first; the wallet golden and the console commands' tests follow.
 - **`Rpg.Inbox.Tests`:** a table test over every change of 2.8: the version rises and the stored counts equal a fresh count; F14; the poll reads only `inbox_counts`; `/inbox/prompts` returns only the caller's; two batches over the same players in opposite order both commit; the migration's fill; the retention job; the summary golden without `MailTotal`.
 - **Godot, the poll:** `test_inbox`: 15 s, then 60 s after 2 min, 15 s again on return; pop-ups are loaded once per version, again after a failed load, and never at 0; one whose acknowledgement failed shows again; the console reads the total from the mail list.
@@ -389,6 +394,6 @@ Approving this spec, or an earlier PR, does not approve the next one. A PR the u
 
 Each PR updates the docs it makes stale (system map, README, the `CLAUDE.md` rows and its Redis bullet). In PR 2, Economy is deployed before the client (RS20). PR 1 needs no
 client update: an older game works with it, and reverting it is safe (the old stairs find the row stored, or insert it). Deploying it needs no run waiting at the stairs (2.6). PR 4 needs PR 3 (the shared connection), and the old Economy stopped before the new one starts (as `dev_stack.sh` does): a publish by the old build raises no revision,
-and PR 7 needs PR 4 (`catalog_revision`). PRs 1, 2, 5 and 6 need none, but 5 goes before 6.
+and PR 7 needs PR 4 (`catalog_revision`) and slice 7e2 `remove-run-lock`. PRs 1, 2, 5 and 6 need none, but 5 goes before 6.
 
 **Out of scope:** a player-facing leaderboard (roadmap 8b); Redis Cluster, Sentinel or replicas; TLS and passwords (127.0.0.1 only, as today); the collection in Redis (RS25); lock-free Postgres writes in Economy (offered, not chosen, user 2026-12-23).
