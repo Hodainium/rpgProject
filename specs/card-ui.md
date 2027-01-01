@@ -7,6 +7,9 @@ theme), `specs/vfx-framework.md` (`FxStage`, `FxDefinition`, the shader library)
 card shows) and the roadmap entry "5b. `card-ui`" (its look-and-feel list is the requirement). References: `H:\assets\references\hearthstone\`
 (collection, crafting, pack opening) and `H:\assets\references\mtg\` (frames), for layout and feel only; every asset stays our own.
 
+> **Replaced by `specs/remove-run-lock.md` (7e2, 2027-01-01):** the run-lock pop-up, the "In your run" chip and the Collection's run lines are gone. Dust asks the same question
+> for every card; `CardAccount` has no 1403 path. Mentions of a locked card below are history.
+
 Card look proposals (HTML mock-up on real demo cards): https://claude.ai/artifact/2SkXB9fTueuDnjqeHp2jcu.
 **Approved screen prototype** (user, 2026-11-15: "I really like the UI you provided, let's go with it"): the clickable Collection,
 card detail, Shop and Open packs at https://claude.ai/artifact/8puWhAr32ANzuqYSBgWfDZ; the Godot screens follow its layout and
@@ -28,9 +31,9 @@ through console commands. This slice makes it a player feature, in Hearthstone's
    one icon pick, a new character one portrait run.
 2. **Collection** (Hearthstone's collection viewer): a 10-card page (5 x 2 with wide gaps, so a hovered card at the edge still has room; it was 4 x 2
    with a side window until the playtest of 2026-11-18 removed the side window: the owned count sits beside the card count) on a 3D stage, page turning, filters (set, kind, rarity,
-   room pool, owned / missing, search), owned / missing / locked / NEW states, the dust and gem totals.
+   room pool, owned / missing, search), owned / missing / NEW states, the dust and gem totals.
 3. **Card detail with craft and dust** (Hearthstone's crafting view): the card large, its facts, Dust (+value) and Create (-cost),
-   and the run-lock pop-up that offers to cancel the active run (409 1403) or says to wait for the verdict (Verifying).
+   whether or not a run is in progress (the run-lock pop-up is gone: `remove-run-lock`).
 4. **Shop** (user, 2026-11-15: "just like in Hearthstone there is a separate buy menu"): packs are **bought** with gems in a Shop
    screen (Buy 1, Buy 5, the odds), and wait **unopened** in the account. The server half (pack inventory, the buy endpoint, open
    spending an owned pack) is its own slice, **5b0 `pack-shop`** (`specs/pack-shop.md`), built and merged before this one.
@@ -91,11 +94,6 @@ click a card → CardDetail (Modal layer): the card large on the stage, facts wi
   Dust  (owned, not core):      UIManager.confirm("Dust Frost Lantern for 100 dust?")
                                 → CardAccount.run(DUST, card) ─▶ POST /cards/{id}/dust {requestKey}
         200        → dust total animates up, the card ghosts (missing), the bar's +/- swap, collection refetched
-        409 1403   → runStatus Active:    confirm("Frost Lantern is in your active run (floor 4). Cancel that run to dust it?",
-                                                  "Cancel run", "Keep run")
-                                          yes → ServerLink.abandon_run(runId) → release_cancelled(runId) → the same dust
-                                                re-sent with the SAME key (a refusal stores nothing under the key, slice 5 2.3)
-                     runStatus Verifying: message "Your won run is being verified. You can dust this card after the verdict."
         409 1406 / 400 1404 → the collection was stale: refetch, show the server's line
   Create (missing, collectible): no pop-up below Legendary; Legendary and Mythic confirm with the cost
                                 → CardAccount.run(CRAFT, card) ─▶ POST /cards/{id}/craft {requestKey}
@@ -104,8 +102,7 @@ click a card → CardDetail (Modal layer): the card large on the stage, facts wi
                      collection said so, so this only happens on a stale total
         409 1405   → stale: refetch
 ```
-Core cards show "Core: every account owns it" in place of the bar. A card locked by the run shows the padlock and its Dust button
-still works (the pop-up is the way out, as slice 5 decided).
+Core cards show "Core: every account owns it" in place of the bar.
 
 ### 2.3a Buying packs (Shop)
 
@@ -214,7 +211,7 @@ that way is already in the collection without its reveal (Hearthstone's behaviou
 out of this slice). The rare case it leaves open: a request the server receives only after the crash and a second buy pressed
 after the restart are two purchases, each of them paid and shown.
 
-A 1403 refusal keeps the key for the retry after the cancel, since the server stored nothing under it. One action at a time per
+One action at a time per
 player is the server's rule too (the account advisory lock), so a single slot is enough. The account and its key belong to one
 `ServerLink`: connecting to another server or player makes a new one.
 
@@ -307,7 +304,7 @@ corrupted outline `#e040fb` (the magenta of 5b2). Slice 5b2 reads `CardStyle.rar
 | `PackStage` (Control) | the reveal stage (2.4): socket, wait, burst, fan, tells on hover, flips, labels, Done; focusable 2D slots own input and focus (one fixed order for arrows and the d-pad); its voices outlive it and fade |
 | `CardBackView`, `CardPack3D` | the card back drawn in code; the 3D foil pack (also inside `CardPackView` when `solid`) |
 | `UICountUp` (`game/ui/`) | a total that counts to its new value (gems, dust), shared by the Shop, the Collection and Open packs |
-| `CardAccount` | the single account action in flight (2.5) over `ServerLink`, its in-memory key, `run(kind, target)`, the retry until answered with `reconnecting` / `reconnected`, `give_up()`, the 1403 cancel path |
+| `CardAccount` | the single account action in flight (2.5) over `ServerLink`, its in-memory key, `run(kind, target)`, the retry until answered with `reconnecting` / `reconnected`, `give_up()` |
 | `CardSeen` | the per-player NEW set, `user://saves/<player>/cards_seen.json` (ids seen in the collection); a card is NEW until shown in the detail or hovered for 0.5 s |
 | ~~`CardFaceCache`~~ | **dropped (user, 2026-11-18):** no cache. Card faces render **on demand, live**: each visible `CardView3D` renders its face scene into its **own `SubViewport`** (a still face, Common / Rare / Epic: `UPDATE_ONCE`; a face with looping layers, Legendary / Mythic / corrupted: `UPDATE_ALWAYS`), freed with the view when the page changes. The viewport is sized to the card's size on screen (`render_scale`, capped) with a margin for the corrupted glow. Measured on a full page of 8 Mythics (`cardui bench`, section 6); a cache of still faces comes back only if those numbers say so |
 | `CardView3D` (Node3D) | a thin card quad: the live face texture on the front (unshaded, so the face's colours stay as approved), the card back (`show_back`, `CardBackView`), hover tilt toward the cursor with a moving glare, lift, a missing card ghosted (grey and blue, `card_view.gdshader`), a rarity flash after a craft, `flip(seconds, lift)`; built on `FxStage.world_root` |
@@ -393,9 +390,9 @@ lights and effects are presentation data the user can tune.
 | 2 | The response is lost after the server committed (a drop) | The reconnect re-sends the same key and gets the stored response: the same five cards, revealed once, no second charge (acceptance 2) | `test_card_ui::test_lost_open_replays_same_cards` (fake bridge: commit, drop, replay); e2e `card_ui_replay` |
 | 3 | No answer, 5xx, 429 | The connecting pop-up ("Reconnecting…") blocks the game and the action is retried with the same key until the server answers; it offers **Go offline** beneath its window (local mode, back to the main menu) | `test_card_ui::test_retry_keeps_key_through_server_errors`, `test_card_ui::test_give_up_settles_at_once_and_ignores_a_late_answer`, `test_card_ui::test_reconnect_caps_a_long_retry_after`, `test_card_ui::test_shop_reconnects_until_the_buy_is_answered`, `test_card_ui::test_shop_stop_waiting_shows_the_server_state`, `test_card_ui::test_go_offline_returns_to_the_main_menu_in_local_mode`, `test_card_ui::test_go_online_retries_behind_the_pop_up_until_it_answers`, `test_card_ui::test_go_offline_while_going_online_stays_local` |
 | 3b | The app crashes or quits mid-action | Nothing is stored and nothing re-sent; the screens show the server's state on the next start | `test_card_ui::test_no_resume_after_restart` |
-| 4 | Dust refused by the run lock, Active | The pop-up; Cancel run → abandon → `release_cancelled` → the same key re-sent → dusted | `test_card_ui::test_dust_cancel_run_path`; e2e `card_ui_run_lock` |
-| 5 | Dust refused, run Verifying | The wait message; nothing else | `test_card_ui::test_dust_verifying_message` |
-| 6 | Abandon refused (1410, the run turned Verifying meanwhile) | The wait message; the dust is not retried | same test, second case |
+| 4 | (**Removed by 7e2**: the dust succeeds, `test_card_ui::test_dust_a_card_of_the_loaded_run`, e2e `card_ui_run_dust`) Was: dust refused by the run lock, Active | The pop-up; Cancel run → abandon → `release_cancelled` → the same key re-sent → dusted | `test_card_ui::test_dust_cancel_run_path`; e2e `card_ui_run_lock` |
+| 5 | (**Removed by 7e2**) Was: dust refused, run Verifying | The wait message; nothing else | `test_card_ui::test_dust_verifying_message` |
+| 6 | (**Removed by 7e2**) Was: abandon refused (1410, the run turned Verifying meanwhile) | The wait message; the dust is not retried | same test, second case |
 | 7 | Stale collection (1402, 1404, 1405, 1406) | The server's line in the message bar, the refused sound, the collection refetched | Shop (built): `test_card_ui::test_shop_refusals_show_the_line_and_refetch`; Collection and detail (built 2026-11-18): `test_card_ui::test_stale_refusals_refetch` (1413 and 1402) |
 | 8 | Pack retired (1408) | Message, pack list refetched | `test_card_ui::test_pack_unavailable` |
 | 9 | Key reused (1407; a bug) | Treated as a refusal: the key is forgotten, an error is logged with `push_error` (deliberate logging, which never fails a test: only a 1407 the test caused itself; user 2026-11-18) | `test_card_ui::test_key_reused_is_an_error` |
@@ -423,8 +420,7 @@ content):
 - `CardFaces`: every fixture card gets a face; type lines (passive, usable with cooldown, consumable, equipment slot, food, character
   role) in the `<Kind> — <subtype>` form; the portrait or icon chosen; the element resolution order (override, rules, abilities, default) and the character tie
   rule; corrupted; a golden JSON of the fixture faces (`tests/fixtures/golden/cards/faces.json`, recorded with `--update-goldens`).
-- `CollectionModel`: each filter alone and combined, the sort, paging (8 a page, last page short), states incl. locked by run (from
-  `lockedByRunId`), NEW from the seen set, local mode (core + local pool, no wallet).
+- `CollectionModel`: each filter alone and combined, the sort, paging (8 a page, last page short), states, NEW from the seen set, local mode (core + local pool, no wallet).
 - `PackReveal`: five slots from a fixture response, tiers, pity ribbon, duplicate dust, NEW only for cards not owned before the
   open, reveal order, reveal all, done.
 - `CardAccount` over the fake bridge of `test_cards`: the cases of section 4 (1 to 9).
@@ -457,8 +453,8 @@ content):
 **End to end** (`tools/e2e.sh`, `#! cards`, the real demo catalog, real Godot headless through `dev_run --server`):
 - `card_ui_open`: `cardui open packs`, `cardui pack descent`, `cardui reveal all`, `expect` gems down by the price, five cards,
   dust up by the duplicates; `cardui open collection` shows the new cards.
-- `card_ui_run_lock`: start a run, `cardui open detail <owned card>`, dust → the pop-up answered "Cancel run" by script (`ui press`),
-  the run Abandoned, the card dusted, one `card_ledger` row (`.sql` check).
+- `card_ui_run_dust` (was `card_ui_run_lock`, 7e2): start a run, Save and quit, dust an owned card from its detail (the pop-up answered
+  "Dust" by script), then the run continues and is verified.
 - `card_ui_replay`: the control folder's `server-stop` right after the open's commit is not timeable, so the scenario stops the
   server before the open, waits until the account reconnects, restarts the server: the open goes through
   once, with the key it started with (`account_requests` has one row, `rpg_account_request_replays_total` unchanged); the

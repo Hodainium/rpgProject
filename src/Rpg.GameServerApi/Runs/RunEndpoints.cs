@@ -49,7 +49,7 @@ public static class RunEndpoints
 
         Activity.Current?.SetTag("rpg.account_session", request.Session);
         // Spec economy-split 4a (open item): a previous run still waiting for its verdict refuses the start before Economy is
-        // asked, so its run lock is never replaced by a start that cannot happen.
+        // asked, so a start that cannot happen costs it nothing.
         if (await store.InProgressAsync(player.Id, ct) is { Status: RunStatus.Verifying } verifying)
         {
             // A replaced session still hears 1412 first, as before the split (review): the fence only checks, it writes nothing.
@@ -66,12 +66,12 @@ public static class RunEndpoints
         }
 
         // Spec economy-split E7: Economy answers before the run exists, in one transaction under the account lock: the session
-        // fence (1412), the party's ownership (1409), the card pool and the run lock. The run id is made here (UUIDv7: Economy
+        // fence (1412), the party's ownership (1409) and the card pool. The run id is made here (UUIDv7: StartAsync
         // orders one player's starts by it).
         var now = clock.GetUtcNow();
         var runId = Guid.CreateVersion7(now);
-        // Bounded by Economy:Timeout only, never by the client going away (review round 3): Economy may commit the lock, and the
-        // run must then be written below.
+        // Bounded by Economy:Timeout only, never by the client going away (review round 3): a start Economy accepted
+        // is written below.
         var call = await economy.StartRunAsync(player.Id,
             new RunStartCheckRequest(runId, request.Session!.Value, request.CharacterIds, player.Name), CancellationToken.None);
         switch (call.Outcome)
@@ -90,11 +90,9 @@ public static class RunEndpoints
                 return EconomyUnavailable(context);
         }
 
-        // Runs' own transaction. Should it fail, Economy holds an orphan lock: replaced by the next start, or dropped by a dust's
-        // on-demand check (E8, F12).
-        // Not cancelled by the client going away (review): Economy has already locked this run id, so the run is written whatever
-        // the connection does; the client finds it as the current run. Bounded by Economy:RunWriteTimeout instead (E8, user
-        // 2026-12-07): past it nothing is written, and Economy may treat the lock as an orphan once it is older than its grace.
+        // Runs' own transaction. Should it fail, nothing is left in Economy (spec remove-run-lock RL4).
+        // Not cancelled by the client going away (review): the run is written whatever the connection does, and the client finds it
+        // as the current run. Bounded by Economy:RunWriteTimeout instead (user 2026-12-07): past it nothing is written.
         StartResult result;
         using (var writeLimit = new CancellationTokenSource(economyOptions.Value.RunWriteTimeout))
         {
@@ -117,8 +115,7 @@ public static class RunEndpoints
 
         if (result.Outcome == StartOutcome.Superseded)
         {
-            // A newer start committed first (review): this one is stale and must not abandon the newer run. Economy keeps one lock
-            // per run (E8), so the lock this call added is an orphan the dust's check drops.
+            // A newer start committed first (review): this one is stale and must not abandon the newer run.
             metrics.RunStart("superseded");
             return Conflict(ApiErrors.RunStartSuperseded, "Run start superseded", "A newer run start of this player came first.");
         }

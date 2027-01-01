@@ -133,7 +133,7 @@ public sealed class FactWatermark<THandler>(FactConsumerSettings<THandler> setti
 /// <summary>
 /// A consumer group's watermark as its handler sees it (spec data-retention DR6): <see cref="FactWatermark{THandler}"/>, registered
 /// by <see cref="FactConsumerServices.AddFactConsumer{THandler}"/> and passed by the host with each batch. Not generic, so a handler
-/// class shared by two groups (Economy's payouts and run locks, the Inbox's two groups) gets the one of the group it is hosted in.
+/// class shared by two groups (the Inbox's two groups) gets the one of the group it is hosted in.
 /// </summary>
 public interface IFactWatermark
 {

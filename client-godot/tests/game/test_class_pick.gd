@@ -65,7 +65,7 @@ func _open(game: GameMain) -> UIScreen:
 
 func _collection(owned: Array) -> Dictionary:
 	return {"owned": owned.map(func(id: String) -> Dictionary: return {"cardId": id, "count": 1}), "gems": 0, "dust": 0,
-		"accountVersion": 3, "activeRunId": null, "activeRunStatus": null, "pity": [], "ownedPacks": []}
+		"accountVersion": 3, "pity": [], "ownedPacks": []}
 
 
 func _catalog() -> Dictionary:

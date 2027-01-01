@@ -433,15 +433,13 @@ run_scenario() {  # <name> <index 1-15>
 		"ReverseProxy__Clusters__economy__Destinations__main__Address=http://127.0.0.1:$eport"
 		"ReverseProxy__Clusters__inbox__Destinations__main__Address=http://127.0.0.1:$iport"
 		"ReverseProxy__Clusters__challenges__Destinations__main__Address=http://127.0.0.1:$cport")
-	# Spec economy-split PR 4b: the Economy service of the scenario (its own database; the server for its orphan check).
+	# Spec economy-split PR 4b: the Economy service of the scenario (its own database; it calls no other service).
 	local -a economy_env=(ASPNETCORE_ENVIRONMENT=Development "Urls=http://127.0.0.1:$eport"
 		"ConnectionStrings__Economy=Host=127.0.0.1;Port=5434;Database=$db;Username=economy;Password=$ECONOMY_POSTGRES_PASSWORD"
 		"ConnectionStrings__Redis=127.0.0.1:6380,abortConnect=false,defaultDatabase=$index"
 		Kafka__BootstrapServers=127.0.0.1:19092 "Kafka__TopicPrefix=$prefix" Kafka__Partitions=4 Kafka__RetryPartitions=2 Kafka__VerdictPartitions=4
 		Kafka__FactPartitions=2 Kafka__FactDeadLetterPartitions=1
-		"Auth__Authority=$authority" Auth__RequireHttpsMetadata=false
-		"Runs__BaseUrl=http://127.0.0.1:$rport" "Runs__TokenEndpoint=$authority/protocol/openid-connect/token" Runs__ClientId=rpg-economy
-		Runs__ClientSecret=rpg-economy-secret-not-for-production)
+		"Auth__Authority=$authority" Auth__RequireHttpsMetadata=false)
 	# Spec economy-rewards: what a boss pays is a rule of Economy's. Every scenario starts with the fixtures' three bosses at
 	# 10 gems (the old flat amount); a scenario changes them through the admin path (the console's `server reward boss <boss> <amounts>`).
 	local boss_n=0 boss
@@ -538,9 +536,12 @@ run_scenario() {  # <name> <index 1-15>
 	}
 	stop_analytics() { [[ -s $analytics_pid_file ]] && kill_tree "$(cat "$analytics_pid_file")"; : > "$analytics_pid_file"; }
 	# Spec card-collection: "#! cards" gives Economy the real catalog and seed files (use it with "#! content real": the catalog is
-	# the demo content's). Without it Economy has no catalog: a run start gets no pool (fixture content, as before the split).
+	# the demo content's; a scenario's own <scenario>.card-catalog.json beside it replaces it, for fixture content: spec
+	# remove-run-lock 6). Without it Economy has no catalog: a run start gets no pool (fixture content, as before the split).
 	if (( cards )); then
-		economy_env+=("Cards__CatalogFile=$(win "$root/infra/economy/card_catalog.json")" "Cards__SeedFile=$(win "$root/infra/economy/card_economy.json")")
+		local card_catalog="$root/infra/economy/card_catalog.json"
+		[[ -f $scenarios_dir/$name.card-catalog.json ]] && card_catalog="$scenarios_dir/$name.card-catalog.json"
+		economy_env+=("Cards__CatalogFile=$(win "$card_catalog")" "Cards__SeedFile=$(win "$root/infra/economy/card_economy.json")")
 	fi
 	start_economy() {
 		(cd "$economy_dir" && exec env "${economy_env[@]}" dotnet Rpg.EconomyApi.dll >> "$dir/economy.log" 2>&1) &
@@ -989,7 +990,7 @@ run_scenario() {  # <name> <index 1-15>
 		# A killed static member stays in its group until the session timeout (10 s): retry the delete past it.
 		local gone=0 group_tries
 		local -a groups=("${prefix}rpg-verifier" "${prefix}rpg-verifier-retry" "${prefix}rpg-runs-verdicts" "${prefix}rpg-economy-runs"
-			"${prefix}rpg-economy-locks" "${prefix}rpg-economy-grants")   # rpg-economy-grants: spec challenges, in every scenario
+			"${prefix}rpg-economy-grants")   # rpg-economy-grants: spec challenges, in every scenario
 		(( inbox )) && groups+=("${prefix}rpg-inbox-economy" "${prefix}rpg-inbox-challenges")
 		(( challenges )) && groups+=("${prefix}rpg-challenges")
 		for group_tries in $(seq 1 30); do

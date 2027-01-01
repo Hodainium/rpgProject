@@ -77,7 +77,7 @@ public class CopyTests(StackFixture stack)
     }
 
     /// <summary>Two players with packs bought and opened, a reward, a pending row (0021's), a processed fact and an Active run.</summary>
-    private static async Task<(Guid Playing, Guid Idle, Guid RunId)> FillAsync(NpgsqlDataSource runs)
+    private static async Task<(Guid Playing, Guid Idle)> FillAsync(NpgsqlDataSource runs)
     {
         // Today's store fills the old database, and it raises a revision that never existed there (spec read-optimization 2.4).
         await ExecAsync(runs, "CREATE TABLE IF NOT EXISTS catalog_revision (id int PRIMARY KEY, revision bigint NOT NULL)");
@@ -108,24 +108,23 @@ public class CopyTests(StackFixture stack)
             "INSERT INTO wallet_ledger (player_id, currency, delta, reason, ref_battle_id, idempotency_key, status) VALUES ($1, 'gems', 7, 'reward', 'b2', 'k-pending', 'pending')",
             idle);
         await ExecAsync(runs, "INSERT INTO economy_processed_events (event_id, group_name) VALUES ($1, 'rpg-economy-runs')", Guid.NewGuid());
-        var runId = Guid.NewGuid();
         await ExecAsync(runs,
             """
             INSERT INTO runs (run_id, player_id, ruleset_version, run_structure_id, character_ids, status, started_at, card_pool, unlocked_characters)
             VALUES ($1, $2, 'r', 'run.the_descent', ARRAY['hero.a'], 'Active', now() - interval '5 minutes', '["item.core1"]', '["hero.a"]')
-            """, runId, playing);
+            """, Guid.NewGuid(), playing);
         await ExecAsync(runs,
             "INSERT INTO runs (run_id, player_id, ruleset_version, run_structure_id, character_ids, status, started_at, ended_at) VALUES ($1, $2, 'r', 'run.the_descent', ARRAY['hero.a'], 'Won', now() - interval '1 day', now())",
             Guid.NewGuid(), idle);
-        return (playing, idle, runId);
+        return (playing, idle);
     }
 
-    /// <summary>Every row, the money's sums and the run locks copied; pending rows left out; the ids continue after the copied ones.</summary>
+    /// <summary>Every row, and the money's sums copied; pending rows left out; the ids continue after the copied ones.</summary>
     [Fact]
-    public async Task Copy_CopiesEverything_ChecksTheSums_AndLocksRunsInProgress()
+    public async Task Copy_CopiesEverything_AndChecksTheSums()
     {
         await using var runs = await RunsDatabaseAsync();
-        var (playing, idle, runId) = await FillAsync(runs);
+        var (_, idle) = await FillAsync(runs);
         await using var factory = await EconomyFactory.CreateAsync(stack);
         var source = runs.ConnectionString;
 
@@ -143,9 +142,6 @@ public class CopyTests(StackFixture stack)
             await factory.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger"));
         Assert.Equal(0L, await factory.ScalarAsync<long>("SELECT count(*) FROM wallet_ledger WHERE idempotency_key = 'k-pending'"));
         Assert.Equal(await CountAsync(runs, "SELECT sum(gems) FROM wallets"), report.Gems);
-        Assert.Equal(1, report.RunLocks);
-        Assert.Equal(runId, await factory.ScalarAsync<Guid>("SELECT run_id FROM run_locks WHERE player_id = $1 AND ended_at IS NULL AND started_seen_at IS NOT NULL", playing));
-        Assert.Equal(0L, await factory.ScalarAsync<long>("SELECT count(*) FROM run_locks WHERE player_id = $1", idle));
         Assert.True(await factory.ScalarAsync<bool>("SELECT source_counts IS NOT NULL FROM economy_cutover WHERE id = 1"));
         // PR 6: the copy confirms itself in the Runs database, so Runs' migration 0023 may drop the tables.
         Assert.Equal(1L, await CountAsync(runs,
@@ -243,7 +239,7 @@ public class CopyTests(StackFixture stack)
     private async Task<(NpgsqlDataSource Runs, EconomyFactory Economy, Guid Playing, Guid Idle)> CopiedBeforeTheMarkerAsync()
     {
         var runs = await RunsDatabaseAsync();
-        var (playing, idle, _) = await FillAsync(runs);
+        var (playing, idle) = await FillAsync(runs);
         var factory = await EconomyFactory.CreateAsync(stack);
         await CopyCommand.RunAsync(runs.ConnectionString, factory.Data, factory.Services.GetRequiredService<EconomyMigrations>(),
             TimeProvider.System, NullLogger.Instance, Ct);

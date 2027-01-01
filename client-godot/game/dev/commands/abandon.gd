@@ -1,11 +1,11 @@
-## Spec card-collection 2.3: cancels the active run on the server (the path the dust pop-up offers).
+## Spec card-collection 2.3: cancels the active run on the server.
 extends DevCommand
 
 
 func _init() -> void:
 	name = "abandon"
 	usage = "abandon [run id]"
-	help = "Server mode. Cancels the player's active run (abandoned, not a death), which frees the cards it locked. Without an id: the run on screen. A won run waiting for its verdict can't be cancelled (1410)."
+	help = "Server mode. Cancels the player's active run (abandoned, not a death). Without an id: the run on screen. A won run waiting for its verdict can't be cancelled (1410)."
 	cheat = false
 
 

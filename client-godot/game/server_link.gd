@@ -373,8 +373,8 @@ func get_unopened_packs() -> Dictionary:
 	return await _request("GetUnopenedPacks", [])
 
 
-## GET /api/v1/cards/collection: data = CollectionResponse {owned, gems, dust, accountVersion, activeRunId, activeRunStatus,
-## pity, ownedPacks} (ownedPacks: the unopened packs per type, spec pack-shop 2.3). A full read: the account version it carries
+## GET /api/v1/cards/collection: data = CollectionResponse {owned, gems, dust, accountVersion, pity,
+## ownedPacks} (ownedPacks: the unopened packs per type, spec pack-shop 2.3). A full read: the account version it carries
 ## is the one the screen now shows (spec account-session 2.3).
 func get_collection() -> Dictionary:
 	var result := await _request("GetCollection", [])
@@ -409,7 +409,7 @@ func buy_pack(pack_id: String, count: int, key: String, fence: Dictionary = {}) 
 	return await _decision("BuyPack", pack_id, {"requestKey": key, "count": count}, fence)
 
 
-## POST /api/v1/cards/{cardId}/dust: data = DustResponse; a 409 1403 names the run that holds the card (error.runId, error.runStatus).
+## POST /api/v1/cards/{cardId}/dust: data = DustResponse. A run in progress does not matter (spec remove-run-lock).
 func dust_card(card_id: String, key: String, fence: Dictionary = {}) -> Dictionary:
 	return await _decision("DustCard", card_id, {"requestKey": key}, fence)
 
@@ -419,7 +419,7 @@ func craft_card(card_id: String, key: String, fence: Dictionary = {}) -> Diction
 	return await _decision("CraftCard", card_id, {"requestKey": key}, fence)
 
 
-## POST /api/v1/runs/{runId}/abandon: cancels the Active run (the dust pop-up's path); data null. Fenced by the session.
+## POST /api/v1/runs/{runId}/abandon: cancels the Active run; data null. Fenced by the session.
 func abandon_run(run_id: String) -> Dictionary:
 	var fenced := await _fenced()
 	if not fenced.is_empty():
@@ -694,11 +694,10 @@ func newest_wait_key() -> StringName:
 
 
 static func describe_collection(collection: Dictionary) -> String:
-	var lines := PackedStringArray(["gems %d, dust %d, %d collected card(s)%s" % [int(collection.get("gems", 0)),
-		int(collection.get("dust", 0)), collection.get("owned", []).size(),
-		" (run %s %s)" % [collection["activeRunId"], collection.get("activeRunStatus", "")] if collection.get("activeRunId") != null else ""]])
+	var lines := PackedStringArray(["gems %d, dust %d, %d collected card(s)" % [int(collection.get("gems", 0)),
+		int(collection.get("dust", 0)), collection.get("owned", []).size()]])
 	for entry in collection.get("owned", []):
-		lines.append("  %s%s" % [entry["cardId"], "  [locked by the run]" if entry.get("lockedByRunId") != null else ""])
+		lines.append("  %s" % entry["cardId"])
 	for state in collection.get("pity", []):
 		var missed: Dictionary = state["missedPacks"]
 		var parts := PackedStringArray()
@@ -1280,7 +1279,7 @@ func heartbeat() -> void:
 	await _request("Heartbeat", [WireJson.stringify({"activity": activity})])
 
 
-## Spec card-collection 2.3: the server cancelled this run (the player abandoned it): drop its queue and save and stop
+## The server cancelled this run (console `abandon`): drop its queue and save and stop
 ## uploading for it. The run on screen is the caller's to close.
 func release_cancelled(run_id: String) -> void:
 	if run_id != _run_id:
@@ -1297,13 +1296,6 @@ func release_cancelled(run_id: String) -> void:
 
 func _linked() -> bool:
 	return _run != null and is_instance_valid(_run) and _run.state != null and _run.state.run_id == _run_id
-
-
-## Spec economy-split E18: the card pool the linked run's start returned while that run is still in play, else null.
-func active_run_card_pool() -> Variant:
-	if not _linked() or _run.state.status != RunState.ACTIVE or not _run.state.card_pool_set:
-		return null
-	return _run.state.card_pool.map(func(id: StringName) -> String: return String(id))
 
 
 ## The server answered (any HTTP status), as opposed to no answer at all or a refusal made here before any call.

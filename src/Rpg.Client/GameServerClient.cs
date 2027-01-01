@@ -160,7 +160,7 @@ public sealed class GameServerClient(HttpClient http, string? accessToken = null
         RequiredAsync<PackBuyResponse>(HttpMethod.Post, $"api/v1/packs/{Uri.EscapeDataString(packId)}/buy",
             JsonContent.Create(request, options: RpgJson.Options), ct);
 
-    /// <summary>POST /api/v1/cards/{cardId}/dust: removes the card for dust (409 1403 while the active run holds it).</summary>
+    /// <summary>POST /api/v1/cards/{cardId}/dust: removes the card for dust, a card the current run uses too (spec remove-run-lock).</summary>
     public Task<DustResponse> DustCardAsync(string cardId, AccountActionRequest request, CancellationToken ct = default) =>
         RequiredAsync<DustResponse>(HttpMethod.Post, $"api/v1/cards/{Uri.EscapeDataString(cardId)}/dust",
             JsonContent.Create(request, options: RpgJson.Options), ct);

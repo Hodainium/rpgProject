@@ -202,7 +202,7 @@ public static class Gifts
     // ---- claim (2.3, the player) -------------------------------------------------------------------------------------
 
     private static async Task<IResult> ClaimAsync(HttpContext context, GiftClaimRequest? request, NpgsqlDataSource data,
-        EconomyMigrations migrations, EconomyAccounts accounts, IOptions<SettlementOptions> settlement,
+        EconomyMigrations migrations, AccountSchema accounts, IOptions<SettlementOptions> settlement,
         IOptions<EconomyOptions> economy, EconomyMetrics metrics, TimeProvider clock, CancellationToken ct)
     {
         if (request is null || request.RequestKey == Guid.Empty || request.Session is null or < 1)

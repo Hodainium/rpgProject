@@ -62,7 +62,7 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
 
     /// <summary>
     /// Starts the run <paramref name="runId"/> that Economy has already accepted with <paramref name="pool"/> (spec economy-split
-    /// E7: the session fence, the ownership check, the pool and the run lock are Economy's, answered before this): abandons the
+    /// E7: the session fence, the ownership check and the pool are Economy's, answered before this): abandons the
     /// player's Active run (a Verifying one can't be: <see cref="StartOutcome.PreviousVerifying"/>, nothing written), inserts the
     /// run with the pool and its floor 0 seed.
     /// </summary>
@@ -81,9 +81,8 @@ public sealed partial class RunStore(NpgsqlDataSource dataSource, MigrationRunne
         await Execute(connection, transaction, "SELECT 1 FROM players WHERE player_id = $1 FOR UPDATE", ct, player.Id);
 
         // Spec economy-split E7 (review): two starts of one player raced and the later one (a greater UUIDv7 run id) committed
-        // first: this older start must not abandon that run, which is in play. Answered 409 1414; the lock it added in Economy
-        // (one per run, E8) is an orphan the dust's check drops. Only runs still in progress count (review 4b): an ended run with
-        // a greater id (the host's clock stepped back) never blocks a start.
+        // first: this older start must not abandon that run, which is in play. Answered 409 1414. Only runs
+        // still in progress count (review 4b): an ended run with a greater id (the host's clock stepped back) never blocks a start.
         await using (var newer = Command(connection, transaction,
                          "SELECT EXISTS (SELECT 1 FROM runs WHERE player_id = $1 AND run_id > $2 AND status IN ('Active', 'Verifying'))",
                          player.Id, runId))

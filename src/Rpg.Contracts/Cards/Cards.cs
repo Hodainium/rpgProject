@@ -38,16 +38,16 @@ public sealed record CatalogFileCard(string Id, string Kind, string Rarity, stri
 public sealed record CardEconomySeed(IReadOnlyList<CardRateRequest> Rates, IReadOnlyList<PackTypeRequest> Packs);
 
 /// <param name="Source">pack | craft.</param>
-public sealed record OwnedCardDto(string CardId, DateTimeOffset AcquiredAt, string Source, string? LockedByRunId);
+public sealed record OwnedCardDto(string CardId, DateTimeOffset AcquiredAt, string Source);
 
 /// <summary>
-/// Core cards are implied (everyone owns them) and not listed in Owned. ActiveRunStatus: Active | Verifying.
+/// Core cards are implied (everyone owns them) and not listed in Owned.
 /// OwnedPacks (spec pack-shop 2.3): the unopened packs, sorted by pack id, zero counts left out; an empty list when none.
 /// AccountVersion (spec account-session 2.4): raised by every change to what this response shows; decisions send it back as
 /// their expected account version.
 /// </summary>
-public sealed record CollectionResponse(IReadOnlyList<OwnedCardDto> Owned, long Gems, long Dust, long AccountVersion, string? ActiveRunId,
-    string? ActiveRunStatus, IReadOnlyList<PityStateDto> Pity, IReadOnlyList<OwnedPackDto> OwnedPacks);
+public sealed record CollectionResponse(IReadOnlyList<OwnedCardDto> Owned, long Gems, long Dust, long AccountVersion,
+    IReadOnlyList<PityStateDto> Pity, IReadOnlyList<OwnedPackDto> OwnedPacks);
 
 /// <summary>Unopened packs the player owns, per pack type (spec pack-shop 3.1; 0 counts are left out).</summary>
 /// <param name="RefundHeld">Spec pack-shop 2.5: true while the refund of these packs waits for a support check (null otherwise,

@@ -1,6 +1,6 @@
 # Spec: remove-run-lock: cards can be dusted during a run
 
-Slice 7e2 (roadmap "Next up"), before 7e's PR 7. Status: **📝 approved (user, 2027-01-01). Nothing is built.**
+Slice 7e2 (roadmap "Next up"), before 7e's PR 7. Status: **🔨 built on `feat/remove-run-lock` (2027-01-01), not merged (section 8).**
 Replaces the run lock of `card-collection` 2.3 (decided 2026-11-09), `card-ui` 2.2's run-lock pop-up, and `economy-split` E8 (the dust lock and its orphan check), E18 (the client's
 block) and the lock half of E7. Found while reviewing `read-optimization` PR 7: the lock was the hard part of the collection's stamp.
 
@@ -164,3 +164,16 @@ The PR also marks the replaced rules in `card-collection`, `card-ui`, `economy-s
 the Economy row of `CLAUDE.md`.
 
 **Out of scope:** the abandon endpoint (RL9, slice 10); any change to what a run start checks; trading or selling cards, which does not exist.
+
+## 8. As built (2027-01-01)
+- **Economy:** `RunStarts.cs` (was `RunLocks.cs`): `EconomyAccounts` is the `AccountSchema` only, `RunStarts` answers a run start
+  (`ok`, `session_replaced`, `character_locked` in `rpg_economy_run_starts_total`) and the fence. `RunFactsHandler` reads `run.verified` only.
+- **Older game builds are not supported** (user, 2027-01-01: no real players yet): update the game with the server.
+- **Godot:** `CardAccount.run` lost its `key` parameter (only the 1403 path passed one) and the constants 1403 and 1410. `dust` in the
+  console prints a refusal like any other.
+- **Godot tests:** `test_card_ui::test_dust_a_card_of_the_loaded_run` (a linked run whose pool holds the card: the normal question, one
+  call, the run untouched), `test_a_1403_from_an_older_server_is_a_plain_refusal`, `test_dust_cancel_sends_nothing`.
+- **e2e:** `card_run_dust` and `card_ui_run_dust` both play the run to its end and check that every step is Verified. The second continues
+  from its local save with `server resume`, not through the menu's Continue button.
+  `card_run_payout` (added in review, user 2027-01-01) proves F1's last part: a card is dusted during a run that is certain to win (the
+  fixtures' titan), and the boss is still paid. It has its own card catalog over the fixtures (`card_run_payout.card-catalog.json`).

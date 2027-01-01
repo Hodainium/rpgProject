@@ -1,5 +1,5 @@
 ## Spec card-ui 3.3: a page of cards (the Collection's 4 x 2, Hearthstone's collection viewer) on a 3D stage under 2D chrome. A grid
-## of focusable 2D slots owns input and focus (mouse, keyboard and gamepad) and the chips ("Craft · 400", "In your run") and the NEW
+## of focusable 2D slots owns input and focus (mouse, keyboard and gamepad) and the chip ("Craft · 400") and the NEW
 ## badge; each slot's CardView3D stands on the stage (FxStage, rendered at the screen's real pixels) where the slot is, through
 ## Camera3D.project_position. Showing another page frees the old views and their face viewports (faces render live, no cache).
 ## Presentation only.
@@ -23,7 +23,6 @@ signal card_hovered(id: String)
 ## and tilts past its slot, and a stage the page's exact size would cut it off in a box (playtest 2026-11-18).
 @export var stage_bleed: float = 0.12
 @export var chip_craft_text: String = "Craft · %d"
-@export var chip_locked_text: String = "In your run"
 @export var new_text: String = "NEW"
 ## The NEW badge's text colour.
 @export var new_color: Color = Color("ffc23d")
@@ -181,8 +180,6 @@ func _make_cell(entry: Dictionary) -> Control:
 		pass
 	elif show_craft_chip and entry["state"] == CollectionModel.STATE_MISSING and int(entry.get("craft", 0)) > 0:
 		chip = chip_craft_text % int(entry["craft"])
-	elif entry.get("locked", false):
-		chip = chip_locked_text
 	if chip != "":
 		var label := Label.new()
 		label.name = "Chip"

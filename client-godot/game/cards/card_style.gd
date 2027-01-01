@@ -121,7 +121,7 @@ var _warm_feeding: bool = false
 ## art_for then takes the finished loads (or finishes them).
 ## One set at a time, the next requested once the one before is done (checked each frame): Godot 4.7.2's headless (dummy)
 ## renderer loses a texture when two loader threads create textures at once ("Parameter "t" is null" in texture_2d_initialize
-## and an RID leaked at exit; the card_ui_run_lock flake, measured 2026-11-29: four requests at once failed in 4 of 15 fresh
+## and an RID leaked at exit; a flaky e2e scenario, measured 2026-11-29: four requests at once failed in 4 of 15 fresh
 ## processes, 10 errors, one at a time never). A ResourceLoader.load() inside a WorkerThreadPool task of our own avoids it too,
 ## but leaks a few objects at exit, so the loading stays on Godot's threaded loader.
 func warm_art() -> void:

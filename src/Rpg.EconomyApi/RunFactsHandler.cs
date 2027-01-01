@@ -11,30 +11,24 @@ namespace Rpg.EconomyApi;
 
 /// <summary>What one fact did: the consumer result, the <c>rpg_economy_payouts_total</c> label (null: not a payout) and the grants.</summary>
 public sealed record PayoutResult(string ConsumerResult, string? Payout = null, Guid PlayerId = default,
-    SettlementSummary? Settlement = null, DateTimeOffset? OccurredAt = null, (string Type, string Result)? LockFact = null)
+    SettlementSummary? Settlement = null, DateTimeOffset? OccurredAt = null)
 {
     public int Gems => Settlement?.Grants.Sum(g => g.Gems) ?? 0;
 }
 
 /// <summary>
-/// Economy's handling of the run facts (spec economy-split 2.2), run by two shared <see cref="FactConsumerHost{THandler}"/>s:
-/// this type in the group <c>rpg-economy-runs</c> on <c>run.verified</c> (the payouts, paused with settlement), and
-/// <see cref="RunLockFactsHandler"/> in <c>rpg-economy-locks</c> on <c>run.facts</c> (the run locks, never paused: a paused payout
-/// must not keep an ended run's cards locked). Both handle every type, so a redrive from the shared parked table is right
-/// whichever consumer parked the fact:
+/// Economy's handling of the run facts (spec economy-split 2.2), run by the shared <see cref="FactConsumerHost{THandler}"/> in the
+/// group <c>rpg-economy-runs</c> on <c>run.verified</c> (the payouts, paused with settlement):
 /// <list type="bullet">
 /// <item><b>Payouts (E3):</b> a battle's <c>ActionVerified</c> with <c>Outcome = Victory</c> and <c>Facts</c> pays each challenge it
 /// reached to each party character, once per cycle, in one transaction with <c>economy_processed_events</c> (F3: a fact delivered
 /// twice is skipped; even without that the completion mark and the ledger key pay once). The cycle is decided at the battle's
 /// receipt (<c>ReceivedAt</c>), so a replayed fact computes the same key (F5). A rolled-back battle never reaches
 /// <c>run.verified</c>, so nothing is voided.</item>
-/// <item><b>Run locks (E8):</b> <c>RunStarted</c> confirms the player's lock (<c>started_seen_at</c>: no orphan check needed);
-/// <c>RunEnded</c> releases it, only when the run id matches (a late fact of an older run never opens a newer run's lock, F14).
-/// Both are idempotent updates.</item>
 /// </list>
 /// Other types are <c>unused</c>; a type this consumer does not know is <c>ignored</c>.
 /// </summary>
-public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migrations, EconomyMetrics metrics,
+public sealed class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migrations, EconomyMetrics metrics,
     IOptions<SettlementOptions> settlement, TimeProvider clock) : IFactHandler
 {
     /// <summary>Spec data-retention DR6: the table of every Economy consumer group's watermark.</summary>
@@ -42,9 +36,6 @@ public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migr
 
     /// <summary>The payout consumer group (spec economy-split 3.7); the one the API's PR 3 consumer used.</summary>
     public const string Group = EconomyRunFacts.Group;
-
-    /// <summary>The run-lock consumer group on <c>run.facts</c> (built in 4a: kept apart so pausing payouts never holds a lock).</summary>
-    public const string LockGroup = "rpg-economy-locks";
 
     /// <summary>Tests: runs between the commit and the return, where the consumer could die before its offset commit (F4).</summary>
     public Func<Task>? AfterCommitHook { get; set; }
@@ -111,7 +102,6 @@ public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migr
         return type switch
         {
             FactTypes.ActionVerified => await PayInAsync(connection, transaction, message, ct),
-            FactTypes.RunStarted or FactTypes.RunEnded => await LockFactAsync(connection, transaction, message, type, ct),
             _ => new PayoutResult(FactResults.Unused),
         };
     }
@@ -131,38 +121,6 @@ public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migr
         }
 
         return (playerId, runId);
-    }
-
-    /// <summary>E8: <c>RunStarted</c> confirms the lock, <c>RunEnded</c> releases it; only the lock of that very run.</summary>
-    private async Task<PayoutResult> LockFactAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, FactMessage message,
-        string type, CancellationToken ct)
-    {
-        using var document = JsonDocument.Parse(message.Value);
-        var root = document.RootElement;
-        if (root.ValueKind != JsonValueKind.Object)
-        {
-            throw new PoisonFactException("the envelope is not a JSON object");
-        }
-
-        // Read by kind: a field of the wrong kind is poison (parked), never an exception that holds the partition.
-        var envelopeType = root.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString()! : "";
-        var version = root.TryGetProperty("schemaVersion", out var v) && v.ValueKind == JsonValueKind.Number
-                      && v.TryGetInt32(out var number) ? number : 0;
-        var player = root.TryGetProperty("playerId", out var p) && p.ValueKind == JsonValueKind.String && p.TryGetGuid(out var pid)
-            ? pid : Guid.Empty;
-        var run = root.TryGetProperty("runId", out var r) && r.ValueKind == JsonValueKind.String && r.TryGetGuid(out var rid)
-            ? rid : Guid.Empty;
-        var (playerId, runId) = Header(message, type, version, player, run, envelopeType);
-
-        var column = type == FactTypes.RunStarted ? "started_seen_at" : "ended_at";
-        await using var update = new NpgsqlCommand(
-            $"UPDATE run_locks SET {column} = clock_timestamp() WHERE player_id = $1 AND run_id = $2 AND {column} IS NULL",
-            connection, transaction);
-        update.Parameters.Add(new NpgsqlParameter { Value = playerId });
-        update.Parameters.Add(new NpgsqlParameter { Value = runId });
-        var changed = await update.ExecuteNonQueryAsync(ct) > 0;
-        return new PayoutResult(FactResults.Processed,   // counted after the commit (a rolled-back batch counts nothing)
-            LockFact: (type, !changed ? "no_lock" : type == FactTypes.RunStarted ? "seen" : "released"));
     }
 
     private async Task<PayoutResult> PayInAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, FactMessage message,
@@ -254,11 +212,6 @@ public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migr
     public void AfterCommit(IReadOnlyList<PayoutResult> handled)
     {
         var now = clock.GetUtcNow();
-        foreach (var (type, result) in handled.Where(p => p.LockFact is not null).Select(p => p.LockFact!.Value))
-        {
-            metrics.RunLockFact(type, result);
-        }
-
         foreach (var payout in handled.Where(p => p.Payout is not null))
         {
             // A fact without Facts is history from before the cutover (the group's first pass replays the topic): its age is
@@ -280,43 +233,25 @@ public class RunFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migr
     public static FactConsumerSettings<RunFactsHandler> Settings(IServiceProvider services)
     {
         var options = services.GetRequiredService<IOptions<EconomyRunsOptions>>().Value;
-        return SettingsFor<RunFactsHandler>(services, Group, FactTopics.RunVerified, "rpg-economy-runs", "payout.apply",
-            EconomyRunsOptions.Runs(options, services.GetRequiredService<IOptions<SettlementOptions>>().Value));
-    }
-
-    /// <summary>The run-lock consumer's settings: <c>run.facts</c>, on whatever settlement says (<c>EconomyRuns:LocksEnabled</c>).</summary>
-    public static FactConsumerSettings<RunLockFactsHandler> LockSettings(IServiceProvider services) =>
-        SettingsFor<RunLockFactsHandler>(services, LockGroup, FactTopics.RunFacts, "rpg-economy-locks", "run_lock.apply",
-            services.GetRequiredService<IOptions<EconomyRunsOptions>>().Value.LocksEnabled);
-
-    private static FactConsumerSettings<T> SettingsFor<T>(IServiceProvider services, string group, string topic, string clientId,
-        string span, bool enabled) where T : RunFactsHandler
-    {
-        var options = services.GetRequiredService<IOptions<EconomyRunsOptions>>().Value;
-        return new FactConsumerSettings<T>
+        return new FactConsumerSettings<RunFactsHandler>
         {
             Name = "economy",
-            ConsumerGroup = group,
-            Topics = [topic],
-            ClientId = clientId,
+            ConsumerGroup = Group,
+            Topics = [FactTopics.RunVerified],
+            ClientId = "rpg-economy-runs",
             DataSource = services.GetRequiredService<NpgsqlDataSource>(),
             Migrations = services.GetRequiredService<EconomyMigrations>(),
             Metrics = services.GetRequiredService<EconomyMetrics>().RunFacts,   // events labelled by topic; one parked table
             ParkedTable = "economy_parked_events",
             OffsetsTable = OffsetsTable,
             DeadLetterTopic = EconomyRunFacts.DeadLetter,
-            DeadLetterClientId = clientId + "-dlq",
+            DeadLetterClientId = "rpg-economy-runs-dlq",
             Source = EconomyRunsOptions.Source,
-            SpanName = span,
-            Enabled = enabled,
+            SpanName = "payout.apply",
+            Enabled = EconomyRunsOptions.Runs(options, services.GetRequiredService<IOptions<SettlementOptions>>().Value),
             MaxBatch = options.MaxBatch,
             BatchWait = options.BatchWait,
             MaxAttempts = options.MaxAttempts,
         };
     }
 }
-
-/// <summary>The same handling, hosted in the run-lock group (<see cref="RunFactsHandler.LockGroup"/>) on <c>run.facts</c>.</summary>
-public sealed class RunLockFactsHandler(NpgsqlDataSource dataSource, EconomyMigrations migrations, EconomyMetrics metrics,
-    IOptions<SettlementOptions> settlement, TimeProvider clock)
-    : RunFactsHandler(dataSource, migrations, metrics, settlement, clock);

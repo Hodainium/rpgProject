@@ -136,8 +136,8 @@ reads as 0, so the client's next decision is a 1413 and a refetch, which is corr
 writer of those raises it in its own transaction. Today: buy, open (always, dust or not), dust, craft, refund payout
 (`MoveWalletAsync`), a granted challenge reward (`ChallengeSettlement`) and a released pending reward (`PendingGems`). **Missing
 today, added here:** setting a refund hold (`CardStore.Refunds`, `pack_inventory.refund_held_version`) changes `OwnedPacks` and must
-raise the version too. Run status (`activeRunId`, `activeRunStatus`) is not ownership and does not raise it; the dust run lock stays
-checked by the server at step 5.
+raise the version too. A run's start or end does not raise it (the run
+lock this paragraph named is gone: `specs/remove-run-lock.md`).
 
 ## 3. Data contracts
 
@@ -241,7 +241,7 @@ Replay mismatches and 2002 do not arise: nothing here is verified. No queue, so 
 **Godot** (`client-godot/tests/game/test_account_session.gd`, the fake bridge of `test_server_mode`): rows 10–12, the numbers sent
 on every call, the version taken from each answer, `server session [steal]`.
 
-**End to end:** `account_session_fence` (row 13); the existing card scenarios (`card_pack`, `card_run_lock`, `card_pity`,
+**End to end:** `account_session_fence` (row 13); the existing card scenarios (`card_pack`, `card_run_dust`, `card_pity`,
 `verify_pool_tampered`, `card_redpanda_down`) pass with the session started by `ServerLink`.
 
 Both suites must pass (`tools/dotnet_test.sh`, `tools/godot_tests.sh`).

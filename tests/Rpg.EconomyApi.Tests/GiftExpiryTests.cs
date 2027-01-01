@@ -16,8 +16,8 @@ namespace Rpg.EconomyApi.Tests;
 /// Spec data-retention DR15, F13: a gift not claimed within <c>Economy:GiftExpiry</c> (30 days) expires. Economy alone decides, from
 /// the gift's sending time and its own clock: a claim of an older gift is refused 409 1705 and pays nothing; one a minute younger
 /// pays. The <c>gift_expiry</c> rule marks each such gift once and writes one <c>GiftExpired</c>; a claimed gift is never marked; a
-/// claim and the rule lock the same row, so a gift ends claimed or expired, never both. DR8: requests and ended run locks go after
-/// 24 hours, open locks stay.
+/// claim and the rule lock the same row, so a gift ends claimed or expired, never both. DR8: requests go after
+/// 24 hours.
 /// </summary>
 [Collection(StackCollection.Name)]
 public sealed class GiftExpiryTests(StackFixture stack)
@@ -143,9 +143,9 @@ public sealed class GiftExpiryTests(StackFixture stack)
         Assert.Empty(await FactsAsync(factory, EconomyFactTypes.GiftExpired));
     }
 
-    /// <summary>DR8: account requests and ended run locks older than 24 hours go; younger ones and open locks stay.</summary>
+    /// <summary>DR8: account requests older than 24 hours go; younger ones stay.</summary>
     [Fact]
-    public async Task RequestsAndEndedRunLocks_GoAfter24Hours_OpenLocksStay()
+    public async Task Requests_GoAfter24Hours()
     {
         await using var factory = await MigratedAsync(stack);
         var (admin, _) = factory.Player(Name() + "a", PlayerAuth.EconomyAdminRole);
@@ -159,20 +159,11 @@ public sealed class GiftExpiryTests(StackFixture stack)
         await factory.ExecuteAsync(
             "UPDATE account_requests SET created_at = now() - interval '25 hours' WHERE ctid = (SELECT ctid FROM account_requests WHERE player_id = $1 LIMIT 1)",
             player);
-        await factory.ExecuteAsync(
-            """
-            INSERT INTO run_locks (player_id, run_id, locked_at, ended_at) VALUES
-              ($1, gen_random_uuid(), now() - interval '3 days', now() - interval '25 hours'),
-              ($2, gen_random_uuid(), now() - interval '3 days', now() - interval '1 hour'),
-              ($3, gen_random_uuid(), now() - interval '3 days', NULL)
-            """, player, other, third);
 
         var pass = await Retention(factory).RunPassAsync(Ct);
 
-        Assert.Equal((1L, 1L), (pass.Count("account_requests", RetentionResults.Deleted), pass.Count("run_locks", RetentionResults.Deleted)));
+        Assert.Equal(1L, pass.Count("account_requests", RetentionResults.Deleted));
         Assert.Equal(3L, await factory.ScalarAsync<long>("SELECT count(*) FROM account_requests"));
-        var kept = await factory.ScalarAsync<Guid[]>("SELECT array_agg(player_id) FROM run_locks");
-        Assert.Equal(new[] { other, third }.Order(), kept.Order());   // the young ended lock and the open one
     }
 
     private static async Task<List<(Guid Id, string Payload)>> FactsAsync(EconomyFactory factory, string type)

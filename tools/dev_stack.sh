@@ -77,7 +77,6 @@ realm=rpg-test issuer="" token_endpoint=""
 # Keycloak at start (read_realm_secrets).
 runs_secret=rpg-runs-secret-not-for-production
 verifier_secret=rpg-verifier-secret-not-for-production
-economy_secret=rpg-economy-secret-not-for-production
 
 win() { cygpath -m "$1" 2> /dev/null || echo "$1"; }  # Windows form of a path (env values are not converted by Git Bash)
 say() { echo "dev_stack: $*"; }
@@ -405,15 +404,14 @@ start_economy() {
 	fi
 	: > "$state/economy.log"
 	# Its own database (economy-postgres) and Redis (:6380, Development's settings); the same broker and Keycloak realm as the server; DEV_STACK_DB's topic prefix;
-	# the demo's catalog, card economy and reward rules; Runs (for the orphan check) with rpg-economy's token.
+	# the demo's catalog, card economy and reward rules.
 	(
 		export ASPNETCORE_ENVIRONMENT=Development "Urls=$economy_url" \
 			"ConnectionStrings__Economy=Host=127.0.0.1;Port=5434;Database=$economy_db;Username=economy;Password=$ECONOMY_POSTGRES_PASSWORD" \
 			${DEV_STACK_DB:+"Kafka__TopicPrefix=$DEV_STACK_DB."} \
 			"Economy__SeedFile=$(win "$root/infra/economy/reward_rules.json")" \
 			"Cards__CatalogFile=$(win "$root/infra/economy/card_catalog.json")" "Cards__SeedFile=$(win "$root/infra/economy/card_economy.json")" \
-			"Runs__BaseUrl=$api_url" "Runs__TokenEndpoint=$token_endpoint" Runs__ClientId=rpg-economy \
-			"Runs__ClientSecret=$economy_secret" "Auth__Authority=$issuer"
+			"Auth__Authority=$issuer"
 		spawn economy "$economy_dir" dotnet Rpg.EconomyApi.dll
 	)
 	echo "$db" > "$state/economy.db"
@@ -508,7 +506,7 @@ except Exception as error:
 def get(path):
     request = urllib.request.Request(f"{base}/admin/realms/{realm}{path}", headers={"Authorization": f"Bearer {token}"})
     return json.load(urllib.request.urlopen(request, timeout=20))
-for client in ("rpg-runs", "rpg-verifier", "rpg-economy"):
+for client in ("rpg-runs", "rpg-verifier"):
     found = get("/clients?" + urllib.parse.urlencode({"clientId": client}))
     if not found:
         sys.exit(f"realm {realm} has no client {client} (tools/keycloak_reimport.sh --add-missing?)")
@@ -518,7 +516,7 @@ for client in ("rpg-runs", "rpg-verifier", "rpg-economy"):
         sys.exit(f"client {client} of realm {realm} has no secret yet")
     print(value)
 ') || { [[ $_xtrace == *x* ]] && set -x; die "could not read the service clients' secrets of realm $realm from Keycloak's admin API"; }
-	{ read -r runs_secret; read -r verifier_secret; read -r economy_secret; } <<< "$secrets"
+	{ read -r runs_secret; read -r verifier_secret; } <<< "$secrets"
 	[[ $_xtrace == *x* ]] && set -x
 	say "realm $realm: the services trust $issuer (the service clients' secrets read from Keycloak)"
 }

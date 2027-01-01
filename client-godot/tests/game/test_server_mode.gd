@@ -244,8 +244,8 @@ class FakeBridge:
 				return [true, {"runId": args[0], "status": "Won"}]
 			"StartAccountSession":
 				# Spec account-session: a login. The collection is the empty account at version 0.
-				return [true, {"session": 1, "collection": {"owned": [], "gems": 0, "dust": 0, "accountVersion": 0, "activeRunId": null,
-					"activeRunStatus": null, "pity": [], "ownedPacks": []}}]
+				return [true, {"session": 1, "collection": {"owned": [], "gems": 0, "dust": 0, "accountVersion": 0,
+					"pity": [], "ownedPacks": []}}]
 		return [false, {"status": 0, "errorCode": null, "title": "no answer for %s" % method, "detail": ""}]
 
 	## The calls to `method`, in order.

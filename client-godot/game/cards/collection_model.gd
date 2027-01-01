@@ -4,8 +4,7 @@
 ## draws the entries; it never decides ownership itself.
 ##
 ## Ownership has three sources (spec card-ui 2.1 and account-session 2.3):
-##   - a collection (server mode, with a session): owned = core + the collection's `owned`; a card the active run holds is locked
-##     (the server's `lockedByRunId`, or, spec economy-split E18, an owned card in the pool the active run's start returned);
+##   - a collection (server mode, with a session): owned = core + the collection's `owned`;
 ##   - the local test pool (local mode): owned = core + the pool, read-only;
 ##   - neither (server mode with no session or no answer): ownership is unknown, nothing shows as owned or missing.
 class_name CollectionModel
@@ -26,28 +25,16 @@ static func default_filters() -> Dictionary:
 		"missing": true, "text": ""}
 
 
-## One entry per card: {id, face, state, locked, new, dust, craft, retired}. `collection` is a CollectionResponse (or null),
+## One entry per card: {id, face, state, new, dust, craft, retired}. `collection` is a CollectionResponse (or null),
 ## `local_owned` the local test pool's ids (an Array, or null), `rates` card id → {dustValue, craftCost, retired} from the
 ## server's catalog, `seen` the NEW set (id → true). A retired card shows only while it is owned (it can no longer be crafted).
-## `run_pool` (spec economy-split E18): the card pool of the player's active server run (the one its start returned), or null:
-## an owned card in it is locked even when the collection does not say so (read before the run started); the server decides.
 static func entries(faces: Array, collection: Variant, seen: Dictionary, rates: Dictionary = {},
-		local_owned: Variant = null, run_pool: Variant = null) -> Array[Dictionary]:
+		local_owned: Variant = null) -> Array[Dictionary]:
 	var owned := {}
-	var locked := {}
 	var known := collection is Dictionary or local_owned is Array
 	if collection is Dictionary:
-		var active_run: Variant = collection.get("activeRunId")
 		for card in collection.get("owned", []):
-			var id := str(card.get("cardId", ""))
-			owned[id] = true
-			var holder: Variant = card.get("lockedByRunId")
-			if holder != null and str(holder) != "" and (active_run == null or str(holder) == str(active_run)):
-				locked[id] = true
-		if run_pool is Array:
-			for pooled in run_pool:
-				if owned.has(str(pooled)):
-					locked[str(pooled)] = true
+			owned[str(card.get("cardId", ""))] = true
 	elif local_owned is Array:
 		for id in local_owned:
 			owned[str(id)] = true
@@ -64,7 +51,7 @@ static func entries(faces: Array, collection: Variant, seen: Dictionary, rates: 
 			state = STATE_OWNED if owned.has(face.id) else STATE_MISSING
 		if retired and state != STATE_OWNED:
 			continue
-		result.append({"id": face.id, "face": face, "state": state, "locked": locked.has(face.id),
+		result.append({"id": face.id, "face": face, "state": state,
 			"new": state == STATE_OWNED and not seen.has(face.id), "dust": int(rate.get("dustValue", 0)),
 			"craft": int(rate.get("craftCost", 0)), "retired": retired})
 	return result

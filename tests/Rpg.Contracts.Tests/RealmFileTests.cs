@@ -88,7 +88,7 @@ public class RealmFileTests
     public void PlayerRealm_HasNothingFromTheTestRealm()
     {
         var player = Realm("rpg");
-        Assert.Equal(["rpg-game", "rpg-dashboard", "rpg-verifier", "rpg-runs", "rpg-economy"],   // the service clients: spec economy-split E11
+        Assert.Equal(["rpg-game", "rpg-dashboard", "rpg-verifier", "rpg-runs"],   // the service clients: spec economy-split E11
             player["clients"]!.AsArray().Select(c => (string)c!["clientId"]!));
         Assert.All(player["users"]!.AsArray(), u => Assert.NotNull((string?)u!["serviceAccountClientId"]));
         var text = player.ToJsonString();
@@ -135,15 +135,13 @@ public class RealmFileTests
     }
 
     /// <summary>
-    /// Spec economy-split E11 (PR 4b): Runs' client <c>rpg-runs</c> (role economy-internal, Economy's run start and fence) and
-    /// Economy's <c>rpg-economy</c> (role runs-status, the orphan check), shaped as the verifier's: client credentials only, the
+    /// Spec economy-split E11 (PR 4b): Runs' client <c>rpg-runs</c> (role economy-internal, Economy's run start and
+    /// fence; Economy itself calls no service, spec remove-run-lock RL5), shaped as the verifier's: client credentials only, the
     /// rpg-api audience, the roles claim, a service account with its one role; the same in both realms but for the test secret.
     /// </summary>
     [Theory]
     [InlineData("rpg", "rpg-runs", "economy-internal")]
     [InlineData("rpg-test", "rpg-runs", "economy-internal")]
-    [InlineData("rpg", "rpg-economy", "runs-status")]
-    [InlineData("rpg-test", "rpg-economy", "runs-status")]
     public void Realm_HasTheServiceClientsOfTheSplit(string name, string clientId, string role)
     {
         var realm = Realm(name);
@@ -188,7 +186,7 @@ public class RealmFileTests
 
         Assert.Empty(realm["groups"]?.AsArray() ?? []);
         // PR 4b: each service role of the split has exactly one holder too.
-        foreach (var (role, holder) in new[] { ("runs-internal", "rpg-verifier"), ("economy-internal", "rpg-runs"), ("runs-status", "rpg-economy") })
+        foreach (var (role, holder) in new[] { ("runs-internal", "rpg-verifier"), ("economy-internal", "rpg-runs") })
         {
             var holders = (realm["users"]?.AsArray() ?? [])
                 .Where(u => u!["realmRoles"]?.AsArray().Any(r => (string?)r == role) == true)

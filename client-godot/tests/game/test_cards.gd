@@ -485,9 +485,9 @@ func test_request_keys_are_uuid_v4_and_never_repeat() -> void:
 func test_the_link_sends_the_account_calls_with_their_keys() -> void:
 	var bridge := FakeBridge.new()
 	bridge.answers["OpenPack"] = [[true, {"openingId": "o", "packId": "p", "packVersion": 1, "gemsSpent": 100, "cards": [], "gems": 0, "dust": 0, "drawSeed": "1"}]]
-	bridge.answers["DustCard"] = [[false, {"status": 409, "errorCode": 1403, "title": "Card locked by the run", "detail": "", "runId": "r1", "runStatus": "Active"}]]
-	bridge.answers["GetCollection"] = [[true, {"owned": [{"cardId": "item.a", "acquiredAt": "t", "source": "pack", "lockedByRunId": "r1"}], "gems": 5, "dust": 40,
-		"accountVersion": 2, "activeRunId": "r1", "activeRunStatus": "Active", "pity": [{"packId": "p", "missedPacks": {"legendary": 7}}]}]]
+	bridge.answers["DustCard"] = [[false, {"status": 409, "errorCode": 1406, "title": "Card not owned", "detail": ""}]]
+	bridge.answers["GetCollection"] = [[true, {"owned": [{"cardId": "item.a", "acquiredAt": "t", "source": "pack"}], "gems": 5, "dust": 40,
+		"accountVersion": 2, "pity": [{"packId": "p", "missedPacks": {"legendary": 7}}]}]]
 	var link := _link(bridge)
 	var key := ServerLink.new_request_key()
 	var opened: Dictionary = await link.open_pack("p", key)
@@ -506,11 +506,10 @@ func test_the_link_sends_the_account_calls_with_their_keys() -> void:
 	check(not bridge.of("BuyPack")[0][2].contains("3.0"), "the count goes as a whole number")
 	var dusted: Dictionary = await link.dust_card("item.a", key)
 	check(not dusted["ok"], "the dust is refused")
-	eq(dusted["error"]["errorCode"], 1403, "with the run lock's code")
-	eq(dusted["error"]["runId"], "r1", "and the run that holds the card")
+	eq(dusted["error"]["errorCode"], 1406, "with the server's code")
 	var collection: Dictionary = await link.get_collection()
 	var text := ServerLink.describe_collection(collection["data"])
-	check(text.contains("gems 5, dust 40") and text.contains("item.a") and text.contains("locked by the run") and text.contains("legendary 7"),
+	check(text.contains("gems 5, dust 40") and text.contains("item.a") and text.contains("legendary 7"),
 		"the collection reads: %s" % text)
 
 
@@ -576,9 +575,9 @@ func _server_session(bridge: FakeBridge) -> Array:
 	return [game, session[1], link]
 
 
-const COLLECTION := {"owned": [{"cardId": "item.a", "acquiredAt": "t", "source": "pack", "lockedByRunId": "r1"},
-	{"cardId": "item.b", "acquiredAt": "t", "source": "craft", "lockedByRunId": null}], "gems": 5, "dust": 40, "accountVersion": 2,
-	"activeRunId": "r1", "activeRunStatus": "Active", "pity": [{"packId": "p", "missedPacks": {"legendary": 7, "mythic": 3}}],
+const COLLECTION := {"owned": [{"cardId": "item.a", "acquiredAt": "t", "source": "pack"},
+	{"cardId": "item.b", "acquiredAt": "t", "source": "craft"}], "gems": 5, "dust": 40, "accountVersion": 2,
+	"pity": [{"packId": "p", "missedPacks": {"legendary": 7, "mythic": 3}}],
 	"ownedPacks": [{"packId": "descent-pack", "count": 2}, {"packId": "old-pack", "count": 1, "refundHeld": true}]}
 
 
@@ -588,7 +587,7 @@ func test_the_cards_command_shows_the_account() -> void:
 	var session := _server_session(bridge)
 	var result: Dictionary = await session[1].execute("cards")
 	check(result["ok"], "cards works: %s" % result["text"])
-	for part in ["gems 5, dust 40", "2 collected", "item.a", "locked by the run", "item.b", "pity p", "legendary 7",
+	for part in ["gems 5, dust 40", "2 collected", "item.a", "item.b", "pity p", "legendary 7",
 			"unopened descent-pack: 2", "unopened old-pack: 1  [refund held: needs a support check]"]:
 		check(result["text"].contains(part), "the account line has '%s': %s" % [part, result["text"]])
 	bridge.answers["GetCollection"] = [[false, {"status": 503, "errorCode": null, "title": "down", "detail": ""}]]
@@ -638,8 +637,8 @@ func test_the_packs_command_buys_and_a_retry_keeps_its_key() -> void:
 	bridge.answers["BuyPack"] = [[true, {"packId": "descent-pack", "packVersion": 1, "count": 3, "gemsSpent": 300, "gems": 200, "owned": 3,
 		"accountVersion": 1}]]
 	# A replayed answer carries the version of its time, so the client reads the account again before its next decision.
-	bridge.answers["GetCollection"] = [[true, {"owned": [], "gems": 200, "dust": 0, "accountVersion": 1, "activeRunId": null,
-		"activeRunStatus": null, "pity": [], "ownedPacks": [{"packId": "descent-pack", "count": 3}]}]]
+	bridge.answers["GetCollection"] = [[true, {"owned": [], "gems": 200, "dust": 0, "accountVersion": 1,
+		"pity": [], "ownedPacks": [{"packId": "descent-pack", "count": 3}]}]]
 	var session := _server_session(bridge)
 	var bought: Dictionary = await session[1].execute("packs buy descent-pack 3")
 	check(bought["ok"], "buy works: %s" % bought["text"])
@@ -693,15 +692,15 @@ func test_the_packs_command_refuses_an_open_with_no_owned_pack() -> void:
 		"the 1411 line: %s" % refused["text"])
 
 
-func test_the_dust_command_resolves_first_and_names_the_locking_run() -> void:
+func test_the_dust_command_resolves_first_and_says_the_refusal() -> void:
 	var bridge := FakeBridge.new()
 	bridge.answers["GetCollection"] = [[true, COLLECTION]]
-	bridge.answers["DustCard"] = [[false, {"status": 409, "errorCode": 1403, "title": "Card locked by the run", "detail": "", "runId": "r1", "runStatus": "Active"}],
+	bridge.answers["DustCard"] = [[false, {"status": 409, "errorCode": 1406, "title": "Card not owned", "detail": ""}],
 		[true, {"cardId": "item.a", "dustGained": 5, "rateVersion": 2, "dust": 45}]]
 	var session := _server_session(bridge)
-	var locked: Dictionary = await session[1].execute("dust first")
-	check(not locked["ok"] and locked["text"].contains("1403") and locked["text"].contains("r1") and locked["text"].contains("Active")
-		and locked["text"].contains("abandon"), "the lock is explained: %s" % locked["text"])
+	var refused: Dictionary = await session[1].execute("dust first")
+	check(not refused["ok"] and refused["text"].contains("409 Card not owned (1406)") and refused["text"].contains("key "),
+		"the refusal and its key: %s" % refused["text"])
 	eq(bridge.of("DustCard")[0][1], "item.a", "'first' is the first card of the collection")
 	var done: Dictionary = await session[1].execute("dust item.a")
 	check(done["ok"] and done["text"].contains("dusted item.a: +5 dust (rate version 2), dust now 45"), "a dust: %s" % done["text"])
@@ -782,17 +781,17 @@ func test_the_server_card_rate_command_lists_and_writes() -> void:
 func test_refused_passes_only_for_a_refusal_with_that_text() -> void:
 	var bridge := FakeBridge.new()
 	bridge.answers["GetCollection"] = [[true, COLLECTION]]
-	bridge.answers["DustCard"] = [[false, {"status": 409, "errorCode": 1403, "title": "locked", "detail": "", "runId": "r1", "runStatus": "Active"}],
-		[false, {"status": 409, "errorCode": 1403, "title": "locked", "detail": "", "runId": "r1", "runStatus": "Active"}],
+	bridge.answers["DustCard"] = [[false, {"status": 409, "errorCode": 1406, "title": "Card not owned", "detail": ""}],
+		[false, {"status": 409, "errorCode": 1406, "title": "Card not owned", "detail": ""}],
 		[true, {"cardId": "item.a", "dustGained": 5, "rateVersion": 1, "dust": 5}]]
 	var session := _server_session(bridge)
-	var ok: Dictionary = await session[1].execute("refused 1403 dust first")
+	var ok: Dictionary = await session[1].execute("refused 1406 dust first")
 	check(ok["ok"] and ok["text"].contains("refused as expected"), "a refusal with its code: %s" % ok["text"])
 	var wrong: Dictionary = await session[1].execute("refused 9999 dust first")
 	check(not wrong["ok"] and wrong["text"].contains("not with '9999'"), "another text is a failure: %s" % wrong["text"])
-	var worked: Dictionary = await session[1].execute("refused 1403 dust first")
+	var worked: Dictionary = await session[1].execute("refused 1406 dust first")
 	check(not worked["ok"] and worked["text"].contains("it worked"), "a command that works is a failure: %s" % worked["text"])
-	var empty: Dictionary = await session[1].execute("refused 1403")
+	var empty: Dictionary = await session[1].execute("refused 1406")
 	check(not empty["ok"], "it needs a command")
 
 

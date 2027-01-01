@@ -271,8 +271,8 @@ column is the audit trail for "why did this player get 25".
 - Ownership is a server table (`card_holdings`: player, card id, copies) with an append-only `card_ledger` beside the
   currency ledger, each row naming its cause (pack opened, dusted, crafted, traded) and idempotent by a request key.
   Same pattern, same module, same transaction-plus-outbox rule. Godot never writes either.
-- The run reads the account once, at run start, as a snapshot (rule 3 in section 1); the run lock keeps those cards
-  from being dusted or sold meanwhile.
+- The run reads the account once, at run start, as a snapshot (rule 3 in section 1); dusting a card during the run
+  does not change that snapshot (spec `remove-run-lock`; was: a run lock refused the dust).
 - Gems spent on packs, dust from dusting are more ledger rows. `reward_rules.currency` and
   `wallet_ledger.currency` CHECK lists widen in slice 5's migration. Pack odds and prices are table data like rewards.
 - Real money, if ever added, is a source of ledger credits behind a payment provider's webhook, with the same

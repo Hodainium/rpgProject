@@ -21,16 +21,6 @@ groups:
         annotations:
           summary: "Verified battles are paid late"
           description: "The p99 delay from a battle's ActionVerified to its payout is above 60 s, or the rpg-economy-runs backlog on run.verified keeps growing. Players see their gems late (nothing is lost: the facts wait on the topic, without a limit). Check Economy's logs (payout.apply spans) and its Postgres."
-      # Spec economy-split PR 4b: the run-lock consumer (group rpg-economy-locks on run.facts) is never paused, so any growing
-      # backlog alerts: cards of ended runs stay locked (and an orphan check may drop a lock its RunStarted would have kept).
-      - alert: EconomyRunLocksLagging
-        expr: rpg_economy_consumer_lag{group="rpg-economy-locks"} > 0 and deriv(rpg_economy_consumer_lag{group="rpg-economy-locks"}[10m]) > 0
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Economy is behind on the run facts that free cards"
-          description: "The rpg-economy-locks backlog on run.facts keeps growing: cards of ended runs stay locked for their players. Check Rpg.EconomyApi (/health/ready, its logs: run_lock.apply spans) and its Postgres."
       # Spec economy-split E9, F10: Runs' breaker on its calls to Economy. Open, every run start (and abandon) is refused 503 1501.
       # Review: the breaker reads closed between its trials, and Economy's own quick 503s (its Postgres down) never open it, so
       # the alert also fires on calls that only fail (five at least, as the breaker counts: one slow start is no outage); EconomyDown

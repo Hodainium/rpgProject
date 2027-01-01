@@ -35,7 +35,7 @@ public static class EconomyOutbox
 /// background loop that creates <c>economy.facts</c> when it is missing and keeps a metadata check fresh, so a fact row parks only
 /// for a topic that is really gone (game-analytics F14: missing over several checks of a reachable broker). librdkafka connects in
 /// the background: startup never blocks, and Kafka down only makes the facts wait in <c>economy_outbox</c> (F27). The consumers
-/// (payouts, run locks) have clients of their own (the shared host). Disposal follows Runs' <c>KafkaConnection</c>: never while
+/// (payouts, grants) have clients of their own (the shared host). Disposal follows Runs' <c>KafkaConnection</c>: never while
 /// the loop is inside a blocking call on a handle, never twice.
 /// </summary>
 public sealed class EconomyKafka(IOptions<KafkaOptions> options, ILogger<EconomyKafka> logger) : BackgroundService, IOutboxKafka

@@ -1,6 +1,5 @@
 ## Spec card-ui (slice 5b), the Shop sub-step: the Shop's model (offers, odds, affordability), the player's CardAccount (one
-## action in flight, nothing on disk, the same key on every retry until the server answers, giving up, the 1403 cancel path,
-## a reused key), the Shop screen over a fake bridge (offers, buy, refusals, offline, reconnecting, giving up), the main
+## action in flight, nothing on disk, the same key on every retry until the server answers, giving up, a reused key), the Shop screen over a fake bridge (offers, buy, refusals, offline, reconnecting, giving up), the main
 ## menu's three card buttons with the unopened count, the `cardui` command, and the isolation of the card presentation.
 ## Fixtures and a fake server only: the user's content cannot fail these.
 extends TestCase
@@ -14,7 +13,7 @@ const PACKS := {"packs": [{"packId": "descent-pack", "name": "Descent Pack", "ve
 	"cardIds": [], "pityPacks": {"legendary": 20, "epic": 10, "mythic": 30}, "firstGuarantees": {}, "minRarityPerPack": "rare"},
 	{"packId": "mini-pack", "name": "Mini", "version": 1, "priceGems": 40, "cardCount": 5, "oddsPer10000": {"common": 10000},
 	"setIds": ["descent"], "cardIds": [], "pityPacks": {}, "firstGuarantees": {}, "minRarityPerPack": null}]}
-const COLLECTION := {"owned": [], "gems": 340, "dust": 0, "accountVersion": 3, "activeRunId": null, "activeRunStatus": null, "pity": [],
+const COLLECTION := {"owned": [], "gems": 340, "dust": 0, "accountVersion": 3, "pity": [],
 	"ownedPacks": [{"packId": "descent-pack", "count": 2}, {"packId": "old-pack", "count": 4, "refundHeld": true}]}
 
 var _games: Array[GameMain] = []
@@ -271,35 +270,6 @@ func test_key_reused_is_an_error() -> void:
 	var account := _detached_link(bridge).card_account()
 	var refused: Dictionary = await account.run(CardAccount.DUST, "item.a")
 	check(not refused["ok"] and not account.busy(), "treated as a refusal: the key is forgotten")
-
-
-func test_dust_cancel_run_path() -> void:
-	var bridge := _bridge()
-	bridge.answers["DustCard"] = [[false, {"status": 409, "errorCode": 1403, "title": "Card locked by the run", "detail": "",
-		"runId": "run-1", "runStatus": "Active"}], [true, {"cardId": "item.a", "dustGained": 20, "rateVersion": 1, "dust": 20}]]
-	bridge.answers["AbandonRun"] = [[true, null]]
-	var account := _detached_link(bridge).card_account()
-	var locked: Dictionary = await account.run(CardAccount.DUST, "item.a")
-	eq(CardAccount.code_of(locked), 1403, "the run lock")
-	check(not account.busy(), "a refusal ends the action")
-	var dusted: Dictionary = await account.cancel_run_and_retry(locked)
-	check(dusted["ok"], "dusted after the cancel")
-	eq(bridge.calls.filter(func(call: Array) -> bool: return call[0] == "AbandonRun")[0][1], "run-1", "that run was cancelled")
-	var keys := bridge.calls.filter(func(call: Array) -> bool: return call[0] == "DustCard").map(
-		func(call: Array) -> String: return JSON.parse_string(call[2])["requestKey"])
-	eq([keys.size(), keys[0] == keys[1]], [2, true], "the same key re-sent (a refusal stored nothing under it)")
-
-
-func test_abandon_refused_while_verifying_does_not_retry_the_dust() -> void:
-	var bridge := _bridge()
-	bridge.answers["DustCard"] = [[false, {"status": 409, "errorCode": 1403, "title": "Card locked by the run", "detail": "",
-		"runId": "run-1", "runStatus": "Active"}]]
-	bridge.answers["AbandonRun"] = [[false, {"status": 409, "errorCode": 1410, "title": "Run is being verified", "detail": ""}]]
-	var account := _detached_link(bridge).card_account()
-	var locked: Dictionary = await account.run(CardAccount.DUST, "item.a")
-	var refused: Dictionary = await account.cancel_run_and_retry(locked)
-	eq([refused["ok"], refused["kind"], CardAccount.code_of(refused)], [false, "abandon", 1410], "the abandon's refusal")
-	eq(bridge.count("DustCard"), 1, "the dust is not retried")
 
 
 # --- The Shop screen (spec 2.3a) ---------------------------------------------------------------------------------------------
@@ -827,14 +797,11 @@ static func _catalog() -> Dictionary:
 	return {"catalogVersion": 1, "catalogHash": "fixture", "cards": cards}
 
 
-static func _owned_collection(dust: int = 120, run_status: Variant = null) -> Dictionary:
+static func _owned_collection(dust: int = 120) -> Dictionary:
 	var collection: Dictionary = COLLECTION.duplicate(true)
 	collection["dust"] = dust
-	collection["owned"] = [{"cardId": "card.item.r1", "acquiredAt": "2026-11-01T10:00:00+00:00", "source": "pack", "lockedByRunId": null},
-		{"cardId": "card.item.e1", "acquiredAt": "2026-11-01T10:00:00+00:00", "source": "pack",
-			"lockedByRunId": "run-1" if run_status != null else null}]
-	collection["activeRunId"] = "run-1" if run_status != null else null
-	collection["activeRunStatus"] = run_status
+	collection["owned"] = [{"cardId": "card.item.r1", "acquiredAt": "2026-11-01T10:00:00+00:00", "source": "pack"},
+		{"cardId": "card.item.e1", "acquiredAt": "2026-11-01T10:00:00+00:00", "source": "pack"}]
 	return collection
 
 
@@ -876,15 +843,15 @@ func _card_ids(shown: Dictionary) -> Array:
 
 func test_collection_model_states_filters_sort_and_pages() -> void:
 	var faces := CardFaces.build(CardWorld.content(), CardStyle.current())
-	var all := CollectionModel.entries(faces, _owned_collection(120, "Active"), {"card.item.r1": true},
+	var all := CollectionModel.entries(faces, _owned_collection(), {"card.item.r1": true},
 		CollectionModel.rates_of(_catalog()))
 	var by_id := {}
 	for entry in all:
 		by_id[entry["id"]] = entry
 	eq([by_id["card.item.c1"]["state"], by_id["card.item.r1"]["state"], by_id["card.item.c2"]["state"]],
 		["core", "owned", "missing"], "core, owned, missing")
-	eq([by_id["card.item.e1"]["locked"], by_id["card.item.e1"]["new"], by_id["card.item.r1"]["new"], by_id["card.item.c1"]["new"]],
-		[true, true, false, false], "the run lock; NEW only for an owned non-core card not seen")
+	eq([by_id["card.item.e1"]["new"], by_id["card.item.r1"]["new"], by_id["card.item.c1"]["new"]],
+		[true, false, false], "NEW only for an owned non-core card not seen")
 	eq([by_id["card.item.l1"]["dust"], by_id["card.item.l1"]["craft"]], [400, 1600], "the catalog's rates")
 	var sorted := CollectionModel.filtered(all, CollectionModel.default_filters())
 	eq(sorted[0]["face"].kind, CardFace.KIND_CHARACTER, "characters first")
@@ -929,21 +896,6 @@ func test_collection_model_states_filters_sort_and_pages() -> void:
 
 
 
-## Spec economy-split E18: an owned card in the active run's pool is locked even when the collection (read before the run started,
-## or with no lock of its own) does not say so; a pooled card the account does not own, and a core card, are never locked.
-func test_collection_model_locks_the_active_run_s_pool() -> void:
-	var faces := CardFaces.build(CardWorld.content(), CardStyle.current())
-	var rates := CollectionModel.rates_of(_catalog())
-	var stale := CollectionModel.entries(faces, _owned_collection(), {}, rates)
-	var pooled := CollectionModel.entries(faces, _owned_collection(), {}, rates, null,
-		["card.item.r1", "card.item.c2", "card.item.c1"])
-	var locked := func(list: Array[Dictionary]) -> Array:
-		return list.filter(func(entry: Dictionary) -> bool: return entry["locked"]).map(func(entry: Dictionary) -> String: return entry["id"])
-	eq(locked.call(stale), [], "the collection alone: nothing locked")
-	eq(locked.call(pooled), ["card.item.r1"], "the pool's owned card (not the missing one, not core)")
-	eq(locked.call(CollectionModel.entries(faces, _owned_collection(), {}, rates, null, null)), [], "no active run: none")
-
-
 func test_card_seen_keeps_the_new_set_per_player() -> void:
 	var dir := "user://test_card_ui/seen_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()]
 	var seen := CardSeen.open(dir, "ann")
@@ -986,7 +938,7 @@ func test_offline_collection() -> void:
 
 
 func test_collection_shows_the_account_in_server_mode() -> void:
-	var bridge := _card_bridge(_owned_collection(120, "Active"))
+	var bridge := _card_bridge()
 	var game := _card_game(bridge)
 	var screen := await _open_collection(game)
 	var shown: Dictionary = screen.shown()
@@ -997,15 +949,14 @@ func test_collection_shows_the_account_in_server_mode() -> void:
 	screen.set_filter("missing", true)
 	eq(screen.shown()["count"], _catalog()["cards"].size(), "Missing adds the rest")
 	eq(screen.get_node("%Dust").text, "120 dust", "the dust total")
-	check(screen.get_node("%RunLine").visible, "the run line says cards are locked")
 	screen.set_filter("kind", "item")
 	screen.set_filter("missing", false)
 	var cards := {}
 	for card in screen.shown()["cards"]:
 		cards[card["id"]] = card
-	check(cards.has("card.item.e1") and cards["card.item.e1"]["locked"] and cards["card.item.e1"]["new"], "locked and NEW")
+	check(cards.has("card.item.e1") and cards["card.item.e1"]["new"], "NEW")
 	var slot: Control = screen.get_node("%Page").slots["card.item.e1"]
-	eq([slot.get_node("Chip").text, slot.get_node("New").visible], ["In your run", true], "the chip and the badge")
+	eq([slot.has_node("Chip"), slot.get_node("New").visible], [false, true], "the badge, no chip")
 	screen.set_filter("missing", true)
 	screen.set_filter("owned", false)
 	var missing_slot: Control = screen.get_node("%Page").slots.values()[0]
@@ -1024,8 +975,7 @@ func test_collection_shows_the_account_in_server_mode() -> void:
 
 func test_collection_reads_the_catalog_again_when_a_card_is_unknown() -> void:
 	var collection := _owned_collection()
-	collection["owned"].append({"cardId": "card.item.brand_new", "acquiredAt": "2026-11-01T10:00:00+00:00", "source": "pack",
-		"lockedByRunId": null})
+	collection["owned"].append({"cardId": "card.item.brand_new", "acquiredAt": "2026-11-01T10:00:00+00:00", "source": "pack"})
 	var game := _card_game(_card_bridge(collection))
 	var screen := await _open_collection(game)
 	eq(game.server.card_catalog.is_empty(), false, "the catalog is kept")
@@ -1119,58 +1069,59 @@ func test_detail_create_asks_only_for_the_expensive_rarities() -> void:
 	eq([made[0], bridge.count("CraftCard")], [{}, 1], "Cancel sends nothing")
 
 
-func test_dust_cancel_run_from_the_detail() -> void:
-	var bridge := _card_bridge(_owned_collection(120, "Active"))
-	bridge.answers["DustCard"] = [[false, {"status": 409, "errorCode": 1403, "title": "Card locked by the run", "detail": "",
-		"runId": "run-1", "runStatus": "Active"}], [true, {"cardId": "card.item.e1", "dustGained": 100, "rateVersion": 1, "dust": 220}]]
-	bridge.answers["AbandonRun"] = [[true, null]]
+## Spec remove-run-lock: a run in progress changes nothing. A card of the loaded run's pool asks the normal question, one dust goes
+## out, and the run is neither cancelled on the server nor released here.
+func test_dust_a_card_of_the_loaded_run() -> void:
+	var bridge := _card_bridge()
+	bridge.answers["DustCard"] = [[true, {"cardId": "card.item.e1", "dustGained": 100, "rateVersion": 1, "dust": 220, "accountVersion": 4}]]
 	var game := _card_game(bridge)
+	var run := RunController.new()
+	host.add_child(run)
+	_nodes.append(run)
+	eq(run.start_server_run(fixtures(), ["fixture.character.knight"], "run-1", 5150, &"fixture.run.two_floors", ["card.item.e1"]), "",
+		"a server run with the card in its pool")
+	game.server.link(run, "run-1")
 	var detail := await _open_detail(game, "card.item.e1")
-	check(detail.shown()["locked"] and detail.shown()["dust_enabled"], "a locked card can still be dusted (the pop-up is the way out)")
+	check(not detail.entry.has("locked") and detail.shown()["dust_enabled"], "an owned card like any other")
 	var dusting: Array = [null]
-	var run := func() -> void: dusting[0] = await detail.dust()
-	run.call()
-	check(await _answer(game, true), "the run-lock pop-up: Cancel run")
+	var dust := func() -> void: dusting[0] = await detail.dust()
+	dust.call()
+	await _until(func() -> bool: return game.ui.top(MODAL) is UIConfirm)
+	eq(game.ui.top(MODAL).get_node("%Text").text, detail.dust_confirm_text % [detail.entry["face"].name, 100], "the normal question")
+	check(await _answer(game, true), "answered")
 	await _until(func() -> bool: return dusting[0] != null)
-	check(dusting[0]["ok"], "dusted after the cancel")
-	eq(bridge.count("AbandonRun"), 1, "the run was cancelled")
-	var keys := bridge.calls.filter(func(call: Array) -> bool: return call[0] == "DustCard").map(
-		func(call: Array) -> String: return JSON.parse_string(call[2])["requestKey"])
-	eq([keys.size(), keys[0] == keys[1]], [2, true], "the same key re-sent")
+	check(dusting[0]["ok"], "dusted")
+	eq([bridge.count("DustCard"), bridge.count("AbandonRun")], [1, 0], "one dust, no cancel")
+	check(run.journal and run.verify_ends, "the run is still linked and journalled")
+	eq(run.state.card_pool, [&"card.item.e1"] as Array[StringName], "and keeps the card")
 
 
-func test_dust_keep_run_sends_nothing() -> void:
-	var bridge := _card_bridge(_owned_collection(120, "Active"))
+## Spec remove-run-lock 3.1: an older server may still answer 1403. It is a refusal like any other: shown, not retried.
+func test_a_1403_from_an_older_server_is_a_plain_refusal() -> void:
+	var bridge := _card_bridge()
+	bridge.answers["DustCard"] = [[false, {"status": 409, "errorCode": 1403, "title": "Card locked by the run", "detail": ""}]]
+	var game := _card_game(bridge)
+	var detail := await _open_detail(game, "card.item.r1")
+	var dusting: Array = [null]
+	var dust := func() -> void: dusting[0] = await detail.dust()
+	dust.call()
+	check(await _answer(game, true), "the dust confirm")
+	await _until(func() -> bool: return dusting[0] != null)
+	eq([bridge.count("DustCard"), bridge.count("AbandonRun")], [1, 0], "no cancel, no retry")
+	eq([detail.shown()["message"], detail.shown()["state"]], ["409 Card locked by the run (1403)", "owned"], "the refusal as it came")
+	check(not game.server.card_account().busy(), "nothing left on its way")
+
+
+func test_dust_cancel_sends_nothing() -> void:
+	var bridge := _card_bridge()
 	var game := _card_game(bridge)
 	var detail := await _open_detail(game, "card.item.e1")
 	var dusting: Array = [null]
-	var run := func() -> void: dusting[0] = await detail.dust()
-	run.call()
-	check(await _answer(game, false), "Keep run")
+	var dust := func() -> void: dusting[0] = await detail.dust()
+	dust.call()
+	check(await _answer(game, false), "Cancel")
 	await _until(func() -> bool: return dusting[0] != null)
 	eq([dusting[0], bridge.count("DustCard")], [{}, 0], "nothing sent")
-
-
-func test_dust_verifying_message() -> void:
-	var bridge := _card_bridge(_owned_collection(120, "Verifying"))
-	var game := _card_game(bridge)
-	var detail := await _open_detail(game, "card.item.e1")
-	var answer: Dictionary = await detail.dust()
-	eq([answer, bridge.count("DustCard")], [{}, 0], "nothing sent while the run is verified")
-	check(detail.shown()["message"].contains("being verified"), "the wait message: %s" % detail.shown()["message"])
-	# Second case: the server says Verifying (the collection was stale) on a card the screen thought free.
-	var stale := _card_bridge(_owned_collection(120))
-	stale.answers["DustCard"] = [[false, {"status": 409, "errorCode": 1403, "title": "Card locked by the run", "detail": "",
-		"runId": "run-1", "runStatus": "Verifying"}]]
-	var game2 := _card_game(stale)
-	var detail2 := await _open_detail(game2, "card.item.r1")
-	var dusting: Array = [null]
-	var run := func() -> void: dusting[0] = await detail2.dust()
-	run.call()
-	check(await _answer(game2, true), "the dust confirm")
-	await _until(func() -> bool: return dusting[0] != null)
-	eq([stale.count("DustCard"), stale.count("AbandonRun")], [1, 0], "no cancel, no retry")
-	check(detail2.shown()["message"].contains("being verified"), "the wait message")
 
 
 func test_stale_refusals_refetch() -> void:

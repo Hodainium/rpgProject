@@ -14,8 +14,8 @@ using Rpg.Hosting.Telemetry;
 
 // Spec economy-split E1: the Economy service on :5400. Its own database (ConnectionStrings:Economy, economy-postgres), the run fact
 // topics from Kafka, tokens from the same Keycloak realm, its catalog cache in a Redis of its own (spec read-optimization RS1). It never connects
-// to the Runs database (the one-time copy aside, --copy-from); Runs calls it (run start, fence) and it asks Runs only for a run
-// lock's orphan check (E8). Nothing here connects during startup: the service starts while its dependencies are down.
+// to the Runs database (the one-time copy aside, --copy-from); Runs calls it (run start, fence) and it calls no other
+// service (spec remove-run-lock RL5). Nothing here connects during startup: the service starts while its dependencies are down.
 var builder = WebApplication.CreateBuilder(args);
 if (builder.Configuration[$"{EconomyOptions.Section}:SeedFile"] is { Length: > 0 } seedFile)
 {
@@ -55,11 +55,6 @@ builder.Services.AddOptions<EconomyGrantOptions>().BindConfiguration(EconomyGran
 builder.Services.AddOptions<EconomyRunsOptions>().BindConfiguration(EconomyRunsOptions.Section)
     .Validate(o => o.MaxBatch >= 1 && o.MaxAttempts >= 1, "EconomyRuns: MaxBatch and MaxAttempts at least 1.")
     .ValidateOnStart();
-builder.Services.AddOptions<RunsOptions>().BindConfiguration(RunsOptions.Section)
-    .Validate(o => Uri.TryCreate(o.BaseUrl, UriKind.Absolute, out _) && o.Timeout > TimeSpan.Zero && o.OrphanAfter > TimeSpan.Zero
-                   && (string.IsNullOrWhiteSpace(o.TokenEndpoint) || Uri.TryCreate(o.TokenEndpoint, UriKind.Absolute, out _)),
-        "Runs: BaseUrl an absolute URL, TokenEndpoint empty or absolute, Timeout and OrphanAfter positive.")
-    .ValidateOnStart();
 
 builder.Services.AddSingleton<EconomyMetrics>();
 builder.Services.AddSingleton<IAuthMetrics>(sp => sp.GetRequiredService<EconomyMetrics>());
@@ -71,22 +66,15 @@ builder.Services.AddSingleton<CacheBreaker>();
 builder.Services.AddSingleton<Catalogs>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Catalogs>());   // constructed, so listening, before the connection starts
 
-// E8, E11: Runs, for a run lock's orphan check, with Economy's own client-credentials token.
-builder.Services.AddHttpClient(ClientCredentialsTokens.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(10));
-builder.Services.AddHttpClient(RunsClient.HttpClientName);
-builder.Services.AddSingleton<RunsTokens>();
-builder.Services.AddSingleton<RunsClient>();
-builder.Services.AddSingleton<EconomyAccounts>();
-builder.Services.AddSingleton<AccountSchema>(sp => sp.GetRequiredService<EconomyAccounts>());
-
 // The account, card and reward code (Rpg.Economy) over Economy's own tables.
+builder.Services.AddSingleton<AccountSchema, EconomyAccounts>();
 builder.Services.AddSingleton<CardStore>();
 builder.Services.AddSingleton<CardSeedState>();
 builder.Services.AddHostedService<CardSeeder>();
 builder.Services.AddHostedService<RewardRuleSeeder>();
 builder.Services.AddSingleton<PackRefunds>();
 builder.Services.AddSingleton<WalletStore>();
-builder.Services.AddSingleton<RunLocks>();
+builder.Services.AddSingleton<RunStarts>();
 builder.Services.AddHostedService<EconomyMonitor>();
 builder.Services.AddSingleton<EconomyLagMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EconomyLagMonitor>());
@@ -105,11 +93,9 @@ builder.Services.AddSingleton<IOutboxSink, KafkaOutboxSink>();
 builder.Services.AddSingleton<OutboxRelay>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OutboxRelay>());
 
-// E3, E8, E14: payouts from run.verified and the run locks from run.facts, through the shared consumer host.
+// E3, E14: payouts from run.verified, through the shared consumer host.
 builder.Services.AddSingleton<RunFactsHandler>();
 builder.Services.AddFactConsumer(RunFactsHandler.Settings);
-builder.Services.AddSingleton<RunLockFactsHandler>();
-builder.Services.AddFactConsumer(RunFactsHandler.LockSettings);   // never paused with settlement
 // Spec challenges J12: the grants of challenge.facts, paused with the payouts (Settlement:Enabled, one money switch).
 builder.Services.AddSingleton<ChallengeGrantsHandler>();
 builder.Services.AddFactConsumer(ChallengeGrantsHandler.Settings);

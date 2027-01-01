@@ -75,7 +75,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Payout delay (p50 / p99), consumer lag and parked",
-      "description": "ActionVerified to payout committed; the lag of Economy's three groups (rpg-economy-runs, rpg-economy-locks, rpg-economy-grants); parked run facts (EconomyPayoutsParked); 1 while settlement pauses the payouts (the lag grows by design then).",
+      "description": "ActionVerified to payout committed; the lag of Economy's two groups (rpg-economy-runs, rpg-economy-grants); parked run facts (EconomyPayoutsParked); 1 while settlement pauses the payouts (the lag grows by design then).",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -495,11 +495,11 @@
     {
       "id": 16,
       "type": "timeseries",
-      "title": "Run starts, fences and orphan checks in Economy (per minute)",
-      "description": "Run-start calls (locked, replayed, session_replaced, character_locked), session fences, and run locks checked with Runs before a dust they would refuse.",
+      "title": "Run starts and fences in Economy (per minute)",
+      "description": "Run-start calls from Runs (ok, session_replaced, character_locked) and the session fences of abandons.",
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 24,
         "x": 0,
         "y": 52
       },
@@ -513,41 +513,6 @@
           "refId": "B",
           "expr": "sum by (result) (rate(rpg_economy_fences_total[5m])) * 60",
           "legendFormat": "fence {{result}}"
-        },
-        {
-          "refId": "C",
-          "expr": "sum by (outcome) (rate(rpg_economy_orphan_checks_total[5m])) * 60",
-          "legendFormat": "orphan check {{outcome}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      }
-    },
-    {
-      "id": 17,
-      "type": "timeseries",
-      "title": "Open run locks and the run facts applied to them",
-      "description": "Runs holding their player's cards, and RunStarted / RunEnded facts applied to the locks (seen, released, no_lock).",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 52
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "max(rpg_economy_run_locks)",
-          "legendFormat": "open run locks"
-        },
-        {
-          "refId": "B",
-          "expr": "sum by (type, result) (rate(rpg_economy_run_lock_facts_total[5m])) * 60",
-          "legendFormat": "{{type}} {{result}} / min"
         }
       ],
       "fieldConfig": {

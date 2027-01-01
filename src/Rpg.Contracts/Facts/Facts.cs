@@ -136,7 +136,7 @@ public sealed record RunEnded(RunStatus Status, int Epoch, int LastSeq, int Veri
 
 /// <summary>
 /// The statuses a <see cref="RunEnded"/> carries: a run in one of them has had (or will have, in the same transaction) its
-/// <c>RunEnded</c>. One list: Runs writes the fact from it, and Economy releases a run lock early from it (spec economy-split E8).
+/// <c>RunEnded</c>. One list: Runs writes the fact from it.
 /// </summary>
 public static class RunEndedStatuses
 {

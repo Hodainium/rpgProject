@@ -9,9 +9,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Npgsql;
@@ -28,7 +26,7 @@ namespace Rpg.EconomyApi.Tests.Infrastructure;
 
 /// <summary>
 /// Hosts Rpg.EconomyApi in-process on a database of its own ("Testing": only these settings apply). Tokens are
-/// <see cref="TestTokens"/>'s. Runs is <see cref="FakeRuns"/> (what the orphan check hears is the test's choice). The run-facts
+/// <see cref="TestTokens"/>'s. The run-facts
 /// consumer is off unless a test turns it on (<c>EconomyRuns:Enabled</c>); tests drive <see cref="Handler"/> directly.
 /// </summary>
 public sealed class EconomyFactory(string database, string redis, string kafka, string prefix,
@@ -55,9 +53,7 @@ public sealed class EconomyFactory(string database, string redis, string kafka, 
             stack.KafkaBootstrap, prefix, settings);
     }
 
-    public FakeRuns Runs => Services.GetRequiredService<FakeRuns>();
     public RunFactsHandler Handler => Services.GetRequiredService<RunFactsHandler>();
-    public RunLockFactsHandler LockHandler => Services.GetRequiredService<RunLockFactsHandler>();
     public FactConsumerHost<RunFactsHandler> Consumer => Services.GetRequiredService<FactConsumerHost<RunFactsHandler>>();
     public NpgsqlDataSource Data => Services.GetRequiredService<NpgsqlDataSource>();
 
@@ -123,9 +119,7 @@ public sealed class EconomyFactory(string database, string redis, string kafka, 
                 ["Kafka:SessionTimeoutMs"] = "6000",
                 ["Kafka:FactPartitions"] = "2",   // economy.facts, created by every host (spec economy-split PR 5): a small test broker
                 ["Auth:Authority"] = TestTokens.Issuer,
-                ["Runs:BaseUrl"] = "http://runs.test",
                 ["EconomyRuns:Enabled"] = "false",
-                ["EconomyRuns:LocksEnabled"] = "false",
                 ["EconomyGrants:Enabled"] = "false",   // spec challenges J12: the grant consumer runs only in the tests that turn it on
                 ["Monitors:Interval"] = "00:00:01",
             };
@@ -145,27 +139,8 @@ public sealed class EconomyFactory(string database, string redis, string kafka, 
                 jwt.Configuration = configuration;
                 jwt.ConfigurationManager = new StaticConfigurationManager<OpenIdConnectConfiguration>(configuration);
             });
-            services.AddSingleton<FakeRuns>();
-            services.AddSingleton<RunsClient>(sp => sp.GetRequiredService<FakeRuns>());
             TestServices?.Invoke(services);
         });
-    }
-}
-
-/// <summary>Runs as the orphan check hears it: every run exists unless the test says otherwise. Counts the calls.</summary>
-public sealed class FakeRuns(IHttpClientFactory clients, RunsTokens tokens, IOptions<RunsOptions> options, ILogger<RunsClient> logger)
-    : RunsClient(clients, tokens, options, logger)
-{
-    private int _calls;
-
-    public Func<Guid, RunLookup> Answer { get; set; } = _ => RunLookup.Exists;
-
-    public int Calls => Volatile.Read(ref _calls);
-
-    public override Task<RunLookup> LookUpAsync(Guid runId, CancellationToken ct)
-    {
-        Interlocked.Increment(ref _calls);
-        return Task.FromResult(Answer(runId));
     }
 }
 

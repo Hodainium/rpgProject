@@ -37,9 +37,6 @@ public sealed class EconomyRetentionOptions
 {
     /// <summary>How long an account request (a client retry's stored answer) is kept after it was made.</summary>
     public TimeSpan RequestKeep { get; set; } = TimeSpan.FromHours(24);
-
-    /// <summary>How long an ended run lock is kept after its run ended.</summary>
-    public TimeSpan RunLockKeep { get; set; } = TimeSpan.FromHours(24);
 }
 
 /// <summary>Configuration section <c>Cards</c> (spec card-collection 3.5).</summary>
@@ -72,7 +69,7 @@ public sealed class SettlementOptions
     public TimeSpan CycleClockOffset { get; set; } = TimeSpan.Zero;
 }
 
-/// <summary>Configuration section <c>EconomyRuns</c>: the consumer of the run facts (payouts and run locks, spec economy-split 2.2).</summary>
+/// <summary>Configuration section <c>EconomyRuns</c>: the consumer of the run facts (the payouts, spec economy-split 2.2).</summary>
 public sealed class EconomyRunsOptions
 {
     public const string Section = "EconomyRuns";
@@ -82,9 +79,6 @@ public sealed class EconomyRunsOptions
 
     /// <summary>Off: the consumer does not run (tests that drive the handler themselves). <c>Settlement:Enabled</c> false stops it too.</summary>
     public bool Enabled { get; set; } = true;
-
-    /// <summary>Off: the run-lock consumer (<c>rpg-economy-locks</c> on <c>run.facts</c>) does not run. Settlement never stops it.</summary>
-    public bool LocksEnabled { get; set; } = true;
 
     /// <summary>Facts gathered per poll, handled in one transaction.</summary>
     public int MaxBatch { get; set; } = 200;
@@ -96,37 +90,6 @@ public sealed class EconomyRunsOptions
 
     /// <summary>Whether the consumer runs: its own switch and settlement's.</summary>
     public static bool Runs(EconomyRunsOptions options, SettlementOptions settlement) => options.Enabled && settlement.Enabled;
-}
-
-/// <summary>
-/// Configuration section <c>Runs</c>: how Economy reaches Runs for a run lock's orphan check (spec economy-split E8, E11:
-/// <c>GET /internal/v1/runs/{runId}</c> with the <c>rpg-economy</c> client's token, role <c>runs-status</c>).
-/// </summary>
-public sealed class RunsOptions
-{
-    public const string Section = "Runs";
-
-    /// <summary>Runs' base URL (the API), e.g. <c>http://127.0.0.1:5600</c>.</summary>
-    public string BaseUrl { get; set; } = "http://127.0.0.1:5600";
-
-    /// <summary>How long the orphan check may take; past it, Runs counts as unreachable and the dust is refused (F13).</summary>
-    public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(3);
-
-    /// <summary>
-    /// A lock whose <c>RunStarted</c> has not arrived for this long is checked with Runs when a dust meets it, and dropped on Runs'
-    /// 404 (E8). 2 minutes since PR 4b (user 2026-12-07; was 10): it must stay well above Runs' <c>Economy:RunWriteTimeout</c>
-    /// (20 s), the most Runs' start transaction may take, so a run that is still being written never loses its lock.
-    /// </summary>
-    public TimeSpan OrphanAfter { get; set; } = TimeSpan.FromMinutes(2);
-
-    /// <summary>The realm's token endpoint. Empty = no token is sent (tests with a stand-in Runs).</summary>
-    public string TokenEndpoint { get; set; } = "";
-
-    public string ClientId { get; set; } = "rpg-economy";
-
-    /// <summary>The confidential client's secret (user-secrets, an environment variable or <c>infra/.env</c>; never committed for
-    /// the player realm).</summary>
-    public string ClientSecret { get; set; } = "";
 }
 
 /// <summary>Configuration section <c>Monitors</c>: how often the gauges are recomputed from Postgres.</summary>

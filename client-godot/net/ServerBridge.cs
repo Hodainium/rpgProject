@@ -27,8 +27,7 @@ namespace rpgDemo.Net;
 /// <para>Completed(requestId, ok, json): ok → the response record's JSON ("null" for a 204); not ok →
 /// <c>{"status": int (0 = no response), "errorCode": int|null, "title": string, "detail": string,
 /// "retryAfterSeconds": number|null, "expectedSeq": int|null (1102), "lastSeq": int|null (1103, 1106),
-/// "epoch": int|null, "rollbackSeq": int|null, "reason": string|null (1108, spec run-verify 2.4), "runId": string|null,
-/// "runStatus": string|null (1403, spec card-collection 2.3)}</c>. A sign-in failure (spec player-auth) sets
+/// "epoch": int|null, "rollbackSeq": int|null, "reason": string|null (1108, spec run-verify 2.4)}</c>. A sign-in failure (spec player-auth) sets
 /// <c>title</c> "AuthFailure" and <c>reason</c> to the <see cref="AuthFailure"/> name: SignInExpired (status 401),
 /// IdentityUnreachable and StoreBusy (status 0: no answer), Cancelled, TimedOut, Rejected (status 400).</para>
 /// </summary>
@@ -550,7 +549,7 @@ public partial class ServerBridge : Node
             ok = false;
             json = Error((int)ex.StatusCode, ex.ErrorCode, ex.Problem?.Title ?? ex.Message, ex.Problem?.Detail ?? "",
                 ex.RetryAfter?.TotalSeconds, ex.Problem?.ExpectedSeq, ex.Problem?.LastSeq, ex.Problem?.Epoch,
-                ex.Problem?.RollbackSeq, ex.Problem?.Reason, ex.Problem?.RunId, ex.Problem?.RunStatus, ex.Problem?.CurrentSession,
+                ex.Problem?.RollbackSeq, ex.Problem?.Reason, ex.Problem?.CurrentSession,
                 ex.Problem?.CurrentAccountVersion);
         }
         catch (AuthException ex)
@@ -562,14 +561,14 @@ public partial class ServerBridge : Node
                 AuthFailure.IdentityUnreachable or AuthFailure.StoreBusy => 0,
                 _ => 400,
             };
-            json = Error(status, null, "AuthFailure", ex.Message, null, null, null, null, null, ex.Failure.ToString(), null, null,
+            json = Error(status, null, "AuthFailure", ex.Message, null, null, null, null, null, ex.Failure.ToString(),
                 null, null);
         }
         catch (Exception ex)
         {
             // No response at all: network down, timeout, refused connection, unreadable body.
             ok = false;
-            json = Error(0, null, ex.GetType().Name, ex.Message, null, null, null, null, null, null, null, null, null, null);
+            json = Error(0, null, ex.GetType().Name, ex.Message, null, null, null, null, null, null, null, null);
         }
 
         // The game may be quitting (a heartbeat still in flight): a disposed bridge has no one to tell.
@@ -587,12 +586,11 @@ public partial class ServerBridge : Node
         ?? throw new ArgumentException($"Expected a {typeof(T).Name} JSON object.");
 
     private static string Error(int status, int? errorCode, string title, string detail, double? retryAfterSeconds,
-        int? expectedSeq, int? lastSeq, int? epoch, int? rollbackSeq, string? reason, string? runId, string? runStatus,
+        int? expectedSeq, int? lastSeq, int? epoch, int? rollbackSeq, string? reason,
         long? currentSession, long? currentAccountVersion) =>
         JsonSerializer.Serialize(new
         {
             status, errorCode, title, detail, retryAfterSeconds, expectedSeq, lastSeq, epoch, rollbackSeq, reason,
-            runId, runStatus,   // a 1403 CardLockedByRun names the run that holds the card (spec card-collection 2.3)
             currentSession, currentAccountVersion,   // a 1412 / 1413 (spec account-session 2.3)
         }, RpgJson.Options);
 }

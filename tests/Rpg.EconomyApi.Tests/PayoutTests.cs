@@ -144,21 +144,15 @@ public class PayoutTests(StackFixture stack)
     [Theory]
     [InlineData("version")]
     [InlineData("battle")]
-    [InlineData("lock-version")]
-    [InlineData("lock-shape")]
     public async Task APoisonFact_IsRefused_NotPaid(string broken)
     {
         await using var factory = await RulesAsync(stack);
         var player = Guid.NewGuid();
-        var fact = broken.StartsWith("lock", StringComparison.Ordinal) ? KafkaFacts.Ended(player, Guid.NewGuid()) : KafkaFacts.Verified(player, Guid.NewGuid(), 2, Lich);
+        var fact = KafkaFacts.Verified(player, Guid.NewGuid(), 2, Lich);
         var json = JsonNode.Parse(fact.Value)!.AsObject();
         if (broken == "battle")
         {
             json["payload"]!["action"]!["battle"] = null;
-        }
-        else if (broken == "lock-shape")
-        {
-            json["playerId"] = 123;   // the wrong kind: poison, never an exception that holds the partition
         }
         else
         {
@@ -193,29 +187,27 @@ public class PayoutTests(StackFixture stack)
         Assert.Equal(0L, await factory.ScalarAsync<long>("SELECT count(*) FROM economy_parked_events"));
     }
 
-    /// <summary>The two consumers: a run's RunStarted and RunEnded (run.facts) move its lock, its verified win (run.verified) pays.</summary>
+    /// <summary>The consumer reads run.verified only (spec remove-run-lock RL6): the win pays, and the run's run.facts are not its own.</summary>
     [Fact]
-    public async Task TheConsumers_ReadRunVerifiedAndRunFacts()
+    public async Task TheConsumer_ReadsRunVerifiedOnly()
     {
         await using var factory = await RulesAsync(stack,
-            new Dictionary<string, string?> { ["EconomyRuns:Enabled"] = "true", ["EconomyRuns:LocksEnabled"] = "true" }, topics: true);
+            new Dictionary<string, string?> { ["EconomyRuns:Enabled"] = "true" }, topics: true);
         var player = Guid.NewGuid();
         var run = RunIds.Next();
         await factory.MigrateAsync();
-        await factory.ExecuteAsync("INSERT INTO accounts (player_id, display_name) VALUES ($1, 'p')", player);
-        await factory.ExecuteAsync("INSERT INTO run_locks (player_id, run_id, locked_at) VALUES ($1, $2, now())", player, run);
 
         await KafkaFacts.ProduceAsync(factory.KafkaBootstrap, factory.Prefix,
             [KafkaFacts.Started(player, run), KafkaFacts.Verified(player, run, 2, Lich), KafkaFacts.Ended(player, run)]);
 
-        await Eventually.TrueAsync(async () => await WalletAsync(factory, player) == 10
-            && await factory.ScalarAsync<bool>("SELECT ended_at IS NOT NULL AND started_seen_at IS NOT NULL FROM run_locks WHERE player_id = $1", player),
-            "the win paid and the lock released");
+        await Eventually.TrueAsync(async () => await WalletAsync(factory, player) == 10, "the win paid");
+        Assert.Equal(1L, await factory.ScalarAsync<long>("SELECT count(*) FROM economy_processed_events"));
+        Assert.DoesNotContain(EconomyLagMonitor.Watched, w => w.Topic == FactTopics.RunFacts);
     }
 
     /// <summary>
     /// Spec economy-split 5 (user 2026-12-07): rpg_economy_consumer_lag per group. Payouts paused: the win waits on run.verified
-    /// (rpg-economy-runs lags by it) while rpg-economy-locks reads run.facts to the end (lag 0).
+    /// (rpg-economy-runs lags by it) while the grant group lags by nothing.
     /// </summary>
     [Fact]
     public async Task ConsumerLag_IsReadPerGroup()
@@ -223,14 +215,12 @@ public class PayoutTests(StackFixture stack)
         await using var factory = await RulesAsync(stack,
             new Dictionary<string, string?>
             {
-                ["EconomyRuns:Enabled"] = "true", ["EconomyRuns:LocksEnabled"] = "true", ["Settlement:Enabled"] = "false",
+                ["EconomyRuns:Enabled"] = "true", ["Settlement:Enabled"] = "false",
                 ["Monitors:Interval"] = "00:00:00.200",
             }, topics: true);
         var player = Guid.NewGuid();
         var run = RunIds.Next();
         await factory.MigrateAsync();
-        await factory.ExecuteAsync("INSERT INTO accounts (player_id, display_name) VALUES ($1, 'p')", player);
-        await factory.ExecuteAsync("INSERT INTO run_locks (player_id, run_id, locked_at) VALUES ($1, $2, now())", player, run);
         var monitor = factory.Services.GetRequiredService<EconomyLagMonitor>();
 
         await KafkaFacts.ProduceAsync(factory.KafkaBootstrap, factory.Prefix,
@@ -238,75 +228,33 @@ public class PayoutTests(StackFixture stack)
 
         await Eventually.TrueAsync(() => Task.FromResult(
                 monitor.Lag.GetValueOrDefault(EconomyRunFacts.Group, -1) == 1
-                && monitor.Lag.GetValueOrDefault(RunFactsHandler.LockGroup, -1) == 0
                 && monitor.Lag.GetValueOrDefault(ChallengeConsumers.GrantsGroup, -1) == 0   // spec challenges 5: challenge.facts missing
                 && monitor.Lag.Count == EconomyLagMonitor.Watched.Count),
-            "the paused payout group lags by the win, the lock group by nothing");
+            "the paused payout group lags by the win, the grant group by nothing");
     }
 
-    /// <summary>
-    /// Review (4a): payouts paused (Settlement:Enabled false) never hold a lock: the run-lock consumer is a group of its own, so the
-    /// ended run frees its cards while its win waits on run.verified, unpaid.
-    /// </summary>
+    /// <summary>While payouts are paused no parked fact is redriven (409), named or not: it would pay past the pause.</summary>
     [Fact]
-    public async Task PayoutsPaused_LocksAreStillReleased()
-    {
-        await using var factory = await RulesAsync(stack,
-            new Dictionary<string, string?>
-            {
-                ["EconomyRuns:Enabled"] = "true", ["EconomyRuns:LocksEnabled"] = "true", ["Settlement:Enabled"] = "false",
-            }, topics: true);
-        var player = Guid.NewGuid();
-        var run = RunIds.Next();
-        await factory.MigrateAsync();
-        await factory.ExecuteAsync("INSERT INTO accounts (player_id, display_name) VALUES ($1, 'p')", player);
-        await factory.ExecuteAsync("INSERT INTO run_locks (player_id, run_id, locked_at) VALUES ($1, $2, now())", player, run);
-
-        await KafkaFacts.ProduceAsync(factory.KafkaBootstrap, factory.Prefix,
-            [KafkaFacts.Verified(player, run, 2, Lich), KafkaFacts.Ended(player, run)]);
-
-        await Eventually.TrueAsync(() => factory.ScalarAsync<bool>("SELECT ended_at IS NOT NULL FROM run_locks WHERE player_id = $1", player),
-            "the lock released");
-        Assert.Equal(0, await WalletAsync(factory, player));
-        Assert.Equal(0L, await factory.ScalarAsync<long>("SELECT count(*) FROM economy_processed_events"));
-    }
-
-    /// <summary>
-    /// Review (4a): while payouts are paused, a parked RunEnded is still redriven when named (its lock released), and nothing that
-    /// could pay is (409).
-    /// </summary>
-    [Fact]
-    public async Task PayoutsPaused_ARedriveHandlesOnlyLockFacts()
+    public async Task PayoutsPaused_ARedriveIsRefused()
     {
         await using var factory = await RulesAsync(stack, new Dictionary<string, string?> { ["Settlement:Enabled"] = "false" });
         var player = Guid.NewGuid();
-        var run = RunIds.Next();
         await factory.MigrateAsync();
-        await factory.ExecuteAsync("INSERT INTO accounts (player_id, display_name) VALUES ($1, 'p')", player);
-        await factory.ExecuteAsync("INSERT INTO run_locks (player_id, run_id, locked_at) VALUES ($1, $2, now())", player, run);
         var kafka = factory.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Rpg.Hosting.Kafka.KafkaOptions>>().Value;
-        foreach (var parked in new[] { KafkaFacts.Ended(player, run), KafkaFacts.Verified(player, run, 2, Lich) })
-        {
-            await factory.ExecuteAsync(
-                """
-                INSERT INTO economy_parked_events (event_id, topic, partition, "offset", type, key, value, headers, reason, attempts)
-                VALUES ($1, $2, 0, 1, $3, $4, $5, $6::jsonb, 'test', 1)
-                """, parked.MessageId!.Value, kafka.Topic(parked.Name), parked.Type!, player.ToString("D"), parked.Value, parked.HeadersJson());
-        }
-
-        var ended = await factory.ScalarAsync<Guid>("SELECT event_id FROM economy_parked_events WHERE type = 'RunEnded'");
-        var verified = await factory.ScalarAsync<Guid>("SELECT event_id FROM economy_parked_events WHERE type = 'ActionVerified'");
+        var parked = KafkaFacts.Verified(player, RunIds.Next(), 2, Lich);
+        await factory.ExecuteAsync(
+            """
+            INSERT INTO economy_parked_events (event_id, topic, partition, "offset", type, key, value, headers, reason, attempts)
+            VALUES ($1, $2, 0, 1, $3, $4, $5, $6::jsonb, 'test', 1)
+            """, parked.MessageId!.Value, kafka.Topic(parked.Name), parked.Type!, player.ToString("D"), parked.Value, parked.HeadersJson());
         using var ops = factory.CreateClient();
         ops.DefaultRequestHeaders.Authorization = new("Bearer", Rpg.GameServerApi.Tests.Infrastructure.TestTokens.Issue(
             "ops-" + Guid.NewGuid().ToString("N"), [PlayerAuth.OpsAdminRole]).AccessToken);
 
         using var all = await ops.PostAsJsonAsync("/api/v1/admin/economy-runs/redrive", new EconomyRedriveRequest(), Ct);
-        using var payout = await ops.PostAsJsonAsync("/api/v1/admin/economy-runs/redrive", new EconomyRedriveRequest(verified), Ct);
-        using var lockFact = await ops.PostAsJsonAsync("/api/v1/admin/economy-runs/redrive", new EconomyRedriveRequest(ended), Ct);
+        using var named = await ops.PostAsJsonAsync("/api/v1/admin/economy-runs/redrive", new EconomyRedriveRequest(parked.MessageId), Ct);
 
-        Assert.Equal((System.Net.HttpStatusCode.Conflict, System.Net.HttpStatusCode.Conflict, System.Net.HttpStatusCode.OK),
-            (all.StatusCode, payout.StatusCode, lockFact.StatusCode));
-        Assert.True(await factory.ScalarAsync<bool>("SELECT ended_at IS NOT NULL FROM run_locks WHERE player_id = $1", player));
+        Assert.Equal((System.Net.HttpStatusCode.Conflict, System.Net.HttpStatusCode.Conflict), (all.StatusCode, named.StatusCode));
         Assert.Equal(0, await WalletAsync(factory, player));
         Assert.Equal(1L, await factory.ScalarAsync<long>("SELECT count(*) FROM economy_parked_events"));   // the payout waits
     }

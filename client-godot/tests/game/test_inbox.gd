@@ -72,7 +72,7 @@ func _bridge() -> FakeBridge:
 	var bridge := FakeBridge.new()
 	bridge.answers["GetWallet"] = [[true, {"gems": 120, "accountVersion": 5}]]
 	bridge.answers["StartAccountSession"] = [[true, {"session": 1, "collection": {"owned": [], "gems": 120, "dust": 0,
-		"accountVersion": 5, "activeRunId": null, "activeRunStatus": null, "pity": [], "ownedPacks": []}}]]
+		"accountVersion": 5, "pity": [], "ownedPacks": []}}]]
 	return bridge
 
 
